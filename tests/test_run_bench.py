@@ -205,6 +205,22 @@ def test_check_fails_when_an_override_key_is_missing(bench_files, tmp_path):
         run_bench.main([str(tmp_path / "log"), "tmp-sample", "--check"])
 
 
+def test_main_exits_nonzero_when_a_sample_fails_but_runs_the_rest(bench_files, tmp_path, monkeypatch):
+    original = bench_files.read_text(encoding="utf-8")
+    monkeypatch.setattr(run_bench, "probe_target", lambda: None)
+    monkeypatch.setattr(run_bench, "git_info", lambda: {"git_commit": "abc", "prompts_commit": "def", "dirty_files": []})
+    monkeypatch.setitem(run_bench.SAMPLES, "tmp-sample-2", tmp_path / "sample2")
+    codes = iter([1, 0])
+    calls = []
+    monkeypatch.setattr(run_bench.subprocess, "call", lambda *a, **k: calls.append(a) or next(codes))
+
+    with pytest.raises(SystemExit, match="tmp-sample"):
+        run_bench.main([str(tmp_path / "log"), "tmp-sample", "tmp-sample-2"])
+
+    assert len(calls) == 2
+    assert bench_files.read_text(encoding="utf-8") == original
+
+
 def test_main_restores_the_config_and_records_meta_even_when_the_run_fails(bench_files, tmp_path, monkeypatch):
     original = bench_files.read_text(encoding="utf-8")
     monkeypatch.setattr(run_bench, "probe_target", lambda: None)

@@ -61,6 +61,7 @@ class _Best:
     html: str
     browser_source: Path | None
     floor_violations: list[str] | None = None
+    evaluation_stale: bool = False
 
 
 def outranks(score: float | None, violations: int, best_score: float | None, best_violations: int) -> bool:
@@ -149,7 +150,7 @@ class OutputManager:
         # It must not replace a scored page: `_publish` writes the best straight
         # to the run root, so accepting it overwrites the good page with a
         # broken one -- and disagrees with the loop, which keeps the old best.
-        if best is None or (adoptable and outranks(score, len(floor_violations or ()), best.score, len(best.floor_violations or ()))):
+        if score is not None and (best is None or adoptable and outranks(score, len(floor_violations or ()), best.score, len(best.floor_violations or ()))):
             self._best[slug] = _Best(iteration=iteration, score=score, html=html, browser_source=self._browser_source(browser), floor_violations=list(floor_violations) if floor_violations is not None else None)
             logger.info("New best iteration for page '%s': iteration=%d score=%s", slug, iteration, score if score is not None else "n/a")
             # Publish now rather than at the end of the run. Termination is
@@ -184,6 +185,7 @@ class OutputManager:
         if best is not None:
             best.html = html
             best.floor_violations = list(floor_violations)
+            best.evaluation_stale = True
 
     def finalize(self, slug: str, fallback_html: str | None = None) -> Path:
         final_path = self._publish(slug, fallback_html=fallback_html)
@@ -201,6 +203,8 @@ class OutputManager:
             if best is not None and best.floor_violations is not None:
                 pages[slug]["floor_met"] = not best.floor_violations
                 pages[slug]["floor_violations"] = list(best.floor_violations)
+            if best is not None and best.evaluation_stale:
+                pages[slug]["evaluation_stale"] = True
         entry = next(iter(pages), None)
         result = {
             "save_mode": self.save_mode,
@@ -215,6 +219,8 @@ class OutputManager:
         }
         if entry and "floor_met" in pages[entry]:
             result["floor_met"] = pages[entry]["floor_met"]
+        if entry and pages[entry].get("evaluation_stale"):
+            result["evaluation_stale"] = True
         self._write_json(path, result)
         return path
 

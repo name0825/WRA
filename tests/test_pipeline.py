@@ -343,15 +343,13 @@ def test_sibling_pages_inherit_the_entry_page_design_system(tmp_path: Path) -> N
     engine.run_pages(pages)
 
     by_page = {(iteration, slug): system for (iteration, slug, _), system in zip(engine.recorded, engine.systems)}
-    # The entry page leads, so it is never handed a system to follow.
     assert by_page[(1, "index")] is None
-    assert by_page[(2, "index")] is None
-    for iteration in (1, 2):
-        system = by_page[(iteration, "about")]
+    for key in ((2, "index"), (1, "about"), (2, "about")):
+        system = by_page[key]
         assert system is not None
         assert system["source_page"] == "index.html"
-        assert system["color_system"]["primary"] == f"#00000{iteration}"
-        assert system["typography"]["heading"] == f"Lead {iteration}"
+        assert system["color_system"]["primary"] == "#000001"
+        assert system["typography"]["heading"] == "Lead 1"
 
 
 def test_siblings_follow_the_entry_pages_best_design_not_its_latest(tmp_path: Path) -> None:

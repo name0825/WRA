@@ -71,6 +71,7 @@ class _PageRun:
     stalled: int = 0
     setback: dict | None = None
     done: bool = False
+    design_system: dict | None = None
 
     @property
     def best_score(self) -> float | None:
@@ -430,6 +431,7 @@ class IterationEngine:
         evaluation = None
         evaluation_error = None
         inspection_findings: list[str] = []
+        visual_check_failed = False
         if validation.valid:
             if self._browser_evaluator is not None and self._config.browser.enabled:
                 logger.info("Current task: browser evaluation")
@@ -439,8 +441,9 @@ class IterationEngine:
                 if self._visual_inspector is not None and self._browser_evaluator is not None and self._config.browser.enabled:
                     logger.info("Current task: visual inspection")
                     inspection_findings = self._visual_inspector.inspect(browser_result, html, model=evaluator_model.name, think=evaluator_model.think, timeout=evaluator_model.timeout)
+                    visual_check_failed = self._visual_inspector.last_check_failed
                 logger.info("Current task: LLM evaluation")
-                evaluation = self._evaluator.evaluate(features, design_spec, html, browser_result=browser_result, content_findings=collect_content_findings(state.page, html, self._config.content.freedom),ux_findings=find_broken_anchors(html) + find_browser_errors(browser_result) + find_syntax_defects(html) + _brief_fact_findings(state.page, html) + _invented_form_findings(state.page, html), visual_findings=find_visual_defects(html, features, browser_result) + inspection_findings + _adherence_findings(state.page, html, design_spec, self._config.frameworks), model=evaluator_model.name, think=evaluator_model.think, timeout=evaluator_model.timeout, fact_loss_findings=collect_fact_loss_findings(state.page, html, self._config.content.freedom))
+                evaluation = self._evaluator.evaluate(features, design_spec, html, browser_result=browser_result, content_findings=collect_content_findings(state.page, html, self._config.content.freedom),ux_findings=find_broken_anchors(html) + find_browser_errors(browser_result) + find_syntax_defects(html) + _brief_fact_findings(state.page, html) + _invented_form_findings(state.page, html), visual_findings=find_visual_defects(html, features, browser_result) + inspection_findings + _adherence_findings(state.page, html, design_spec, self._config.frameworks), model=evaluator_model.name, think=evaluator_model.think, timeout=evaluator_model.timeout, fact_loss_findings=collect_fact_loss_findings(state.page, html, self._config.content.freedom), visual_check_failed=visual_check_failed)
             except Exception as exc:
                 logger.exception("Evaluation failed for iteration %d, page '%s'", iteration, slug)
                 evaluation_error = exc
@@ -478,13 +481,18 @@ class IterationEngine:
     def _design_system(states: list[_PageRun], current: _PageRun) -> dict | None:
         """The design system every other page of the site must adopt.
 
-        The entry page leads: it is designed first each iteration, and its
-        colours, type, framework, and motion become fixed for its siblings. Left
-        to themselves, sibling pages each invent their own and the site reads as
-        several sites.
+        The entry page leads: it is designed first, and the colours, type,
+        framework, and motion its siblings first inherit stay fixed for the whole
+        site, the entry page included. Left to themselves, sibling pages each
+        invent their own and the site reads as several sites; and a sibling that
+        finishes early keeps whatever it inherited.
         """
         lead = states[0]
-        if len(states) < 2 or lead is current:
+        if len(states) < 2:
+            return None
+        if lead.design_system is not None:
+            return lead.design_system
+        if lead is current:
             return None
         # The entry page publishes its *best* attempt, not its latest one. A
         # sibling that follows `last` after the lead has just regressed locks
@@ -495,7 +503,7 @@ class IterationEngine:
         spec = source.design_spec
         if spec is None:
             return None
-        return {
+        lead.design_system = {
             "source_page": f"{lead.page.slug}.html",
             "color_system": spec.design.color_system.model_dump(),
             "typography": spec.design.typography.model_dump(),
@@ -508,6 +516,7 @@ class IterationEngine:
                 "but do not introduce a different palette, type family, framework, motion level, or breakpoint set."
             ),
         }
+        return lead.design_system
 
     def _refines(self, state: _PageRun) -> bool:
         """Whether this iteration edits the best page instead of rebuilding it.

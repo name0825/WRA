@@ -71,7 +71,7 @@ class _RecordingEvaluator(_ScriptedEvaluator):
         self.visual: list[list[str]] = []
         self.fact_loss: list[list[str]] = []
 
-    def evaluate(self, features, design_spec, html, browser_result, content_findings, ux_findings=None, visual_findings=None, model=None, think=None, timeout=None, fact_loss_findings=None):
+    def evaluate(self, features, design_spec, html, browser_result, content_findings, ux_findings=None, visual_findings=None, model=None, think=None, timeout=None, fact_loss_findings=None, visual_check_failed=False):
         self.visual.append(list(visual_findings or []))
         self.fact_loss.append(list(fact_loss_findings or []))
         return super().evaluate(features, design_spec, html, browser_result, content_findings, ux_findings, visual_findings, model, think, timeout, fact_loss_findings)

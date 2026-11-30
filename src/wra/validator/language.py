@@ -10,6 +10,9 @@ _KO_DRIFT_SHARE = 0.15
 _EN_DRIFT_SHARE = 0.5
 _EN_INFERENCE_LATIN_SHARE = 0.8
 _EN_INFERENCE_HANGUL_SHARE = 0.02
+_EN_INFERENCE_WORD_SHARE = 0.1
+_EN_FUNCTION_WORDS = frozenset("the and of to is are was were for with on at by from this that these we our you your i my it its be have has will can not".split())
+_WORD_RE = re.compile(r"[^\W\d_]+")
 
 
 def _is_hangul(char: str) -> bool:
@@ -34,15 +37,20 @@ def _script_counts(text: str) -> tuple[int, int, int]:
 
 
 def infer_language(text: str) -> str | None:
-    """`ko` when Hangul is a real share of the letters, `en` when Latin dominates with no Hangul, else None."""
+    """`ko` when Hangul is a real share of the letters, `en` when Latin dominates with no Hangul and the words read as English, else None."""
     hangul, latin, letters = _script_counts(text)
     if not letters:
         return None
     if hangul / letters >= _KO_INFERENCE_SHARE:
         return "ko"
-    if latin / letters >= _EN_INFERENCE_LATIN_SHARE and hangul / letters < _EN_INFERENCE_HANGUL_SHARE:
+    if latin / letters >= _EN_INFERENCE_LATIN_SHARE and hangul / letters < _EN_INFERENCE_HANGUL_SHARE and _reads_as_english(text):
         return "en"
     return None
+
+
+def _reads_as_english(text: str) -> bool:
+    words = _WORD_RE.findall(text.lower())
+    return bool(words) and sum(word in _EN_FUNCTION_WORDS for word in words) / len(words) >= _EN_INFERENCE_WORD_SHARE
 
 
 def output_language_rule(language: str) -> str:

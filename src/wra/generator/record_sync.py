@@ -2,10 +2,9 @@ import re
 from html import escape, unescape
 from html.parser import HTMLParser
 from typing import NamedTuple
-from urllib.parse import unquote
 
 from wra.core.models import BriefRecord, ContentFreedom, RecordSection
-from wra.validator.brief_facts import _SPACED_DATE_RE, _attribute_text, _squash, _token_on_page, _tokens, _url_key
+from wra.validator.brief_facts import _SPACED_DATE_RE, _UrlIndex, _attribute_text, _squash, _token_on_page, _tokens, _url_index, _url_key
 from wra.validator.dates import date_is_present, date_keys, without_dates
 from wra.validator.tokens import extract_visible_text
 
@@ -22,7 +21,7 @@ _SELF_SUFFICIENT = frozenset({"li", "tr", "article", "dd", "dt"})
 _HEADINGS = frozenset({"h1", "h2", "h3", "h4", "h5", "h6"})
 _SECTION_TAGS = frozenset({"section", "article", "div", "aside"})
 _TAG_RE = re.compile(r"<[^>]*>")
-_HREF_RE = re.compile(r"""\bhref\s*=\s*(?:"[^"]*"|'[^']*')""", re.IGNORECASE)
+_HREF_RE = re.compile(r"""(?<![\w-])href\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+)""", re.IGNORECASE)
 _HTTP_RE = re.compile(r"^https?://", re.IGNORECASE)
 
 
@@ -104,12 +103,12 @@ class _Tree(HTMLParser):
 class _View(NamedTuple):
     visible: str
     squashed: str
-    raw: str
+    urls: _UrlIndex
 
 
 def _view(fragment: str) -> _View:
     visible = extract_visible_text(fragment) + " " + _attribute_text(fragment)
-    return _View(_SPACED_DATE_RE.sub(r"\1.\2", visible), _squash(visible), unquote(unescape(fragment)).lower())
+    return _View(_SPACED_DATE_RE.sub(r"\1.\2", visible), _squash(visible), _url_index(fragment))
 
 
 class _Doc:
@@ -170,7 +169,7 @@ def _is_prose(key: str, freedom: ContentFreedom) -> bool:
 
 def _present(value: str, view: _View) -> bool:
     if _is_url(value):
-        return _url_key(value) in view.raw
+        return view.urls.has(value)
     keys = date_keys(value)
     if keys:
         found = date_keys(view.visible)
@@ -267,17 +266,34 @@ def _strip_duplicate_ids(html: str, ids: set[str], repairs: list[str]) -> str:
     return _apply(html, edits)
 
 
+def _anchor_edit(doc: _Doc, element: _Node, value: str, is_field: bool) -> tuple[bool, tuple[int, int, str] | None]:
+    anchors = []
+    pending = [element]
+    while pending:
+        node = pending.pop(0)
+        if node.tag == "a":
+            anchors.append((node, doc.html[node.start:node.open_end]))
+        pending[0:0] = node.children
+    key = _url_key(value)
+    if any(key in _url_index(tag).absolute for _, tag in anchors):
+        return True, None
+    target = next((anchor for anchor in anchors if key in _url_index(anchor[1]).broken), anchors[0] if is_field and element.tag == "a" else None)
+    if target is None:
+        return False, None
+    node, tag = target
+    href = f'href="{escape(value, quote=True)}"'
+    if _HREF_RE.search(tag):
+        return True, (node.start, node.open_end, _HREF_RE.sub(lambda _: href, tag, count=1))
+    return True, (node.start, node.open_end, tag[: 1 + len(node.tag)] + " " + href + tag[1 + len(node.tag):])
+
+
 def _overwrite(doc: _Doc, element: _Node, value: str) -> tuple[int, int, str] | None:
     if element.tag in _VOID:
         return None
-    if element.tag == "a" and _is_url(value):
-        tag = doc.html[element.start:element.open_end]
-        if _url_key(value) in unquote(unescape(tag)).lower():
-            return None
-        href = f'href="{escape(value, quote=True)}"'
-        if _HREF_RE.search(tag):
-            return element.start, element.open_end, _HREF_RE.sub(lambda _: href, tag, count=1)
-        return element.start, element.open_end, tag[: 1 + len(element.tag)] + " " + href + tag[1 + len(element.tag):]
+    if _is_url(value):
+        handled, edit = _anchor_edit(doc, element, value, True)
+        if handled:
+            return edit
     if element.children or _squash(extract_visible_text(doc.inner(element))) == _squash(value):
         return None
     return element.open_end, element.close_start, escape(value)
@@ -384,7 +400,16 @@ def _sync_record(html: str, section: RecordSection, record: BriefRecord, freedom
         for key, value in record.fields.items()
         if key in fields and isinstance(value, str) and _is_fact(key, value) and not _is_prose(key, freedom)
     }
-    shifted = [(edit[0] - node.start, edit[1] - node.start, edit[2]) for edit in overwrites.values() if edit is not None]
+    claimed = {edit[:2] for edit in overwrites.values() if edit is not None}
+    loose: dict[str, tuple[int, int, str]] = {}
+    for key, value in record.fields.items():
+        if key in fields or not isinstance(value, str) or not _is_url(value) or not _is_fact(key, value):
+            continue
+        _, edit = _anchor_edit(doc, node, value, False)
+        if edit is not None and edit[:2] not in claimed:
+            claimed.add(edit[:2])
+            loose[key] = edit
+    shifted = [(edit[0] - node.start, edit[1] - node.start, edit[2]) for edit in [*overwrites.values(), *loose.values()] if edit is not None]
     view = _view(_apply(doc.fragment(node), shifted))
     styles = _section_styles(doc, section, record.id)
     prefix = "tagged" if located is not None else "fallback"
@@ -394,6 +419,10 @@ def _sync_record(html: str, section: RecordSection, record: BriefRecord, freedom
     for key, value in record.fields.items():
         element = fields.get(key)
         is_list = isinstance(value, list)
+        if key in loose:
+            edits.append(loose[key])
+            notes.append(f"{prefix}: overwrote {record.id}.{key}")
+            continue
         if key in overwrites:
             edit = overwrites[key]
             if edit is not None:

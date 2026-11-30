@@ -195,6 +195,7 @@ def main(argv: list[str] | None = None) -> None:
     target = probe_target()
     if target is None:
         print("models.single is disabled; not waiting for the model", flush=True)
+    failed_samples = []
     try:
         for name in names:
             if target is not None:
@@ -208,6 +209,8 @@ def main(argv: list[str] | None = None) -> None:
             start = time.time()
             with open(log_dir / f"run_{name}.out", "w", encoding="utf-8") as out:
                 code = subprocess.call([str(REDESIGN)], cwd=ROOT, stdout=out, stderr=subprocess.STDOUT)
+            if code != 0:
+                failed_samples.append(f"{name}(exit={code})")
             runs = sorted(set((ROOT / "output").glob("run_*")) - before)
             line = f"{name}\texit={code}\t{time.time() - start:.0f}s\t{' '.join(r.name for r in runs)}\n"
             with open(bench_log, "a", encoding="utf-8") as log:
@@ -215,6 +218,8 @@ def main(argv: list[str] | None = None) -> None:
             CONFIG.write_text(original, encoding="utf-8")
     finally:
         CONFIG.write_text(original, encoding="utf-8")
+    if failed_samples:
+        raise SystemExit("samples failed: " + ", ".join(failed_samples))
 
 
 if __name__ == "__main__":

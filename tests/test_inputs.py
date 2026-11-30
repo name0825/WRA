@@ -179,6 +179,44 @@ def test_collect_css_respects_the_byte_cap(tmp_path: Path) -> None:
     assert len(collect_css(bundle, bundle.entry, 40)) <= 40
 
 
+def test_collect_css_shares_one_utf8_byte_budget_between_inline_and_linked(tmp_path: Path) -> None:
+    root = tmp_path / "input"
+    root.mkdir()
+    (root / "a.css").write_text("a{content:'" + "가" * 200 + "'}", encoding="utf-8")
+    (root / "index.html").write_text(
+        '<html><head><link rel="stylesheet" href="a.css"><style>b{color:red}</style></head><body></body></html>',
+        encoding="utf-8",
+    )
+    bundle = discover(root)
+    css = collect_css(bundle, bundle.entry, 100)
+    assert len(css.encode("utf-8")) <= 100
+    assert "b{color:red}" in css
+    assert "�" not in css
+    assert len(collect_css(bundle, bundle.entry, 8).encode("utf-8")) <= 8
+
+
+def test_collect_js_budget_covers_inline_scripts(tmp_path: Path) -> None:
+    root = tmp_path / "input"
+    root.mkdir()
+    (root / "index.html").write_text("<html><body><script>" + "x();" * 100 + "</script></body></html>", encoding="utf-8")
+    bundle = discover(root)
+    assert len(collect_js(bundle, bundle.entry, 50).encode("utf-8")) <= 50
+
+
+@pytest.mark.parametrize("quote_mark", ["", '"', "'"])
+def test_rewrite_handles_unquoted_and_both_quote_styles(tmp_path: Path, quote_mark: str) -> None:
+    bundle = discover(_site(tmp_path))
+    html = rewrite_asset_paths(f"<img src={quote_mark}src/img/hero.png{quote_mark}>", bundle.render_map)
+    assert f"src={quote_mark}assets/hero.png{quote_mark}" in html
+
+
+def test_rewrite_asset_paths_rewrites_unquoted_attributes(tmp_path: Path) -> None:
+    bundle = discover(_site(tmp_path))
+    html = rewrite_asset_paths("<link rel=stylesheet href=css/site.css><img src=src/img/hero.png alt=x>", bundle.render_map)
+    assert "href=assets/site.css>" in html
+    assert "src=assets/hero.png alt=x>" in html
+
+
 def test_collect_css_rejects_a_path_traversal_reference(tmp_path: Path) -> None:
     (tmp_path / "secret.txt").write_text("SECRET_TOKEN", encoding="utf-8")
     root = tmp_path / "input"

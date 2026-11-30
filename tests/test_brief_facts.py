@@ -207,3 +207,35 @@ def test_label_matching_is_linear_on_adversarial_line():
 def test_label_matching_still_strips_decoration():
     facts = extract_brief_facts("- **주소:** 서울시 강남구 테헤란로 1 **  ")
     assert facts["address"] == "서울시 강남구 테헤란로 1"
+
+
+def test_a_relative_href_does_not_stand_in_for_the_briefs_absolute_link() -> None:
+    from wra.validator.brief_facts import find_dropped_brief_facts
+
+    brief = "docs: https://example.com/Docs"
+    assert find_dropped_brief_facts('<a href="example.com/Docs">d</a>', brief)
+    assert find_dropped_brief_facts('<a href="https://example.com/docs">d</a>', brief)
+    assert not find_dropped_brief_facts('<a href="HTTPS://EXAMPLE.com/Docs">d</a>', brief)
+    assert not find_dropped_brief_facts("<a href='https://example.com/Docs'>d</a>", brief)
+
+
+@pytest.mark.parametrize(
+    ("html", "brief", "dropped"),
+    [
+        ("<p>see https://example.com/Docs now</p>", "https://example.com/Docs", False),
+        ('<img src="https://cdn.example.com/x.png">', "https://cdn.example.com/x.png", False),
+        ('<a href="https://x.com/page?ref=a">p</a>', "https://x.com/page", False),
+        ('<a href="https://x.com/page#top">p</a>', "https://x.com/page", False),
+        ('<a href="https://x.com/page/?q=1">p</a>', "https://x.com/page", False),
+        ('<a href="https://x.com/page/">p</a>', "https://x.com/page", False),
+        ('<a href="https://x.com/page?q=2">p</a>', "https://x.com/page?q=1", True),
+        ('<a href="https://x.com/page?q=1#a">p</a>', "https://x.com/page?q=1", False),
+        ('<a href="//X.com/page">p</a>', "https://x.com/page", False),
+        ('<a href="example.com/Docs">https://example.com/Docs</a>', "https://example.com/Docs", True),
+        ('<a href="example.com/Docs">d</a><a href="https://example.com/Docs">d</a>', "https://example.com/Docs", False),
+    ],
+)
+def test_brief_links_match_by_destination_not_by_substring(html: str, brief: str, dropped: bool) -> None:
+    from wra.validator.brief_facts import find_dropped_brief_facts
+
+    assert bool(find_dropped_brief_facts(html, brief)) is dropped

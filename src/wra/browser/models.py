@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class BrowserViewport(BaseModel):
@@ -19,6 +19,17 @@ class BrowserConfig(BaseModel):
     localize_web_fonts: bool = True
     visual_inspection: bool = True
     evaluation_max_pixels: int | None = Field(default=None, gt=0)
+
+    @field_validator("viewports")
+    @classmethod
+    def viewport_names_must_be_unique(cls, viewports: list[BrowserViewport]) -> list[BrowserViewport]:
+        seen: set[str] = set()
+        for viewport in viewports:
+            key = viewport.name.casefold()
+            if key in seen:
+                raise ValueError(f"browser.viewports names must be unique (screenshots are saved by name): {viewport.name!r}")
+            seen.add(key)
+        return viewports
 
 
 class ContrastFailure(BaseModel):

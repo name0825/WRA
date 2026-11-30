@@ -89,14 +89,18 @@ class VisualInspector:
         self._llm_client = llm_client
         self._num_ctx = num_ctx
         self._system_prompt = Path(prompt_path).read_text(encoding="utf-8")
+        self.last_check_failed = False
 
     def inspect(self, browser_result: BrowserEvaluationResult | None, html: str, model: str, think: bool | None = False, timeout: float | None = None) -> list[str]:
         """High-severity defects seen in the screenshots; [] when there are none or the call fails.
+
+        `last_check_failed` is True after a call whose reply could not be used, so a failed check is not mistaken for a clean one.
 
         A claim in `DOM_CHECKED_KINDS` (an overlap, a broken layout, clipped text, or unreadable text) with no
         matching deterministic DOM evidence is dropped rather than kept: 3/3
         checked claims of this kind were false (see plan_114a).
         """
+        self.last_check_failed = False
         if browser_result is None or not browser_result.enabled or not model:
             return []
         shots = [viewport for viewport in browser_result.viewports if viewport.screenshot_path]
@@ -137,6 +141,7 @@ class VisualInspector:
         except LLMTransportError:
             raise
         except Exception as exc:
+            self.last_check_failed = True
             logger.warning("Visual inspection failed, continuing without it: %s", exc)
             logger.error("Visual inspection did not run: model=%s screenshots=%d error=%s", model, len(shots), exc)
             return []

@@ -1,6 +1,7 @@
 from dataclasses import dataclass, field
 from collections import Counter
 from pathlib import Path
+import codecs
 import logging
 import os
 import posixpath
@@ -21,8 +22,8 @@ BRIEF_EXTENSIONS = {".md", ".txt", ".yaml", ".yml"}
 IGNORED_DIRECTORIES = {".git", "node_modules", "__pycache__", ".cache", ".idea", ".vscode"}
 
 _ENTRY_PREFERENCE = ("index.html", "index.htm", "input.html")
-_URL_ATTRIBUTE_RE = re.compile(r"""(\b(?:src|href|poster|data-src)\s*=\s*)(["'])([^"']*)\2""", re.I)
-_SRCSET_RE = re.compile(r"""(\bsrcset\s*=\s*)(["'])([^"']*)\2""", re.I)
+_URL_ATTRIBUTE_RE = re.compile(r"""(\b(?:src|href|poster|data-src)\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))""", re.I)
+_SRCSET_RE = re.compile(r"""(\bsrcset\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))""", re.I)
 _CSS_URL_RE = re.compile(r"""(url\(\s*)(["']?)([^"')]+)\2(\s*\))""", re.I)
 _CSS_IMPORT_RE = re.compile(r"""(@import\s+)(["'])([^"']+)\2""", re.I)
 _STYLE_BLOCK_RE = re.compile(r"<style\b[^>]*>(.*?)</style>", re.I | re.S)
@@ -326,6 +327,13 @@ def _rewrite_css_urls(text: str, asset_map: dict[str, str], base: str, start: st
     return _CSS_IMPORT_RE.sub(replace_import, _CSS_URL_RE.sub(replace_url, text))
 
 
+def _attribute_value(match: re.Match[str]) -> tuple[str, str]:
+    for quote_mark, group in (('"', 2), ("'", 3), ("", 4)):
+        if match.group(group) is not None:
+            return quote_mark, match.group(group)
+    return "", ""
+
+
 def rewrite_asset_paths(html: str, asset_map: dict[str, str], page_map: dict[str, str] | None = None, source: str = "") -> str:
     """Point every local asset and page reference at its delivered output path."""
     combined = dict(asset_map)
@@ -333,19 +341,21 @@ def rewrite_asset_paths(html: str, asset_map: dict[str, str], page_map: dict[str
     base = posixpath.dirname(source.replace("\\", "/"))
 
     def replace_attribute(match: re.Match[str]) -> str:
-        target = _mapped(match.group(3), combined, base)
-        return f"{match.group(1)}{match.group(2)}{target}{match.group(2)}" if target else match.group(0)
+        quote_mark, value = _attribute_value(match)
+        target = _mapped(value, combined, base)
+        return f"{match.group(1)}{quote_mark}{target}{quote_mark}" if target else match.group(0)
 
     def replace_srcset(match: re.Match[str]) -> str:
+        quote_mark, value = _attribute_value(match)
         parts = []
-        for candidate in match.group(3).split(","):
+        for candidate in value.split(","):
             piece = candidate.strip()
             if not piece:
                 continue
             url, _, descriptor = piece.partition(" ")
             target = _mapped(url, combined, base)
             parts.append(f"{target or url} {descriptor}".strip())
-        return f"{match.group(1)}{match.group(2)}{', '.join(parts)}{match.group(2)}"
+        return f"{match.group(1)}{quote_mark}{', '.join(parts)}{quote_mark}"
 
     html = _URL_ATTRIBUTE_RE.sub(replace_attribute, html)
     html = _SRCSET_RE.sub(replace_srcset, html)
@@ -408,18 +418,50 @@ def _resolve_local(reference: str, page: InputPage, bundle: InputBundle) -> Path
     return None
 
 
-def _read_capped(paths: list[Path], limit: int, label: str) -> str:
-    chunks: list[str] = []
-    total = 0
+def _decode_within(data: bytes, room: int) -> tuple[str, bool]:
+    truncated = len(data) > room
+    decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+    text = decoder.decode(data[:room], final=not truncated)
+    encoded = text.encode("utf-8")
+    if len(encoded) > room:
+        text = codecs.getincrementaldecoder("utf-8")(errors="replace").decode(encoded[:room], final=False)
+        truncated = True
+    return text, truncated
+
+
+def _read_capped(inline: str, paths: list[Path], limit: int, label: str) -> str:
+    parts: list[str] = []
+    used = 0
+    truncated = False
+
+    def room() -> int:
+        return limit - used - (1 if parts else 0)
+
+    def take(text: str) -> None:
+        nonlocal used
+        if text.strip():
+            used += len(text.encode("utf-8")) + (1 if parts else 0)
+            parts.append(text)
+
+    if inline.strip():
+        text, truncated = _decode_within(inline.encode("utf-8"), max(0, limit))
+        take(text)
+        if truncated:
+            logger.warning("%s truncated at %d bytes: source=inline", label, limit)
     for path in paths:
-        text = path.read_text(encoding="utf-8", errors="replace")
-        if total + len(text) > limit:
-            chunks.append(text[: max(0, limit - total)])
+        if truncated:
+            break
+        available = room()
+        if available <= 0:
             logger.warning("%s truncated at %d bytes: source=%s", label, limit, path)
             break
-        chunks.append(text)
-        total += len(text)
-    return "\n".join(chunks)
+        with path.open("rb") as handle:
+            data = handle.read(available + 1)
+        text, truncated = _decode_within(data, available)
+        take(text)
+        if truncated:
+            logger.warning("%s truncated at %d bytes: source=%s", label, limit, path)
+    return "\n".join(parts)
 
 
 def collect_css(bundle: InputBundle, page: InputPage, limit: int) -> str:
@@ -433,8 +475,7 @@ def collect_css(bundle: InputBundle, page: InputPage, limit: int) -> str:
             linked.append(resolved)
     if not linked:
         linked = [item.path for item in bundle.files_of("css")]
-    external = _read_capped(linked, limit, "CSS")
-    combined = "\n".join(part for part in (inline, external) if part.strip())
+    combined = _read_capped(inline, linked, limit, "CSS")
     logger.debug("CSS collected: page=%s inline_chars=%d external_files=%d total_chars=%d", page.relative, len(inline), len(linked), len(combined))
     return combined
 
@@ -449,5 +490,4 @@ def collect_js(bundle: InputBundle, page: InputPage, limit: int) -> str:
             linked.append(resolved)
     if not linked:
         linked = [item.path for item in bundle.files_of("js")]
-    external = _read_capped(linked, limit, "JavaScript")
-    return "\n".join(part for part in (inline, external) if part.strip())
+    return _read_capped(inline, linked, limit, "JavaScript")

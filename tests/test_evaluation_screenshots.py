@@ -1,9 +1,10 @@
 import io
 import json
 
+import pytest
 from PIL import Image
 
-from wra.browser.models import BrowserEvaluationResult, BrowserViewportResult
+from wra.browser.models import BrowserConfig, BrowserEvaluationResult, BrowserViewport, BrowserViewportResult
 from wra.core.models import FeatureModel
 from wra.designer.schema import (
     ColorSystem,
@@ -22,6 +23,11 @@ from wra.evaluator.llm import _EVALUATOR_CHARS_PER_TOKEN, _MAX_FAILURE_CHARS, LL
 from wra.evaluator.screenshots import MIN_SCREENSHOT_PIXELS, PIXELS_PER_IMAGE_TOKEN, fit_screenshots
 from wra.llm.client import LLMClient
 from wra.llm.context import OUTPUT_HEADROOM_TOKENS, estimate_num_ctx
+
+
+def test_duplicate_viewport_names_are_rejected():
+    with pytest.raises(ValueError, match="unique"):
+        BrowserConfig(viewports=[BrowserViewport(name="desktop", width=1440, height=900), BrowserViewport(name="Desktop", width=1024, height=768)])
 
 
 def _png(path, size):

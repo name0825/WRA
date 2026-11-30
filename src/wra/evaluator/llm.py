@@ -463,6 +463,12 @@ def _apply_fact_loss_penalty(parsed: dict, fact_loss_findings: list[str], conten
     parsed["summary"] = f"{parsed['summary']} {note}" if isinstance(parsed.get("summary"), str) and parsed["summary"] else note
 
 
+def _note_visual_check_failure(parsed: dict) -> None:
+    note = "Visual inspection did not run: screenshot defects were not checked, so the absence of visual findings is not a clean result."
+    parsed["summary"] = f"{parsed['summary']} {note}" if isinstance(parsed.get("summary"), str) and parsed["summary"] else note
+    logger.warning("Evaluation produced without a usable visual inspection")
+
+
 def _drop_refuted_claims(parsed: dict, html: str, browser_result: BrowserEvaluationResult | None, visual_findings: list[str]) -> None:
     """Drop prose sentences that assert a loading failure or overflow the browser measurement contradicts.
 
@@ -490,12 +496,20 @@ def _drop_refuted_claims(parsed: dict, html: str, browser_result: BrowserEvaluat
 
     dropped: list[str] = []
 
+    def measured(sentence: str) -> bool:
+        if not browser_result.failed_viewports:
+            return True
+        lowered = sentence.lower()
+        if any(name.lower() in lowered for name in browser_result.failed_viewports):
+            return False
+        return any(viewport.name.lower() in lowered for viewport in browser_result.viewports)
+
     def refuted(sentence: str) -> bool:
         if _PRAISE_LABEL.match(sentence) or _CLAIM_NEGATION.search(sentence):
             return False
         for pattern in patterns:
             match = pattern.search(sentence)
-            if match and not _HYPOTHETICAL_LEAD.search(sentence[:match.start()]):
+            if match and not _HYPOTHETICAL_LEAD.search(sentence[:match.start()]) and (pattern is not _REFUTABLE_OVERFLOW_WORDING or measured(sentence)):
                 return True
         return False
 
@@ -598,7 +612,7 @@ class LLMEvaluator:
             "source's facts correctly, and invents no external assets or checkable facts - not on how much source wording survived."
         )
 
-    def evaluate(self, features: FeatureModel, design_spec: DesignSpec, html: str, browser_result: BrowserEvaluationResult | None = None, content_findings: list[str] | None = None, ux_findings: list[str] | None = None, visual_findings: list[str] | None = None, model: str | None = None, think: bool | None = None, timeout: float | None = None, fact_loss_findings: list[str] | None = None) -> EvaluationResult:
+    def evaluate(self, features: FeatureModel, design_spec: DesignSpec, html: str, browser_result: BrowserEvaluationResult | None = None, content_findings: list[str] | None = None, ux_findings: list[str] | None = None, visual_findings: list[str] | None = None, model: str | None = None, think: bool | None = None, timeout: float | None = None, fact_loss_findings: list[str] | None = None, visual_check_failed: bool = False) -> EvaluationResult:
         selected_model = model or self._model
         selected_think = self._think if think is None else think
         selected_timeout = self._timeout if timeout is None else timeout
@@ -658,6 +672,8 @@ class LLMEvaluator:
                     _enforce_factual_caps(parsed, content_findings or [])
                     _drop_refuted_claims(parsed, html, browser_result, visual_findings or [])
                     _apply_fact_loss_penalty(parsed, fact_loss_findings or [], self._content_freedom)
+                    if visual_check_failed:
+                        _note_visual_check_failure(parsed)
                 result = EvaluationResult.model_validate(parsed)
             except LLMTransportError:
                 logger.error("Evaluation aborted by LLM transport failure: model=%s", selected_model)

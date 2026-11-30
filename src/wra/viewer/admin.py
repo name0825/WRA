@@ -4,6 +4,7 @@ Everything here is gated by :mod:`wra.viewer.security`; the result-viewing
 routes in :mod:`wra.viewer.server` are untouched and stay open.
 """
 
+import os
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
@@ -213,20 +214,27 @@ def create_admin_blueprint(config: ViewerConfig, output_root: Path) -> Blueprint
     def input_upload():
         if not config.admin.allow_input_edit:
             return jsonify({"error": "입력 파일 편집이 잠겨 있습니다 (viewer.admin.allow_input_edit)."}), 403
+        used = inputsmod.directory_size(input_dir)
+        if request.content_length is not None and request.content_length > inputsmod.MAX_INPUT_TOTAL_BYTES - used + UPLOAD_ENVELOPE_SLACK:
+            return jsonify({"error": _quota_error()}), 400
         uploads = request.files.getlist("files")
         names = request.form.getlist("paths")
         if len(uploads) > inputsmod.MAX_UPLOAD_FILES:
             return jsonify({"error": f"한 번에 올릴 수 있는 파일 수를 넘었습니다 (최대 {inputsmod.MAX_UPLOAD_FILES}개)."}), 400
-        payloads = [upload.read() for upload in uploads]
-        incoming = sum(len(data) for data in payloads)
-        if inputsmod.directory_size(input_dir) + incoming > inputsmod.MAX_INPUT_TOTAL_BYTES:
-            limit_gib = inputsmod.MAX_INPUT_TOTAL_BYTES // (1024 ** 3)
-            return jsonify({"error": f"입력 폴더 용량 제한을 넘었습니다 (최대 {limit_gib}GiB)."}), 400
+        sizes = []
+        for upload in uploads:
+            upload.stream.seek(0, os.SEEK_END)
+            sizes.append(upload.stream.tell())
+            upload.stream.seek(0)
+        if used + sum(sizes) > inputsmod.MAX_INPUT_TOTAL_BYTES:
+            return jsonify({"error": _quota_error()}), 400
         saved, failures = 0, []
         for index, upload in enumerate(uploads):
             relative = names[index] if index < len(names) else (upload.filename or "")
             try:
-                inputsmod.save_upload(input_dir, relative or upload.filename or "", payloads[index])
+                if sizes[index] > inputsmod.MAX_UPLOAD_BYTES:
+                    raise ValueError(f"파일이 너무 큽니다 ({relative or upload.filename}, 최대 {inputsmod.MAX_UPLOAD_BYTES // (1024 * 1024)}MB)")
+                inputsmod.save_upload(input_dir, relative or upload.filename or "", upload.stream.read())
             except (ValueError, OSError) as failure:
                 failures.append(str(failure))
             else:
@@ -286,6 +294,14 @@ def create_admin_blueprint(config: ViewerConfig, output_root: Path) -> Blueprint
             session_expires=expires.strftime("%Y-%m-%d %H:%M") if expires else None)
 
     return blueprint
+
+
+UPLOAD_ENVELOPE_SLACK = 1024 * 1024
+
+
+def _quota_error() -> str:
+    limit_gib = inputsmod.MAX_INPUT_TOTAL_BYTES // (1024 ** 3)
+    return f"입력 폴더 용량 제한을 넘었습니다 (최대 {limit_gib}GiB)."
 
 
 def _same_origin() -> bool:

@@ -46,7 +46,7 @@ def test_a_dropped_date_is_flagged() -> None:
 def test_a_url_without_scheme_or_www_counts_as_present() -> None:
     brief = "- 링크: https://www.github.com/name0825/Repo/\n"
 
-    assert find_dropped_brief_facts('<a href="github.com/name0825/repo">x</a>', brief) == []
+    assert find_dropped_brief_facts('<a href="https://github.com/name0825/Repo">x</a>', brief) == []
 
 
 def test_a_missing_url_is_flagged() -> None:

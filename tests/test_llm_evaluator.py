@@ -1545,3 +1545,47 @@ def test_fact_loss_findings_are_not_content_findings_and_never_trigger_the_factu
 
     assert "Factual accuracy cap" not in result.content_preservation.feedback
     assert "800 lm" not in evaluator._llm_client.calls[0]["prompt"].split("INPUT:")[1].split("deterministic_ux_findings")[0]
+
+
+_MOBILE_OVERFLOW_SENTENCE = "Weak: The deterministic findings indicate a horizontal overflow on the mobile viewport (390px), hurting layout."
+
+
+def _two_viewport_browser(failed: list[str]) -> BrowserEvaluationResult:
+    return BrowserEvaluationResult(enabled=True, viewports=[BrowserViewportResult(name="desktop", width=1440, height=900)], failed_viewports=failed)
+
+
+def test_mobile_overflow_claim_is_kept_when_only_the_mobile_measurement_failed(tmp_path):
+    payload = _payload_with(responsive_design={"score": 7, "feedback": f"Layout adapts well. {_MOBILE_OVERFLOW_SENTENCE}"})
+    evaluator = _evaluator_with_payload(tmp_path, payload)
+
+    result = evaluator.evaluate(FeatureModel(), make_spec(), _CLEAN_HTML, browser_result=_two_viewport_browser(["mobile"]))
+
+    assert _MOBILE_OVERFLOW_SENTENCE in result.responsive_design.feedback
+
+
+def test_mobile_overflow_claim_is_dropped_when_mobile_was_measured_clean(tmp_path):
+    payload = _payload_with(responsive_design={"score": 7, "feedback": f"Layout adapts well. {_MOBILE_OVERFLOW_SENTENCE}"})
+    evaluator = _evaluator_with_payload(tmp_path, payload)
+    browser = BrowserEvaluationResult(enabled=True, viewports=[BrowserViewportResult(name="mobile", width=390, height=844)])
+
+    result = evaluator.evaluate(FeatureModel(), make_spec(), _CLEAN_HTML, browser_result=browser)
+
+    assert result.responsive_design.feedback == "Layout adapts well."
+
+
+def test_desktop_overflow_claim_is_still_dropped_when_only_mobile_failed(tmp_path):
+    evaluator = _evaluator_with_payload(tmp_path, _claims_payload())
+
+    result = evaluator.evaluate(FeatureModel(), make_spec(), _CLEAN_HTML, browser_result=_two_viewport_browser(["mobile"]))
+
+    assert _OVERFLOW_SENTENCE not in result.responsive_design.feedback
+
+
+def test_failed_visual_check_is_noted_in_the_summary(tmp_path):
+    evaluator = _evaluator_with_payload(tmp_path, _payload_with(summary="Good page."))
+
+    flagged = evaluator.evaluate(FeatureModel(), make_spec(), _CLEAN_HTML, visual_check_failed=True)
+    clean = evaluator.evaluate(FeatureModel(), make_spec(), _CLEAN_HTML)
+
+    assert "Visual inspection did not run" in flagged.summary
+    assert clean.summary == "Good page."

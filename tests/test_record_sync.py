@@ -328,3 +328,61 @@ def test_markdown_records_fill_an_empty_main_with_every_fact_and_stay_idempotent
     assert find_dropped_brief_facts(page, PROFILE, limit=1000) == []
     again, second = sync_brief_records(page, records, "madmax")
     assert again == page and second == []
+
+
+def test_a_relative_href_is_repaired_to_the_briefs_absolute_link() -> None:
+    records = [RecordSection(id="p", records=[BriefRecord(id="p.0", fields={"title": "Foo service", "github": "https://example.com/Docs"})])]
+    page = _page('<article data-wra-record="p.0"><h3 data-wra-field="title">Foo service</h3><a data-wra-field="github" href="example.com/Docs">x</a></article>')
+    fixed, repairs = sync_brief_records(page, records, "low")
+
+    assert repairs
+    assert 'href="https://example.com/Docs"' in fixed
+    assert 'href="example.com/Docs"' not in fixed
+    assert sync_brief_records(fixed, records, "low") == (fixed, [])
+
+
+def test_a_broken_relative_href_around_matching_text_is_fixed_not_duplicated() -> None:
+    records = [RecordSection(id="p", records=[BriefRecord(id="p.0", fields={"title": "Foo service", "github": "https://example.com/Docs"})])]
+    page = _page('<article data-wra-record="p.0"><h3 data-wra-field="title">Foo service</h3><p data-wra-field="github"><a href="example.com/Docs">https://example.com/Docs</a></p></article>')
+    fixed, repairs = sync_brief_records(page, records, "low")
+
+    assert repairs
+    assert fixed.count("<a ") == 1
+    assert 'href="https://example.com/Docs"' in fixed
+    assert sync_brief_records(fixed, records, "low") == (fixed, [])
+
+
+@pytest.mark.parametrize("link", ['<span>https://example.com/Docs</span>', '<a href="https://example.com/Docs?ref=a#top">x</a>', '<img src="https://example.com/Docs">'])
+def test_a_link_already_present_is_not_appended_again(link: str) -> None:
+    records = [RecordSection(id="p", records=[BriefRecord(id="p.0", fields={"title": "Foo service", "github": "https://example.com/Docs"})])]
+    page = _page(f'<article data-wra-record="p.0"><h3 data-wra-field="title">Foo service</h3>{link}</article>')
+
+    assert sync_brief_records(page, records, "low") == (page, [])
+
+
+@pytest.mark.parametrize("tag", [' data-wra-record="p.0"', ""])
+def test_a_broken_href_in_a_record_without_field_tags_is_fixed_in_place(tag: str) -> None:
+    records = [RecordSection(id="p", records=[BriefRecord(id="p.0", fields={"title": "Foo service", "github": "https://example.com/Docs"})])]
+    page = _page(f'<ul><li{tag}><h3>Foo service</h3><a href="example.com/Docs">Docs</a></li></ul>')
+    fixed, repairs = sync_brief_records(page, records, "low")
+
+    assert repairs
+    assert fixed.count("<a ") == 1
+    assert 'href="https://example.com/Docs"' in fixed
+    assert sync_brief_records(fixed, records, "low") == (fixed, [])
+
+
+@pytest.mark.parametrize("tagged", [False, True])
+def test_two_keys_sharing_one_broken_link_fix_it_once(tagged: bool) -> None:
+    fields = {"title": "Foo service", "github": "https://example.com/Docs", "url": "https://example.com/Docs"}
+    records = [RecordSection(id="p", records=[BriefRecord(id="p.0", fields=fields)])]
+    anchor = '<a data-wra-field="github" href="example.com/Docs">Docs</a>' if tagged else '<a href="example.com/Docs">Docs</a>'
+    page = _page(f'<article data-wra-record="p.0"><h3>Foo service</h3>{anchor}</article>')
+    fixed, repairs = sync_brief_records(page, records, "low")
+
+    assert repairs
+    assert _balanced(fixed)
+    assert fixed.count("<a ") == 1
+    assert fixed.count('href="https://example.com/Docs"') == 1
+    assert ">Docs</a>" in fixed
+    assert sync_brief_records(fixed, records, "low") == (fixed, [])

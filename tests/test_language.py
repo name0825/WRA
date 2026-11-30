@@ -9,6 +9,11 @@ def test_infers_korean_and_english() -> None:
     assert infer_language(EN) == "en"
 
 
+def test_a_spanish_brief_is_not_mistaken_for_english() -> None:
+    es = "Somos una panadería artesanal en Madrid. Horneamos pan de masa madre cada mañana para nuestros vecinos del barrio. " * 6
+    assert infer_language(es) is None
+
+
 def test_mixed_or_empty_text_has_no_language() -> None:
     assert infer_language("") is None
     assert infer_language("12345 !!!") is None

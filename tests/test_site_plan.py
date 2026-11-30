@@ -279,6 +279,8 @@ def test_madmax_applies_the_plan_to_the_output_pages(tmp_path: Path) -> None:
     assert (run_dir / "data" / "company" / "original.html").is_file()
     assert (run_dir / "data" / "company" / "original_history.html").is_file()
     assert json.loads((run_dir / "data" / "company" / "sources.json").read_text(encoding="utf-8"))["sources"] == ["about", "history"]
+    assert "<h1>About</h1>" in pages[1].html and "<h1>History</h1>" in pages[1].html
+    assert pages[0].html.count("<html") == 1
 
 
 def test_links_to_a_merged_away_page_are_retargeted() -> None:

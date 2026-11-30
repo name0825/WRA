@@ -502,6 +502,28 @@ def test_an_upload_over_the_input_folder_size_cap_is_refused(console, tmp_path: 
     assert not (tmp_path / "input" / "big.html").exists()
 
 
+def test_an_upload_far_over_the_quota_is_refused_before_the_body_is_parsed(console, tmp_path: Path, monkeypatch) -> None:
+    from werkzeug.formparser import FormDataParser
+    client, _ = console(allow_input_edit=True)
+    monkeypatch.setattr(inputs, "MAX_INPUT_TOTAL_BYTES", 10)
+    parsed = []
+    original = FormDataParser.parse
+    monkeypatch.setattr(FormDataParser, "parse", lambda self, *args, **kwargs: parsed.append(1) or original(self, *args, **kwargs))
+    response = upload(client, "big.html", b"x" * (2 * 1024 * 1024), "big.html")
+    assert response.status_code == 400
+    assert not parsed
+    assert not (tmp_path / "input" / "big.html").exists()
+
+
+def test_an_oversized_file_is_refused_without_being_read_into_memory(console, tmp_path: Path, monkeypatch) -> None:
+    client, _ = console(allow_input_edit=True)
+    monkeypatch.setattr(inputs, "MAX_UPLOAD_BYTES", 10)
+    monkeypatch.setattr(inputs, "save_upload", lambda *args: pytest.fail("an oversized file reached save_upload"))
+    response = upload(client, "big.html", b"x" * 20, "big.html")
+    assert response.status_code == 400
+    assert not (tmp_path / "input" / "big.html").exists()
+
+
 def test_stopping_on_windows_kills_the_process_tree(monkeypatch, tmp_path: Path) -> None:
     from wra.viewer import process as processmod
     monkeypatch.setattr(processmod.sys, "platform", "win32")

@@ -1,4 +1,5 @@
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 import logging
 import re
@@ -95,6 +96,8 @@ _IMAGE_KEYS = frozenset({"image", "img", "src", "thumbnail", "icon", "logo", "ph
 
 
 def _scalar(value) -> str | None:
+    if isinstance(value, date):
+        return value.isoformat()
     if isinstance(value, (str, int, float)) and not isinstance(value, bool):
         return str(value).strip() or None
     return None

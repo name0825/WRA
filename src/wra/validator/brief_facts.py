@@ -1,6 +1,7 @@
 import re
 import unicodedata
 from html import escape, unescape
+from typing import NamedTuple
 from urllib.parse import unquote
 
 from wra.validator.dates import find_dropped_dates
@@ -16,6 +17,10 @@ _FACT_FINDING_RE = re.compile(rf"^{re.escape(MISSING_BRIEF_FACT_PREFIX)}: (date|
 _URL_RE = re.compile(r"https?://[A-Za-z0-9\-._~:/?#@$&+,;=%!()]+", re.IGNORECASE)
 _URL_TRAILING = ".,;:!*)"
 _ATTR_RE = re.compile(r"""\b(?:alt|title|aria-label|href)\s*=\s*(?:"([^"]*)"|'([^']*)')""", re.IGNORECASE)
+_URL_PARTS_RE = re.compile(r"^https?://(?:www\.)?([^/?#]*)([^?#]*)(?:\?([^#]*))?", re.IGNORECASE | re.DOTALL)
+_LINK_ATTR_RE = re.compile(r"""(?<![\w-])(?:href|src)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))""", re.IGNORECASE)
+_ABSOLUTE_RE = re.compile(r"(?:https?:)?//", re.IGNORECASE)
+_SCHEME_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*:(?!\d+(?:[/?#]|$))")
 _EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 _PHONE_RE = re.compile(r"\+?\d[\d\s().-]{6,}\d")
 _LIST_ITEM_RE = re.compile(r"^\s*(?:[-*]|\d{1,3}[.)])\s+(.+?)\s*$")
@@ -39,9 +44,42 @@ def _squash(text: str) -> str:
     return re.sub(r"[\s\-]+", "", unicodedata.normalize("NFKC", text).lower())
 
 
+def _url_keys(url: str) -> list[str]:
+    match = _URL_PARTS_RE.match(unquote(unescape(url.strip().rstrip(_URL_TRAILING))))
+    if not match:
+        return []
+    base = match.group(1).lower() + match.group(2).rstrip("/")
+    return [base, f"{base}?{match.group(3)}"] if match.group(3) else [base]
+
+
 def _url_key(url: str) -> str:
-    key = re.sub(r"^https?://(?:www\.)?", "", unquote(url.rstrip(_URL_TRAILING)), flags=re.IGNORECASE)
-    return key.lower().rstrip("/")
+    keys = _url_keys(url)
+    return keys[-1] if keys else ""
+
+
+class _UrlIndex(NamedTuple):
+    absolute: frozenset[str]
+    text: frozenset[str]
+    broken: frozenset[str]
+
+    def has(self, url: str) -> bool:
+        key = _url_key(url)
+        return bool(key) and (key in self.absolute or (key in self.text and key not in self.broken))
+
+
+def _url_index(html: str) -> _UrlIndex:
+    absolute: set[str] = set()
+    broken: set[str] = set()
+    for first, second, third in _LINK_ATTR_RE.findall(html):
+        value = unescape(first or second or third).strip()
+        if _ABSOLUTE_RE.match(value):
+            absolute.update(_url_keys("https:" + value if value.startswith("//") else value))
+        elif re.match(r"[A-Za-z0-9]", value) and not _SCHEME_RE.match(value):
+            broken.update(_url_keys("https://" + value))
+    text: set[str] = set()
+    for url in _URL_RE.findall(extract_visible_text(html)):
+        text.update(_url_keys(url))
+    return _UrlIndex(frozenset(absolute), frozenset(text), frozenset(broken))
 
 
 def _attribute_text(html: str) -> str:
@@ -138,14 +176,14 @@ def find_dropped_brief_facts(html: str, brief: str, limit: int = _MAX_FINDINGS) 
         spelling = _DATE_SPELLING_RE.search(finding)
         findings.append(f"{MISSING_BRIEF_FACT_PREFIX}: date {spelling.group(1) if spelling else finding}")
 
-    raw_html = unquote(unescape(html)).lower()
+    page_links = _url_index(html)
     seen_urls: set[str] = set()
     for url in _URL_RE.findall(brief):
         key = _url_key(url)
         if key in seen_urls:
             continue
         seen_urls.add(key)
-        if key not in raw_html:
+        if not page_links.has(url):
             findings.append(f"{MISSING_BRIEF_FACT_PREFIX}: url {url.rstrip(_URL_TRAILING)}")
 
     page = _squash(extract_visible_text(html) + " " + _attribute_text(html))

@@ -379,7 +379,7 @@ class InputPreparer:
             prepared.append(PreparedPage(
                 slug=planned.slug,
                 relative=page_sources[0].relative,
-                html=page_sources[0].html,
+                html="\n".join(source.html for source in page_sources),
                 features=features,
                 run_root=root,
                 data_dir=data_dir,

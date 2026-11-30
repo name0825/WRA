@@ -194,3 +194,10 @@ def test_the_briefs_language_beats_whatever_the_creator_wrote(tmp_path: Path, mo
     (page,) = InputPreparer(config=_config("madmax"), analyzer=None, creator=StubCreator(draft)).prepare(bundle, tmp_path / "run")
 
     assert page.features.metadata.language == "ko"
+
+
+def test_unquoted_yaml_dates_stay_iso_strings(tmp_path: Path) -> None:
+    text = "sections:\n  - id: awards\n    items:\n      - date: 2026-11-30\n        at: 2026-11-30 10:00:00\n        title: Prize\n"
+    records = discover(_write(tmp_path, "brief.yaml", text)).records
+
+    assert records[0].records[0].fields =={"date": "2026-11-30", "at": "2026-11-30T10:00:00", "title": "Prize"}

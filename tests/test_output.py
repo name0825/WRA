@@ -213,11 +213,32 @@ def test_an_unscored_iteration_does_not_overwrite_the_published_page(tmp_path: P
     assert result["pages"]["index"] == {"best_iteration": 1, "best_score": 9.0}
 
 
-def test_the_first_iteration_is_published_even_unscored(tmp_path: Path) -> None:
+def test_an_unscored_first_iteration_is_saved_but_not_published(tmp_path: Path) -> None:
     manager = OutputManager(tmp_path, "all")
-    manager.save_iteration(iteration=1, slug="index", html="<html>only</html>", score=None)
+    manager.register_pages(["index"])
+    manager.save_iteration(iteration=1, slug="index", html="<html>only</html>", score=None, floor_violations=[])
 
-    assert (tmp_path / "index.html").read_text(encoding="utf-8") == "<html>only</html>"
+    assert (tmp_path / "iterations" / "iter1" / "index.html").is_file()
+    assert not (tmp_path / "index.html").exists()
+    result = json.loads((tmp_path / "result.json").read_text(encoding="utf-8"))
+    assert result["pages"]["index"] == {"best_iteration": None, "best_score": None}
+    assert "floor_met" not in result
+
+
+def test_a_repaired_best_marks_its_evaluation_stale(tmp_path: Path) -> None:
+    manager = OutputManager(tmp_path, "all")
+    manager.register_pages(["index"])
+    manager.save_iteration(iteration=1, slug="index", html="<html>a</html>", score=7.0, floor_violations=["x"])
+    assert "evaluation_stale" not in json.loads((tmp_path / "result.json").read_text(encoding="utf-8"))
+
+    manager.replace_best_html("index", "<html>repaired</html>", [])
+    manager.finalize("index")
+
+    assert (tmp_path / "index.html").read_text(encoding="utf-8") == "<html>repaired</html>"
+    result = json.loads((tmp_path / "result.json").read_text(encoding="utf-8"))
+    assert result["pages"]["index"]["evaluation_stale"] is True
+    assert result["evaluation_stale"] is True
+    assert result["floor_met"] is True
 
 
 def test_every_page_is_published_as_it_is_scored(tmp_path: Path) -> None:

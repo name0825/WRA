@@ -60,6 +60,8 @@ def _reencoded_image(path: Path) -> bytes | None:
             image.load()
             if image.mode not in {"1", "L", "LA", "P", "RGB", "RGBA", "I;16"}:
                 image = image.convert("RGBA" if "A" in image.getbands() else "RGB")
+            transparency = image.info.get("transparency")
+            image.info = {} if transparency is None else {"transparency": transparency}
             buffer = io.BytesIO()
             image.save(buffer, format="PNG")
             return buffer.getvalue()
