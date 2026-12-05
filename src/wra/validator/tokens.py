@@ -119,6 +119,7 @@ _KOREAN_TAILS = frozenset({
     "고", "게", "며", "여", "면", "서", "지", "야", "요", "죠",
     "시고", "시며", "시여", "시는", "신", "하고", "하며", "하여", "하게", "하면",
     "합니다", "입니다", "습니다", "됩니다", "있고", "있게",
+    "인", "이며", "이고", "인데",
 })
 _KOREAN_PARTICLES = frozenset({
     "", "은", "는", "이", "가", "을", "를", "과", "와", "의", "도", "만", "에", "께",
@@ -266,6 +267,18 @@ _WHITESPACE_RE = re.compile(r"\s+")
 _GENERIC_INSTITUTION_WORDS = ("기술", "부설", "기업", "연구", "종합", "부속", "자체", "자사")
 
 
+# Words that sit in front of an institution keyword without naming one:
+# "our Academy", "the University", "High School".
+_INSTITUTION_EN_DETERMINERS = frozenset({
+    "the", "our", "your", "their", "its", "my", "his", "her", "this", "that", "a", "an",
+    "high", "middle", "elementary", "business", "graduate",
+})
+
+
+def _is_institution_determiner(word: str) -> bool:
+    return word[0].islower() or word.lower() in _INSTITUTION_EN_DETERMINERS
+
+
 def _is_generic_institution(core: str) -> bool:
     if not core.endswith("연구소"):
         return False
@@ -288,7 +301,11 @@ def _extract_institution_cores(text: str) -> set[str]:
     """
     cores: set[str] = set()
     for line in text.splitlines():
-        cores.update(f"{match.group(1)} {match.group(2)}" for match in _INSTITUTION_EN_RE.finditer(line))
+        cores.update(
+            f"{match.group(1)} {match.group(2)}"
+            for match in _INSTITUTION_EN_RE.finditer(line)
+            if not _is_institution_determiner(match.group(1))
+        )
         cores.update(core for core in _INSTITUTION_KO_RE.findall(line) if not _is_generic_institution(core))
     return cores
 
@@ -685,6 +702,7 @@ _DIGIT_RUN_RE = re.compile(r"\d+")
 _UNIT_SUFFIXES = frozenset({
     "st", "nd", "rd", "th", "px", "em", "rem", "ms", "s", "m", "h", "k", "km", "kg", "g", "mb", "gb", "kb", "x",
     "vw", "vh", "pt", "yr", "yrs", "sec", "min", "hr", "hrs", "ea", "pcs", "fps", "hz", "dpi", "mm", "cm", "ml", "l",
+    "t", "mg", "ppm", "mah", "ghz", "mhz", "tb", "nm", "cc",
 })
 
 
@@ -774,7 +792,7 @@ def _dropped_numeral_context(features: FeatureModel) -> tuple[set[tuple[str, str
     return source_pairs, source_token_set, numeral_gaps, normalized_source
 
 
-def _find_dropped_numerals(html: str, features: FeatureModel) -> list[str]:
+def _find_dropped_numerals(html: str, features: FeatureModel, content_freedom: ContentFreedom = "low") -> list[str]:
     """Report a source number phrase restated with its numeral or multiplier dropped.
 
     Content freedom permits leaving a number out of the page entirely, but not
@@ -788,7 +806,11 @@ def _find_dropped_numerals(html: str, features: FeatureModel) -> list[str]:
     findings: list[str] = []
     seen: set[str] = set()
 
-    for w1, w2 in zip(output_tokens, output_tokens[1:]):
+    # From high freedom up the prose is meant to be rewritten, and "Since 1998, we"
+    # becoming "Since we" is a rewrite, not a deletion; the multiplier check below
+    # still guards digits that survive with their multiplier stripped.
+    word_gaps = zip(output_tokens, output_tokens[1:]) if content_freedom in ("low", "medium") else ()
+    for w1, w2 in word_gaps:
         if (w1, w2) in source_pairs or (w1, w2) not in numeral_gaps:
             continue
         finding = f"corrupted source token: '{w1} {numeral_gaps[(w1, w2)][0]} {w2}' rendered as '{w1} {w2}'"
@@ -909,6 +931,10 @@ def repair_dropped_numerals(html: str, features: FeatureModel) -> tuple[str, lis
     return "".join(pieces), applied
 
 
+# Katakana punctuation borrowed into Korean copy as list separators and dashes
+# ("설계・제작・시공"); still part of `_HAN_KANA_RE` so a katakana word such as
+# サービス stays one run for repair.
+_KANA_PUNCTUATION = frozenset("・ー")
 _HAN_KANA_RE = re.compile(r"[぀-ヿ㐀-䶿一-鿿豈-﫿]")
 _LATIN_AFTER_HANGUL_RE = re.compile(r"[가-힣][a-z]{2,}")
 
@@ -922,7 +948,7 @@ def _script_mixing_findings(html: str, features: FeatureModel) -> list[tuple[str
 
     if any(_is_hangul(character) for character in source_text):
         for token in visible_text.split():
-            offending = [character for character in dict.fromkeys(token) if _HAN_KANA_RE.match(character) and character not in source_text]
+            offending = [character for character in dict.fromkeys(token) if _HAN_KANA_RE.match(character) and character not in source_text and character not in _KANA_PUNCTUATION]
             if offending and token not in seen:
                 seen.add(token)
                 findings.append((token, f"foreign script in Korean text: '{token}' contains {''.join(offending)} not present in the source"))
@@ -962,6 +988,18 @@ def _has_batchim(character: str, pair: tuple[str, str] | None = None) -> bool | 
     return jongseong != 0
 
 
+# Final syllables of verb/adjective stems. After them 는/은 is the adnominal
+# tense ending (받는/받은, 있는/있은), so switching between the two is a rewrite,
+# not a topic particle attached with the wrong allomorph.
+_PREDICATE_STEM_FINALS = frozenset(
+    "받있없같많좋먹읽찾넣높낮깊넓작늦맞닫얻잃앉걷듣묻믿쌓놓낳갖잡씻웃짓붙않끊싫옳젊밝맑굵얇짧넘남담숨감신입얹엮"
+)
+
+
+def _is_predicate_adnominal(stem: str, particle: str, pair: tuple[str, str]) -> bool:
+    return pair == ("은", "는") and particle == "는" and stem[-1] in _PREDICATE_STEM_FINALS
+
+
 def _correct_particle(pair: tuple[str, str], has_batchim: bool) -> str:
     with_batchim, without_batchim = pair
     return with_batchim if has_batchim else without_batchim
@@ -999,7 +1037,7 @@ def _find_particle_swaps(html: str, features: FeatureModel) -> list[str]:
                 if has_batchim is None:
                     continue
                 correct = _correct_particle(pair, has_batchim)
-                if particle == correct:
+                if particle == correct or _is_predicate_adnominal(stem, particle, pair):
                     continue
                 expected = stem + correct
                 if expected in source:
@@ -1240,7 +1278,7 @@ def find_corrupted_tokens(html: str, features: FeatureModel, content_freedom: Co
     findings: list[str] = _find_institution_substitutions(html, features)
     findings.extend(_find_leaked_placeholder_tokens(html))
     findings.extend(_find_mangled_number_tokens(html, features))
-    findings.extend(_find_dropped_numerals(html, features))
+    findings.extend(_find_dropped_numerals(html, features, content_freedom))
     findings.extend(_find_script_mixing(html, features))
     findings.extend(_find_translated_proper_nouns(html, features))
     findings.extend(_find_particle_swaps(html, features))
@@ -1277,6 +1315,8 @@ def find_corrupted_tokens(html: str, features: FeatureModel, content_freedom: Co
                     continue
                 if _is_numeric_reformat(candidate, original):
                     continue
+                if _strip_separators(candidate) == _strip_separators(original):
+                    continue
                 if original in page_token_set and not _shares_source_neighbour(
                     candidate, original, page_neighbours, source_neighbours
                 ):
@@ -1294,6 +1334,13 @@ def find_corrupted_tokens(html: str, features: FeatureModel, content_freedom: Co
     if findings:
         logger.warning("Corrupted source tokens detected: %s", findings)
     return findings
+
+
+_ALNUM_SEPARATOR_RE = re.compile(r"(?<=[0-9A-Za-z])[-. ](?=[0-9A-Za-z])")
+
+
+def _strip_separators(token: str) -> str:
+    return _ALNUM_SEPARATOR_RE.sub("", token)
 
 
 def _dropped_unit_original(candidate: str, source: set[str]) -> str | None:
@@ -1408,7 +1455,7 @@ def repair_particle_swaps(html: str, features: FeatureModel) -> tuple[str, list[
                         continue
                     correct = _correct_particle(pair, has_batchim)
                     expected = stem + correct
-                    if particle == correct or expected not in source:
+                    if particle == correct or expected not in source or _is_predicate_adnominal(stem, particle, pair):
                         continue
                     raw_start = _raw_offset_for_span(meta, start, end)
                     if raw_start is None:
