@@ -117,3 +117,12 @@ def test_fact_loss_penalty_cap_and_weights():
 def test_negative_fact_loss_penalty_is_rejected():
     with pytest.raises(ValueError):
         _scored("madmax", -1)
+
+
+@pytest.mark.parametrize("overall", [None, 85, -1])
+def test_overall_score_from_the_model_is_ignored(overall):
+    payload = {name: 8 for name in DIMENSIONS}
+    if overall is not None:
+        payload["overall_score"] = overall
+
+    assert EvaluationResult.model_validate(payload).overall_score == 8

@@ -39,3 +39,7 @@ def test_the_policy_lands_the_last_attempt_on_the_maximum() -> None:
     assert policy.num_ctx_for_attempt(1, 8192) == 8192
     assert policy.num_ctx_for_attempt(4, 8192) == 32768
     assert policy.num_ctx_for_attempt(2, 8192) < policy.num_ctx_for_attempt(3, 8192)
+
+
+def test_exo_context_length_exceeded_is_a_token_limit() -> None:
+    assert is_token_limit_message("400 Bad Request: {'error': {'code': 'context_length_exceeded'}}")

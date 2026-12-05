@@ -179,7 +179,10 @@ class VisionAnalyzer:
         try:
             path = self._cache_path(prompt, image_path)
             if path is not None and path.is_file():
-                return json.loads(path.read_text(encoding="utf-8"))
+                data = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    return data
+                logger.debug("Vision cache is not an object: %s", image_path)
         except (OSError, ValueError):
             logger.debug("Vision cache unreadable: %s", image_path)
         return None

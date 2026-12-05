@@ -127,3 +127,9 @@ def test_json_root_text_unwraps_what_the_model_put_in_front() -> None:
     assert json_root_text('Sure thing.\n{"a": 1}') == '{"a": 1}'
     assert json_root_text('<think>hmm</think>\n{"a": 1}') == '{"a": 1}'
     assert json_root_text('{"a": 1}') == '{"a": 1}'
+
+
+@pytest.mark.parametrize(("weight", "expected"), [(400, "400"), ([700, 400], "700, 400")])
+def test_a_weight_given_as_a_number_or_list_is_flattened(weight, expected) -> None:
+    design = dict(VALID["design"], typography={"heading": "Inter", "body": "Noto", "scale": "1.25", "weight": weight})
+    assert _spec(design=design).design.typography.weight == expected

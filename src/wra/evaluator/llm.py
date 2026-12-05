@@ -6,6 +6,9 @@ from difflib import SequenceMatcher
 from html.parser import HTMLParser
 from pathlib import Path
 
+import httpx
+from ollama import ResponseError
+
 from wra.browser.models import BrowserEvaluationResult
 from wra.core.models import CONTENT_GATE_THRESHOLD, FACTUAL_ACCURACY_CAP, ContentFreedom, EvaluationResult, FeatureModel, content_freedom_policy, content_preservation_is_a_gate, fact_loss_penalty_applies, fact_loss_penalty_for
 from wra.designer.schema import DesignSpec
@@ -395,7 +398,7 @@ def _verify_content_gate(parsed: dict, html: str, content_findings: list[str], c
             remaining.append(defect)
     parsed["content_defects"] = remaining
 
-    if score >= CONTENT_GATE_THRESHOLD or not refuted or remaining or content_findings:
+    if not content_preservation_is_a_gate(content_freedom) or score >= CONTENT_GATE_THRESHOLD or not refuted or remaining or content_findings:
         return
 
     reworded = content_freedom in _REWORDING_GATE_LEVELS and any(
@@ -675,7 +678,7 @@ class LLMEvaluator:
                     if visual_check_failed:
                         _note_visual_check_failure(parsed)
                 result = EvaluationResult.model_validate(parsed)
-            except LLMTransportError:
+            except (LLMTransportError, ResponseError, httpx.TimeoutException, TimeoutError, ConnectionError):
                 logger.error("Evaluation aborted by LLM transport failure: model=%s", selected_model)
                 raise
             except Exception as exc:

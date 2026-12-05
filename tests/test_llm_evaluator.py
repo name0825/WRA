@@ -1,3 +1,5 @@
+import httpx
+from ollama import ResponseError
 import logging
 from pathlib import Path
 
@@ -1589,3 +1591,34 @@ def test_failed_visual_check_is_noted_in_the_summary(tmp_path):
 
     assert "Visual inspection did not run" in flagged.summary
     assert clean.summary == "Good page."
+
+
+@pytest.mark.parametrize("content_freedom", ["low", "medium", "high"])
+def test_content_gate_is_not_lifted_where_content_preservation_is_not_a_gate(tmp_path, content_freedom):
+    evaluator = _gated_evaluator(tmp_path, [{"kind": "missing", "source_text": "제 3회 청소년 ICT창업가 캠프"}], content_freedom=content_freedom)
+
+    result = evaluator.evaluate(FeatureModel(), make_spec(), "<h3>제 3회 청소년 ICT창업가 캠프</h3>")
+
+    assert result.content_preservation.score == 4.0
+    assert result.content_defects == []
+
+
+def test_content_gate_is_lifted_at_ultra(tmp_path):
+    evaluator = _gated_evaluator(tmp_path, [{"kind": "missing", "source_text": "제 3회 청소년 ICT창업가 캠프"}], content_freedom="ultra")
+
+    result = evaluator.evaluate(FeatureModel(), make_spec(), "<h3>제 3회 청소년 ICT창업가 캠프</h3>")
+
+    assert result.content_preservation.score == 9.0
+
+
+@pytest.mark.parametrize("error", [httpx.ReadTimeout("timed out"), ResponseError("bad request", 400), ConnectionError("refused")])
+def test_evaluator_does_not_schema_retry_a_raw_transport_error(tmp_path, error):
+    prompt_path = tmp_path / "system.md"
+    prompt_path.write_text("Evaluate this page.", encoding="utf-8")
+    client = FakeLLMClient(error, _evaluation_response())
+    evaluator = LLMEvaluator(client, "evaluator-model", prompt_path=prompt_path, min_num_ctx=1000, max_num_ctx=32768, ceiling_num_ctx=32768, max_retries=3, growth_power=2.0)
+
+    with pytest.raises(type(error)):
+        evaluator.evaluate(FeatureModel(), make_spec(), "<html></html>")
+
+    assert len(client.calls) == 1

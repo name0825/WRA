@@ -69,9 +69,9 @@ class Typography(BaseModel):
         into this field turned every weight token into a description of the type
         family and scale, which is not a weight at all.
         """
-        if isinstance(value, dict) and isinstance(value.get("weight"), dict):
+        if isinstance(value, dict) and value.get("weight") is not None and not isinstance(value["weight"], str):
             result = dict(value)
-            result["weight"] = ", ".join(f"{key}: {item}" for key, item in value["weight"].items())
+            result["weight"] = _as_text(value["weight"])
             return result
         return value
 

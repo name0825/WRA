@@ -283,6 +283,7 @@ class IterationEngine:
                 shutil.rmtree(browser_tmp, ignore_errors=True)
 
     def _iterate(self, states, iteration, site_context, output_manager, browser_tmp) -> None:
+        failure: Exception | None = None
         try:
             while True:
                 pending = [state for state in states if not state.done]
@@ -294,7 +295,13 @@ class IterationEngine:
                 for index, state in enumerate(pending, start=1):
                     logger.info("Iteration %d, page %d/%d: slug=%s", iteration, index, len(pending), state.page.slug)
                     design_system = self._design_system(states, state)
-                    result = self._run_one_iteration(state, iteration, site_context, output_manager, browser_tmp, models, design_system)
+                    try:
+                        result = self._run_one_iteration(state, iteration, site_context, output_manager, browser_tmp, models, design_system)
+                    except Exception as exc:
+                        logger.exception("Page '%s' failed at iteration %d; stopping this page and continuing with the others", state.page.slug, iteration)
+                        failure = failure or exc
+                        state.done = True
+                        continue
                     regressions = getattr(result, "regressions", [])
                     if state.record(result, regressions):
                         logger.info("Page '%s' improved at iteration %d: best=%s", state.page.slug, iteration, f"{state.best_score:.2f}" if state.best_score is not None else "n/a")
@@ -305,6 +312,8 @@ class IterationEngine:
                     if self._should_terminate(iteration, state):
                         state.done = True
                 iteration += 1
+            if failure is not None and all(state.last is None for state in states):
+                raise failure
         except KeyboardInterrupt:
             logger.warning("Pipeline interrupted by user")
             if all(state.last is None for state in states):

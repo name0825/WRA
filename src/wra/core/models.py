@@ -838,6 +838,8 @@ class EvaluationResult(BaseModel):
             return value
 
         normalized = dict(value)
+        # Recomputed from the dimensions after validation; the model's own value is ignored.
+        normalized["overall_score"] = 0.0
         dimensions = (
             "design_completeness",
             "visual_hierarchy",

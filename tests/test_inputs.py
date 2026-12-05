@@ -509,3 +509,21 @@ def test_scan_keeps_regular_nested_files(tmp_path):
     (tmp_path / "index.html").write_text("<html></html>", encoding="utf-8")
     (tmp_path / "sub" / "page.html").write_text("<html></html>", encoding="utf-8")
     assert [item.relative for item in scan(tmp_path)] == ["index.html", "sub/page.html"]
+
+
+def test_a_first_basename_holder_does_not_take_an_output_a_renamed_file_holds(tmp_path: Path) -> None:
+    root = tmp_path / "input"
+    (root / "a").mkdir(parents=True)
+    (root / "z").mkdir()
+    (root / "index.html").write_text('<html><body><img src="a/logo.png"><img src="logo.png"><img src="z/logo-2.png"></body></html>', encoding="utf-8")
+    _png(root / "a" / "logo.png", 100, 50)
+    _png(root / "logo.png", 200, 80)
+    _png(root / "z" / "logo-2.png", 300, 90)
+
+    bundle = discover(root)
+    outputs = [bundle.render_map[key] for key in ("a/logo.png", "logo.png", "z/logo-2.png")]
+    assert len({output.lower() for output in outputs}) == 3
+    run_dir = tmp_path / "run"
+    assert copy_assets(bundle, run_dir) == 3
+    for source, output in zip(("a/logo.png", "logo.png", "z/logo-2.png"), outputs):
+        assert (run_dir / output).read_bytes() == (root / source).read_bytes()

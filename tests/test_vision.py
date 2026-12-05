@@ -381,3 +381,17 @@ def test_an_oversized_canvas_is_skipped_without_being_decoded(tmp_path: Path, mo
     assert loads == []
     assert client.calls == []
     assert asset.vision is None
+
+
+def test_a_cache_file_that_is_not_an_object_is_a_miss(tmp_path: Path) -> None:
+    client = RecordingClient(INSIGHT)
+    path = _image(tmp_path, "hero.png")
+    analyzer = _analyzer(tmp_path, client)
+    analyzer.analyze_assets([AssetInfo(path="assets/hero.png", kind="image", bytes=90000, width=1600, height=900)], {"assets/hero.png": path})
+    cached = next((tmp_path / "cache").rglob("*.json"))
+    cached.write_text("[1, 2]", encoding="utf-8")
+
+    asset = AssetInfo(path="assets/hero.png", kind="image", bytes=90000, width=1600, height=900)
+    _analyzer(tmp_path, client).analyze_assets([asset], {"assets/hero.png": path})
+    assert asset.vision is not None
+    assert len(client.calls) == 2

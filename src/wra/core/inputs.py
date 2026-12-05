@@ -227,7 +227,7 @@ def _build_render_map(files: list[InputFile], asset_directory: str) -> dict[str,
         name = Path(item.relative).name
         first = holder.setdefault(name.lower(), item.relative)
         if first == item.relative:
-            output = f"{asset_directory}/{name}"
+            output = _free_output(f"{asset_directory}/{name}", taken)
         else:
             logger.warning("Duplicate asset basename kept apart from %s: %s (both are named '%s')", first, item.relative, name)
             output = _free_output(f"{asset_directory}/{item.relative}", taken)

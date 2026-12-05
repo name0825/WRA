@@ -436,3 +436,30 @@ def test_cli_creates_feature_model(tmp_path: Path, monkeypatch) -> None:
     assert len(feature_files) == 1
     assert '"title": "Test"' in feature_files[0].read_text(encoding="utf-8")
     assert '"text": "Hello"' in feature_files[0].read_text(encoding="utf-8")
+
+
+def test_one_page_failing_does_not_abort_the_others(tmp_path: Path) -> None:
+    pages, _ = _prepare(tmp_path, "pages")
+
+    class AboutFails(RecordingEngine):
+        def _run_one_iteration(self, state, *args, **kwargs):
+            if state.page.slug == "about":
+                raise RuntimeError("evaluator down")
+            return super()._run_one_iteration(state, *args, **kwargs)
+
+    engine = AboutFails(_capped(_config(mode="pages"), 2), [])
+    results = engine.run_pages(pages)
+
+    assert [result.slug for result in results] == ["index"]
+    assert [slug for _, slug, _ in engine.recorded] == ["index", "index"]
+
+
+def test_a_failure_with_no_page_result_still_raises(tmp_path: Path) -> None:
+    pages, _ = _prepare(tmp_path, "pages")
+
+    class AllFail(RecordingEngine):
+        def _run_one_iteration(self, *args, **kwargs):
+            raise RuntimeError("evaluator down")
+
+    with pytest.raises(RuntimeError, match="evaluator down"):
+        AllFail(_capped(_config(mode="pages"), 2), []).run_pages(pages)

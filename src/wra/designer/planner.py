@@ -140,6 +140,7 @@ class DesignPlanner:
             attempt = retry + 1
             logger.info("Design Planner attempt %d/%d: model=%s num_ctx=%d think=%s timeout=%s", attempt, self._recovery_policy.max_retries + 1, model, current_num_ctx, think, timeout)
             options = {"num_ctx": current_num_ctx}
+            response = ""
             try:
                 response = self._llm_client.generate(prompt=prompt, model=model, options=options, think=think, format=DESIGN_SPEC_SCHEMA, timeout=timeout)
                 previous_response = response

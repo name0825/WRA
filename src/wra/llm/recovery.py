@@ -43,6 +43,7 @@ class RecoveryPolicy:
 # just as valid for the other.
 _TOKEN_LIMIT_MARKERS = (
     "context length",
+    "context_length",
     "context window",
     "maximum context",
     "num_ctx",

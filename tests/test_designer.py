@@ -772,3 +772,12 @@ def test_form_component_kept_when_forms_allowed():
 
     assert len(client.calls) == 1
     assert any(component.type == "form" for section in result.sections for component in section.components)
+
+
+def test_a_truncation_error_raised_by_the_client_on_the_first_attempt_is_retried():
+    """`response` was unbound when generate itself raised a truncation ValueError."""
+    client = FakeLLMClient([ValueError("response truncated"), json.dumps(make_design_spec())])
+    planner = DesignPlanner(client, "designer-model", recovery_policy=RecoveryPolicy(max_retries=1, initial_num_ctx=4096, max_num_ctx=8192, growth_power=2.0))
+
+    assert planner.plan(FeatureModel()).design.concept == "Editorial Minimal"
+    assert len(client.calls) == 2
