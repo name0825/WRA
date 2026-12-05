@@ -38,6 +38,11 @@ class LLMOptions(BaseModel):
             raise ValueError("num_predict must be -1, -2, or a positive token count")
         return value
 
+    @field_validator("stop", mode="before")
+    @classmethod
+    def wrap_single_stop(cls, value):
+        return [value] if isinstance(value, str) else value
+
     def as_dict(self) -> dict:
         return self.model_dump(include=set(LLMOptions.model_fields), exclude_none=True)
 

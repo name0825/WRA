@@ -35,6 +35,10 @@ def test_as_dict_omits_none_and_non_option_fields() -> None:
     spec = ModelSpec(name="m", think=False, top_k=40, stop=["x"])
     assert spec.as_dict() == {"top_k": 40, "stop": ["x"]}
     assert OllamaConfig(base_url="http://h", temperature=0.5, seed=3).as_dict() == {"temperature": 0.5}
+
+
+def test_stop_accepts_a_single_string() -> None:
+    assert OllamaConfig(base_url="http://h", stop="<|user|>").stop == ["<|user|>"]
     assert ModelSpec(name="m").as_dict() == {}
 
 
