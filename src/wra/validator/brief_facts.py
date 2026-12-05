@@ -29,7 +29,7 @@ _HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$", re.MULTILINE)
 _KEY_RE = re.compile(r"^\s*([A-Za-z_][\w-]*):(?:\s|$)")
 _DIRECTIVE_KEYS = frozenset({"nav", "tone", "mood", "layout", "must", "avoid", "palette", "typography", "style", "rules", "constraints"})
 _DIRECTIVE_HEADING_WORDS = ("디자인", "design", "스타일", "style", "분위기", "요구", "지침", "규칙", "제약")
-_SPACED_DATE_RE = re.compile(r"(?<![\d.])(20\d{2})\.\s+(\d{1,2})(?!\d)\.?")
+_SPACED_DATE_RE = re.compile(r"(?<![\d.])(20\d{2})\.\s+(\d{1,2})(?!\d)(?!\.\s*\d)\.?")
 _NAME_ITEM_RE = re.compile(r"^\s*-\s+name:\s")
 _LABEL_RE = re.compile(r"^[^:\[\]]{1,24}:\s+(.+)$")
 _INVISIBLE_KEYS = ("id", "href", "url", "src", "link", "github", "label")
@@ -152,7 +152,9 @@ def _tokens(item: str) -> list[str]:
     return tokens
 
 
-def _token_on_page(token: str, page: str) -> bool:
+def _token_on_page(token: str, page: str, words: str | None = None) -> bool:
+    if words is not None and token.isascii() and len(token) <= 3:
+        return re.search(rf"(?<![a-z0-9]){re.escape(token.lower())}(?![a-z0-9])", words) is not None
     needle = _squash(token)
     if re.fullmatch(r"[가-힣]+", token) and len(needle) >= 3:
         needle = needle[:-1]
@@ -186,7 +188,9 @@ def find_dropped_brief_facts(html: str, brief: str, limit: int = _MAX_FINDINGS) 
         if not page_links.has(url):
             findings.append(f"{MISSING_BRIEF_FACT_PREFIX}: url {url.rstrip(_URL_TRAILING)}")
 
-    page = _squash(extract_visible_text(html) + " " + _attribute_text(html))
+    page_text = extract_visible_text(html) + " " + _attribute_text(html)
+    page = _squash(page_text)
+    words = unicodedata.normalize("NFKC", page_text).lower()
     seen_items: set[str] = set()
     for item in _list_items(brief):
         tokens = _tokens(item)
@@ -196,7 +200,7 @@ def find_dropped_brief_facts(html: str, brief: str, limit: int = _MAX_FINDINGS) 
         if key in seen_items:
             continue
         seen_items.add(key)
-        if not any(_token_on_page(token, page) for token in tokens):
+        if not any(_token_on_page(token, page, words) for token in tokens):
             findings.append(f"{MISSING_BRIEF_FACT_PREFIX}: item {item.strip()}")
 
     return findings[:limit]

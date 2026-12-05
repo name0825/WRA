@@ -121,3 +121,14 @@ def test_a_redesign_hands_the_generator_what_the_best_page_dropped(tmp_path: Pat
 
     assert generator.facts[0] is None
     assert any(item["source_line"] == ENTRY for item in generator.facts[1])
+
+
+def test_a_spaced_full_date_is_compared_to_the_day() -> None:
+    assert find_dropped_brief_facts("<p>2024. 1. 5.</p>", "2024.1.5") == []
+    assert find_dropped_brief_facts("<p>2024.1.9</p>", "2024. 1. 5.") != []
+    assert find_dropped_brief_facts("<p>2024. 1. 5.</p>", "2024. 1. 5.") == []
+
+
+def test_a_short_latin_token_is_not_matched_inside_another_word() -> None:
+    assert find_dropped_brief_facts("<p>email google</p>", "- AI\n- Go\n") != []
+    assert find_dropped_brief_facts("<p>AI and Go</p>", "- AI\n- Go\n") == []

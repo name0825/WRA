@@ -264,3 +264,25 @@ def test_leaves_html_with_no_doubled_urls_unchanged() -> None:
 
     assert applied == []
     assert repaired == html
+
+
+def test_repairs_a_percent_encoded_anchor() -> None:
+    html = '<a href="#%ED%8C%80">x</a><section id="팀_소개"></section>'
+
+    repaired, applied = repair_broken_anchors(html)
+
+    assert 'href="#팀_소개"' in repaired
+    assert applied == ["#팀 -> #팀_소개"]
+
+
+def test_repairs_an_anchor_with_spaces_around_the_equals_sign() -> None:
+    repaired, applied = repair_broken_anchors('<a href = "#price">x</a><section id="price_tiers"></section>')
+
+    assert 'href = "#price_tiers"' in repaired
+    assert applied == ["#price -> #price_tiers"]
+
+
+def test_repairs_an_anchor_written_with_an_html_entity() -> None:
+    repaired, applied = repair_broken_anchors('<a href="#a&amp;b">x</a><section id="a&b_c"></section>')
+
+    assert applied == ["#a&b -> #a&b_c"]

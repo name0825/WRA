@@ -226,3 +226,9 @@ def test_unrelated_english_question_sharing_only_function_words_is_still_reporte
     page = "<h3>How does FlowStack connect to my existing tools?</h3>"
     assert len(find_dropped_questions(page, source, reworded_ok=True)) == 1
     assert find_dropped_questions("<h3>Can I cancel the subscription?</h3>", source, reworded_ok=True) == []
+
+
+def test_a_man_won_price_matches_its_spelled_out_forms() -> None:
+    for shown in ("3만 원", "30,000원", "3만원", "30000 원"):
+        assert find_dropped_quantities(f"<p>{shown}</p>", "<p>3만원</p>") == []
+    assert find_dropped_quantities("<p>4만원</p>", "<p>3만원</p>") != []

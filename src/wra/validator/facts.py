@@ -1,5 +1,6 @@
 import re
 import unicodedata
+from urllib.parse import unquote
 
 from wra.analyzer.extractor import EMAIL_RE, PHONE_RE
 from wra.core.models import BusinessInfo, FeatureModel
@@ -17,7 +18,8 @@ _LABEL_RES = tuple((label, re.compile(rf"^[\s\-*•]*(?:{pattern})[\s*]*[:：][\
 _TRAILING_FILLER = " \t\r\n\f\v 　*"
 _REGISTRATION_RE = re.compile(r"(?<!\d)\d{3}-\d{2}-\d{5}(?!\d)")
 _NUMERIC_RE = re.compile(r"[\d\s()+.:\-–—~]+")
-_NUMBER_CHUNK_RE = re.compile(r"\d[\d\s().+-]*")
+_NUMBER_SEPARATORS = r"[\s().\-]*"
+_TEL_HREF_RE = re.compile(r"""\bhref\s*=\s*["']?(?:tel|fax|callto):([^"'\s>]*)""", re.IGNORECASE)
 _CLOCK_RE = re.compile(
     r"(?<![\d:])(?P<pre>오전|오후|아침|새벽|낮|저녁|밤|am|pm)?\s*(?P<hour>\d{1,2})"
     r"(?:\s*:\s*(?P<colon_minute>\d{2})(?!\d)|\s*시(?!간)(?:\s*(?P<korean_minute>\d{1,2})\s*분)?|(?=\s*(?:am|pm)(?![a-z])))"
@@ -137,8 +139,10 @@ def _clock_times(text: str, brief: bool = False) -> list[set[tuple[int, int]]]:
     return times
 
 
-def _number_chunks(*texts: str) -> list[str]:
-    return [_digits(chunk) for text in texts for chunk in _NUMBER_CHUNK_RE.findall(text)]
+def _number_is_shown(digits: str, text: str) -> bool:
+    body = _NUMBER_SEPARATORS.join(digits)
+    pattern = rf"(?<!\d)(?<!\d[.\-])(?:\+?82{_NUMBER_SEPARATORS})?(?:\(?0\)?{_NUMBER_SEPARATORS})?{body}(?!\d)(?![.\-]\d)"
+    return re.search(pattern, text) is not None
 
 
 def _is_on_page(label: str, value: str, html: str, visible: str) -> bool:
@@ -148,7 +152,8 @@ def _is_on_page(label: str, value: str, html: str, visible: str) -> bool:
         digits = _digits(value)
         if label != "사업자등록번호":
             digits = digits.lstrip("0")
-        return not digits or any(digits in chunk for chunk in _number_chunks(html, visible))
+        tel_links = " | ".join(unquote(link) for link in _TEL_HREF_RE.findall(html))
+        return not digits or _number_is_shown(digits, f"{visible} | {tel_links}")
     if label == "영업시간":
         times = _clock_times(value, brief=True)
         if times:

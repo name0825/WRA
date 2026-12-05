@@ -25,3 +25,11 @@ def test_repair_leaves_wellformed_nested_list_unchanged():
     result = repair_structure(html)
 
     assert result == html
+
+
+def test_validate_accepts_implicitly_closed_optional_end_tags():
+    from wra.validator.structure import validate_structure
+
+    html = "<html><head></head><body><main><ul><li>a<li>b</ul><p>x<p>y<dl><dt>t<dd>d<dt>u</dl><table><tr><td>1<td>2<tr><td>3</table><select><option>a<option>b</select></main></body></html>"
+
+    assert validate_structure(html)[0] == []

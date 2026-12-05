@@ -16,9 +16,9 @@ QuantityKey = tuple[str, str]
 
 _UNITS = (
     "kg", "g", "mg", "lm", "lx", "W", "kW", "Wh", "mAh", "V", "A", "K", "mm", "cm", "m", "km", "ml", "mL", "L",
-    "°C", "°F", "°", "%", "Hz", "GB", "TB", "MB", "원", "만원", "개", "명", "분", "시간", "년", "개월", "인치", "inch",
+    "°C", "°F", "°", "%", "Hz", "GB", "TB", "MB", "원", "개", "명", "분", "시간", "년", "개월", "인치", "inch",
 )
-_UNIT_PATTERN = "|".join(re.escape(unit) for unit in sorted(_UNITS, key=len, reverse=True))
+_UNIT_PATTERN = "만\\s?원|" + "|".join(re.escape(unit) for unit in sorted(_UNITS, key=len, reverse=True))
 _NUMBER = r"\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?"
 _QUANTITY_RE = re.compile(
     rf"(?<![A-Za-z0-9_.,])(?<!\d-)(?P<first>{_NUMBER})(?:\s*[-–—~]\s*(?P<second>{_NUMBER}))?\s?(?P<unit>{_UNIT_PATTERN})(?![A-Za-z])"
@@ -28,10 +28,10 @@ _SINGLE_LETTER_UNITS = frozenset({"g", "m", "V", "A", "K", "W", "L"})
 _PARTICLES = "이가을를은는의에와과도만씩부까간당내미초짜대째으로입및정"
 
 
-def _number_key(number: str) -> str:
+def _number_key(number: str, scale: int = 1) -> str:
     digits = number.replace(",", "")
     try:
-        return format(Decimal(digits).normalize(), "f")
+        return format((Decimal(digits) * scale).normalize(), "f")
     except InvalidOperation:
         return digits
 
@@ -39,6 +39,8 @@ def _number_key(number: str) -> str:
 def _unit_key(unit: str) -> str:
     if unit.startswith("°"):
         return "°"
+    if unit.startswith("만"):
+        return "원"
     return "mL" if unit == "ml" else unit
 
 
@@ -65,7 +67,7 @@ def _quantities(text: str, strict: bool = False) -> list[tuple[QuantityKey, str]
         for number in (match.group("first"), match.group("second")):
             if number is None or (unit == "년" and _YEAR_RE.fullmatch(number)):
                 continue
-            found.append(((_number_key(number), _unit_key(unit)), spelling))
+            found.append(((_number_key(number, 10000 if unit.startswith("만") else 1), _unit_key(unit)), spelling))
     return found
 
 

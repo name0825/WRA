@@ -200,3 +200,10 @@ def test_still_checks_when_only_a_google_fonts_stylesheet_is_linked() -> None:
 
     assert len(findings) == 1
     assert "--missing" in findings[0]
+
+
+def test_reports_a_hyphenated_percentage_before_a_semicolon() -> None:
+    findings = find_malformed_css_values("<style>.x { width:50-60%; }</style>")
+
+    assert len(findings) == 1
+    assert "50-60%" in findings[0]

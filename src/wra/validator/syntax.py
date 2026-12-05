@@ -17,7 +17,7 @@ _VALID_HEX_LENGTHS = {3, 4, 6, 8}
 _HEX_DIGITS = set("0123456789abcdefABCDEF")
 # A digit run, a hyphen, another digit run, then a unit: the exact shape a
 # decimal point turns into when a digit gets retyped as a hyphen.
-_HYPHEN_NUMERIC_RE = re.compile(r"(?<![\w.-])[0-9]+-[0-9]+(?:rem|px|em|%)\b")
+_HYPHEN_NUMERIC_RE = re.compile(r"(?<![\w.-])[0-9]+-[0-9]+(?:(?:rem|px|em)\b|%)")
 
 _KNOWN_HREF_SCHEMES = {"http", "https", "mailto", "tel", "sms", "geo", "fax"}
 _SCHEME_RE = re.compile(r"^([a-zA-Z][a-zA-Z0-9+.\-]*):")

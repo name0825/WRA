@@ -1,11 +1,12 @@
 import logging
 import re
+from html import escape, unescape
 from html.parser import HTMLParser
 from urllib.parse import unquote
 
 logger = logging.getLogger(__name__)
 
-_HREF_RE = re.compile(r'(?P<prefix><a\b[^>]*?\s)href=(?P<quote>["\'])#(?P<target>[^"\']*)(?P=quote)', re.IGNORECASE)
+_HREF_RE = re.compile(r'(?P<prefix><a\b[^>]*?\s)(?P<attr>href\s*=\s*)(?P<quote>["\'])#(?P<target>[^"\']*)(?P=quote)', re.IGNORECASE)
 
 
 class _AnchorParser(HTMLParser):
@@ -84,7 +85,7 @@ def repair_broken_anchors(html: str) -> tuple[str, list[str]]:
     applied: list[str] = []
 
     def _replace(match: re.Match[str]) -> str:
-        target = match.group("target")
+        target = unquote(unescape(match.group("target")))
         replacement = rewrites.get(target)
         if replacement is None:
             return match.group(0)
@@ -92,7 +93,7 @@ def repair_broken_anchors(html: str) -> tuple[str, list[str]]:
         if rewrite not in applied:
             applied.append(rewrite)
         quote = match.group("quote")
-        return f"{match.group('prefix')}href={quote}#{replacement}{quote}"
+        return f"{match.group('prefix')}{match.group('attr')}{quote}#{escape(replacement)}{quote}"
 
     repaired = _HREF_RE.sub(_replace, html)
     return repaired, applied

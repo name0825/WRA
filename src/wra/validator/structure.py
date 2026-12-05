@@ -25,6 +25,7 @@ for _tag in _P_CLOSING_TAGS:
     _IMPLICIT_CLOSE.setdefault(_tag, set()).add("p")
 del _tag
 _BOUNDARY_TAGS = {"ul", "ol", "table", "select", "dl"}
+_OPTIONAL_END_TAGS = {"p", "li", "dt", "dd", "tr", "td", "th", "option"}
 
 
 class _StructureParser(HTMLParser):
@@ -46,6 +47,11 @@ class _StructureParser(HTMLParser):
                 self.duplicate_ids.add(element_id)
             self.ids.add(element_id)
 
+        targets = _IMPLICIT_CLOSE.get(tag)
+        if targets:
+            while self.stack and self.stack[-1] in targets and self.stack[-1] not in _BOUNDARY_TAGS:
+                self.stack.pop()
+
         if tag not in _VOID_ELEMENTS:
             if tag in {"html", "head", "body"} and tag in self.stack:
                 self.errors.append(f"duplicate required tag: {tag}")
@@ -63,6 +69,9 @@ class _StructureParser(HTMLParser):
         if not self.stack:
             self.errors.append(f"unexpected closing tag: {tag}")
             return
+        if tag in self.stack:
+            while self.stack[-1] != tag and self.stack[-1] in _OPTIONAL_END_TAGS:
+                self.stack.pop()
         if self.stack[-1] == tag:
             self.stack.pop()
             return
