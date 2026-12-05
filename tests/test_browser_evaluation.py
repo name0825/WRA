@@ -1060,3 +1060,42 @@ def test_a_tampered_local_copy_is_overwritten_with_the_verified_bytes(tmp_path: 
         _localize_framework_cdns(html, frameworks, cache_dir, dest_dir)
     assert (local_dir / cached.name).read_bytes() == good
     assert not list(local_dir.glob("*.part"))
+
+
+SVG_LOGO_OVER_NAV_PAGE = """<!DOCTYPE html><html><body style="margin:0"><header style="position:relative;height:60px;padding:10px">
+<a href="#" style="font-size:18px">Home Services</a>
+<svg style="position:absolute;left:0;top:0;width:200px;height:60px" viewBox="0 0 200 60"><rect width="200" height="60" fill="#333"/></svg>
+</header><p>Body</p></body></html>"""
+SVG_ICON_OVER_TEXT_PAGE = """<!DOCTYPE html><html><body style="margin:0"><div style="position:relative">
+<h1 style="margin:0;padding:20px;font-size:32px">Overlapped Heading Text</h1>
+<svg style="position:absolute;inset:0;width:100%;height:100%" viewBox="0 0 10 10" preserveAspectRatio="none"><rect width="10" height="10" fill="#204060"/></svg>
+</div></body></html>"""
+OKLCH_OVERLAY_PAGE = """<!DOCTYPE html><html><body style="margin:0"><div style="position:relative;height:200px">
+<h1 style="margin:0;padding:20px;font-size:32px">Overlapped Heading Text</h1>
+<div style="position:absolute;inset:0;background:oklch(0.2 0.02 260)"></div>
+</div></body></html>"""
+HOVER_DROPDOWN_PAGE = """<!DOCTYPE html><html><head><style>
+body{margin:0;font-family:sans-serif}header{display:flex;gap:24px;padding:16px;background:#fff}
+.group{position:relative}.menu{position:absolute;top:100%;left:0;width:220px;background:#fff;opacity:0;transform:translateY(8px)}
+.group:hover .menu{opacity:1;transform:none}.menu a{display:block;padding:8px}h1{margin:0;padding:8px 16px;font-size:40px}
+</style></head><body><header><a href="#">Logo</a><nav class="group"><a href="#">Services</a><div class="menu"><a href="#">Consulting work</a><a href="#">Design studio</a><a href="#">Engineering team</a></div></nav><a href="#">About</a></header>
+<h1>Hero heading text that sits right under the nav</h1></body></html>"""
+
+
+def test_an_inline_svg_logo_overlapping_nav_text_is_a_header_overlap(run_dir: Path, tmp_path: Path) -> None:
+    result = _evaluate(SVG_LOGO_OVER_NAV_PAGE, run_dir, tmp_path / "shots", run_dir)
+
+    assert any("svg" in pair.a or "svg" in pair.b for pair in result.viewports[0].header_overlap_pairs)
+
+
+@pytest.mark.parametrize("page", [SVG_ICON_OVER_TEXT_PAGE, OKLCH_OVERLAY_PAGE])
+def test_an_svg_or_oklch_overlay_over_a_heading_is_detected_as_occluded(run_dir: Path, tmp_path: Path, page: str) -> None:
+    result = _evaluate(page, run_dir, tmp_path / "shots", run_dir)
+
+    assert [element.selector for element in result.viewports[0].occluded_text_elements] == ["h1"]
+
+
+def test_a_hidden_hover_dropdown_is_not_revealed_into_a_false_occlusion(run_dir: Path, tmp_path: Path) -> None:
+    result = _evaluate(HOVER_DROPDOWN_PAGE, run_dir, tmp_path / "shots", run_dir)
+
+    assert result.viewports[0].occluded_text_elements == []

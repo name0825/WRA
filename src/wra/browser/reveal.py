@@ -19,13 +19,12 @@ _REVEAL_REMAINING = """
     const style = getComputedStyle(element);
     if (style.display === 'none' || style.visibility === 'hidden') continue;
     if (parseFloat(style.opacity) >= 0.05) continue;
-    if (style.position === 'fixed' || (style.pointerEvents === 'none' && style.position === 'absolute')) continue;
+    if (style.position === 'fixed' || style.position === 'absolute') continue;
     const box = element.getBoundingClientRect();
     if (box.width < 4 || box.height < 4) continue;
     element.style.setProperty('opacity', '1', 'important');
     element.style.setProperty('transform', 'none', 'important');
     element.style.setProperty('filter', 'none', 'important');
-    if (style.position === 'absolute') continue;
     if (element.textContent.trim() !== '' || element.matches('img,video,picture,svg') || element.querySelector('img,video,picture,svg')) revealed++;
   }
   return revealed;

@@ -190,7 +190,7 @@ def _run_scripts(browser, page_url: str, allowed_root: Path, timeout_ms: int, ja
         context = browser.new_context(viewport=CRAFT_VIEWPORT, java_script_enabled=java_script_enabled)
         guard_context(context, allowed_root)
         page = context.new_page()
-        page.goto(page_url, wait_until="domcontentloaded", timeout=timeout_ms)
+        page.goto(page_url, wait_until="domcontentloaded" if java_script_enabled else "load", timeout=timeout_ms)
         if wait_idle:
             try:
                 page.wait_for_load_state("networkidle", timeout=timeout_ms)

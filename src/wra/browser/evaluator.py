@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 import logging
 
-from wra.browser.contrast import CONTRAST_CANDIDATES_SCRIPT, contrast_failures
+from wra.browser.contrast import CONTRAST_CANDIDATES_SCRIPT, RGB_HELPER_JS, contrast_failures
 from wra.browser.craft_measure import measure_craft
 from wra.browser.framework_cache import DEFAULT_CACHE_DIR, ensure_cached_path_for_url, iter_framework_urls, read_verified_framework_bytes
 from wra.browser.guard import guard_context, launch_guarded
@@ -511,7 +511,7 @@ HEADER_OVERLAP_SCRIPT = """() => {
   for (const el of header.querySelectorAll('img, svg, a, button, span, li, div, h1, h2, h3, p')) {
     const style = getComputedStyle(el);
     if (!isVisible(style)) continue;
-    const isMedia = el.tagName === 'IMG' || el.tagName === 'SVG';
+    const isMedia = el.tagName === 'IMG' || el instanceof SVGSVGElement;
     if (!isMedia && !ownText(el)) continue;
     const rect = el.getBoundingClientRect();
     if (rect.width <= 1 || rect.height <= 1 || rect.bottom <= 0) continue;
@@ -551,6 +551,7 @@ HEADER_OVERLAP_SCRIPT = """() => {
 # for us), as is text inside an absolutely/fixed positioned in-page skip
 # link (a[href^="#"]), which is meant to sit under the header until focused.
 TEXT_OCCLUSION_SCRIPT = """() => {
+""" + RGB_HELPER_JS + """
   function selectorFor(el) {
     const tag = el.tagName.toLowerCase();
     if (el.id) return `${tag}#${el.id}`;
@@ -622,12 +623,12 @@ TEXT_OCCLUSION_SCRIPT = """() => {
   function isPainted(el) {
     const style = getComputedStyle(el);
     if (style.backgroundImage && style.backgroundImage !== 'none') return true;
-    const match = style.backgroundColor.match(/rgba?\\(([^)]+)\\)/);
+    const match = rgb(style.backgroundColor).match(/rgba?\\(([^)]+)\\)/);
     if (match) {
       const parts = match[1].split(',').map(Number);
       if (parts.length < 4 || parts[3] > 0.05) return true;
     }
-    if (['IMG', 'SVG', 'VIDEO', 'CANVAS'].includes(el.tagName)) return true;
+    if (el instanceof SVGElement || ['IMG', 'VIDEO', 'CANVAS'].includes(el.tagName)) return true;
     if (el.textContent && el.textContent.trim()) return true;
     return false;
   }
@@ -686,6 +687,7 @@ TEXT_OCCLUSION_SCRIPT = """() => {
         const hitEl = document.elementFromPoint(x, viewportCenterY);
         if (!hitEl || hitEl === el || el.contains(hitEl) || hitEl.contains(el)) continue;
         if ((isFixedOrSticky(hitEl) && actualScrollY !== 0) || !isPainted(hitEl)) continue;
+        if (typeof hitEl.checkVisibility === 'function' && !hitEl.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
         hits++;
         if (!occluder) occluder = hitEl;
       }
