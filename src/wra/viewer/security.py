@@ -126,6 +126,7 @@ def logged_in() -> bool:
 class _Attempts:
     failures: int = 0
     blocked_until: datetime | None = None
+    last_failure: datetime | None = None
 
 
 @dataclass
@@ -140,6 +141,7 @@ class LoginThrottle:
 
     free_attempts: int = 5
     cap_seconds: int = 300
+    retention_seconds: int = 86400
     _seen: dict[str, _Attempts] = field(default_factory=dict)
     _lock: Lock = field(default_factory=Lock)
 
@@ -154,8 +156,13 @@ class LoginThrottle:
 
     def record_failure(self, remote_addr: str | None) -> None:
         with self._lock:
+            now = datetime.now()
+            horizon = now - timedelta(seconds=self.retention_seconds)
+            for addr in [addr for addr, seen in self._seen.items() if seen.last_failure is not None and seen.last_failure < horizon]:
+                del self._seen[addr]
             entry = self._seen.setdefault(remote_addr or "", _Attempts())
             entry.failures += 1
+            entry.last_failure = now
             over = entry.failures - self.free_attempts
             if over > 0:
                 entry.blocked_until = datetime.now() + timedelta(seconds=min(2 ** over, self.cap_seconds))

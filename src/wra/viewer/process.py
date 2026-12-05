@@ -95,8 +95,12 @@ class ProcessManager:
             # A child started from the console inherits the server's working
             # directory, which is where the relative config/, input/ and output/
             # paths are resolved from.
-            popen = subprocess.Popen(self._command, stdout=handle, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                text=True, encoding="utf-8", errors="replace", env=_child_env(), **_platform_flags())
+            try:
+                popen = subprocess.Popen(self._command, stdout=handle, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                    text=True, encoding="utf-8", errors="replace", env=_child_env(), **_platform_flags())
+            except BaseException:
+                handle.close()
+                raise
             self._current = RunProcess(list(self._command), log_path, datetime.now(), popen, handle)
             return self._current
 

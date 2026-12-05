@@ -125,7 +125,8 @@ def _validate_path_settings(raw: dict) -> None:
         resolved = (repo_root / value).resolve()
         outside_repo = resolved != repo_root and repo_root not in resolved.parents
         overlaps_config = resolved == config_dir or resolved in config_dir.parents or config_dir in resolved.parents
-        if outside_repo or overlaps_config:
+        hidden = any(part.startswith(".") for part in resolved.relative_to(repo_root).parts) if not outside_repo else False
+        if outside_repo or overlaps_config or hidden:
             raise ValueError(f"{label} 는 저장소 안, config 디렉터리 밖의 경로여야 합니다: {value}")
 
 

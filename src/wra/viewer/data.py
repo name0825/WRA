@@ -65,11 +65,16 @@ class Run:
 
     @property
     def title(self) -> str:
-        return ((self.features or {}).get("metadata") or {}).get("title") or "-"
+        return self._feature_field("metadata", "title")
 
     @property
     def site_type(self) -> str:
-        return ((self.features or {}).get("site") or {}).get("type") or "-"
+        return self._feature_field("site", "type")
+
+    def _feature_field(self, section: str, key: str) -> str:
+        block = (self.features or {}).get(section)
+        value = block.get(key) if isinstance(block, dict) else None
+        return value if isinstance(value, str) and value else "-"
 
     @property
     def has_final(self) -> bool:

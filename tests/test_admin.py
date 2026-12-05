@@ -715,3 +715,45 @@ def test_a_non_ascii_password_is_compared_without_error(monkeypatch) -> None:
     assert security.password_matches(ascii_config, "secret")
     assert not security.password_matches(ascii_config, "관리자")
     assert not security.password_matches(ascii_config, "secre")
+
+
+def test_a_failed_spawn_closes_the_console_log(tmp_path: Path, monkeypatch) -> None:
+    opened = []
+    real_open = Path.open
+
+    def tracking_open(self, *args, **kwargs):
+        handle = real_open(self, *args, **kwargs)
+        opened.append(handle)
+        return handle
+
+    def failing_popen(*args, **kwargs):
+        raise OSError("no such executable")
+
+    monkeypatch.setattr(Path, "open", tracking_open)
+    monkeypatch.setattr("wra.viewer.process.subprocess.Popen", failing_popen)
+    manager = ProcessManager(tmp_path, ["does-not-exist"])
+    with pytest.raises(OSError):
+        manager.start()
+    assert opened and all(handle.closed for handle in opened)
+    assert not manager.running
+
+
+@pytest.mark.parametrize("value", [".github", ".git/hooks", "input/.hidden"])
+def test_a_path_setting_pointed_at_a_dot_directory_is_refused(tmp_path: Path, monkeypatch, value: str) -> None:
+    _isolate_config(tmp_path, monkeypatch)
+    original = settings.read_text("config.yaml")
+    with pytest.raises(ValueError):
+        settings.save("config.yaml", original.replace('directory: "input"', f'directory: "{value}"'))
+    assert 'directory: "input"' in settings.read_text("config.yaml")
+
+
+def test_the_login_throttle_forgets_addresses_idle_past_the_retention() -> None:
+    throttle = security.LoginThrottle(free_attempts=2, retention_seconds=60)
+    for addr in ("1.1.1.1", "2.2.2.2"):
+        for _ in range(3):
+            throttle.record_failure(addr)
+    stale = datetime.now() - timedelta(seconds=120)
+    throttle._seen["1.1.1.1"].last_failure = stale
+    throttle.record_failure("3.3.3.3")
+    assert set(throttle._seen) == {"2.2.2.2", "3.3.3.3"}
+    assert throttle.retry_after("2.2.2.2") > 0

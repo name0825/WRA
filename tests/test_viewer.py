@@ -508,3 +508,16 @@ def test_a_page_directory_with_a_lone_surrogate_name_does_not_break_the_pages(tm
     assert page_slugs(run, read_json(run / "result.json")) == ["about"]
     assert client.get("/").status_code == 200
     assert client.get(f"/run/{run.name}").status_code == 200
+
+
+@pytest.mark.parametrize("features", [{"metadata": "str", "site": "str"}, {"metadata": [1], "site": [1]}, {"metadata": {"title": 3}, "site": {"type": ["x"]}}])
+def test_a_non_dict_features_section_does_not_break_the_run_list(tmp_path: Path, features: dict) -> None:
+    client, run = _build_run(tmp_path, "assets")
+    for slug in ("index", "about"):
+        path = run / "data" / slug / "features.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(features), encoding="utf-8")
+    assert client.get("/").status_code == 200
+    assert client.get(f"/run/{run.name}").status_code == 200
+    (listed,) = [r for r in viewer_data.list_runs(run.parent) if r.directory == run]
+    assert (listed.title, listed.site_type) == ("-", "-")
