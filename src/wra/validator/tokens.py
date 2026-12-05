@@ -992,12 +992,18 @@ def _has_batchim(character: str, pair: tuple[str, str] | None = None) -> bool | 
 # tense ending (받는/받은, 있는/있은), so switching between the two is a rewrite,
 # not a topic particle attached with the wrong allomorph.
 _PREDICATE_STEM_FINALS = frozenset(
-    "받있없같많좋먹읽찾넣높낮깊넓작늦맞닫얻잃앉걷듣묻믿쌓놓낳갖잡씻웃짓붙않끊싫옳젊밝맑굵얇짧넘남담숨감신입얹엮"
+    "받있없같많좋먹읽찾넣높낮깊넓늦맞닫얻잃앉걷듣묻믿쌓놓낳갖잡씻웃짓붙않끊싫옳젊밝맑굵얇짧넘얹엮"
 )
+
+# These also end common nouns (상담, 당신, 시작, 도입, 자신감, ...), so they only
+# mark a verb adnominal when they are the whole stem (담은, 남은, 숨은, 감은, 신은, 입은).
+_BARE_PREDICATE_STEMS = frozenset("남담숨감신입작")
 
 
 def _is_predicate_adnominal(stem: str, particle: str, pair: tuple[str, str]) -> bool:
-    return pair == ("은", "는") and particle == "는" and stem[-1] in _PREDICATE_STEM_FINALS
+    if pair != ("은", "는") or particle != "는":
+        return False
+    return stem[-1] in _PREDICATE_STEM_FINALS or (len(stem) == 1 and stem in _BARE_PREDICATE_STEMS)
 
 
 def _correct_particle(pair: tuple[str, str], has_batchim: bool) -> str:
@@ -1336,7 +1342,7 @@ def find_corrupted_tokens(html: str, features: FeatureModel, content_freedom: Co
     return findings
 
 
-_ALNUM_SEPARATOR_RE = re.compile(r"(?<=[0-9A-Za-z])[-. ](?=[0-9A-Za-z])")
+_ALNUM_SEPARATOR_RE = re.compile(r"(?<=[0-9A-Za-z])(?:[- ]|(?<![0-9])\.|\.(?![0-9]))(?=[0-9A-Za-z])")
 
 
 def _strip_separators(token: str) -> str:

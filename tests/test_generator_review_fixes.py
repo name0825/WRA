@@ -92,6 +92,14 @@ def test_extract_html_ignores_text_after_the_document(response) -> None:
     assert html.endswith("</body></html>")
 
 
+def test_extract_html_falls_back_when_a_nested_fence_truncates_the_fenced_block() -> None:
+    page = "<!DOCTYPE html><html><head></head><body><pre>```js\nconsole.log(1)\n```</pre></body></html>"
+
+    html = HTMLGenerator._extract_html(f"```html\n{page}\n```")
+
+    assert html == page
+
+
 def test_generator_keeps_reply_when_a_repair_pass_raises(tmp_path, monkeypatch) -> None:
     prompt = tmp_path / "system.md"
     prompt.write_text("Generate HTML.", encoding="utf-8")

@@ -452,6 +452,44 @@ def test_one_page_failing_does_not_abort_the_others(tmp_path: Path) -> None:
 
     assert [result.slug for result in results] == ["index"]
     assert [slug for _, slug, _ in engine.recorded] == ["index", "index"]
+    assert engine.failed_pages == {"about": "evaluator down"}
+    recorded = json.loads((pages[0].run_root / "result.json").read_text(encoding="utf-8"))
+    assert recorded["failed_pages"] == {"about": "evaluator down"}
+
+
+def test_cli_exits_nonzero_when_a_page_failed_with_no_result(tmp_path: Path, monkeypatch, capsys) -> None:
+    input_dir = tmp_path / "input"
+    input_dir.mkdir()
+    (input_dir / "input.html").write_text("<html><head><title>Test</title></head><body><h1>Hello</h1></body></html>", encoding="utf-8")
+    monkeypatch.chdir(PROJECT_ROOT)
+    monkeypatch.setattr("wra.cli.INPUT_DIR", input_dir)
+    monkeypatch.setattr("wra.cli.OUTPUT_ROOT", tmp_path / "output")
+    config_data = sample_config_data()
+    config_data["input"]["vision"]["enabled"] = False
+    monkeypatch.setattr("wra.cli.load_config", lambda: WRAConfig.model_validate(config_data))
+    monkeypatch.setattr("wra.cli.warn_if_vision_missing", lambda *args, **kwargs: None)
+    monkeypatch.setattr("wra.cli.ensure_models_available", lambda *args, **kwargs: None)
+    monkeypatch.setattr("wra.cli.ensure_browser_available", lambda *args, **kwargs: None)
+
+    class OfflineClient:
+        def __init__(self, *args, **kwargs) -> None:
+            pass
+
+    finished = SimpleNamespace(slug="input", final_path=Path("final.html"), html_path=None, validation_path=None, evaluation=None, validation=SimpleNamespace(valid=True, errors=[], warnings=[]), browser=SimpleNamespace(enabled=False))
+
+    class StubEngine(IterationEngine):
+        def run_pages(self, pages) -> list:
+            self.failed_pages = {"about": "evaluator down"}
+            return [finished]
+
+    monkeypatch.setattr("wra.cli.OllamaClient", OfflineClient)
+    monkeypatch.setattr("wra.cli.IterationEngine", StubEngine)
+
+    with pytest.raises(SystemExit) as raised:
+        main()
+    assert raised.value.code == 1
+    output = capsys.readouterr()
+    assert "evaluator down" in output.out + output.err
 
 
 def test_a_failure_with_no_page_result_still_raises(tmp_path: Path) -> None:

@@ -96,6 +96,7 @@ class OutputManager:
         self.asset_directory = asset_directory
         self._best: dict[str, _Best] = {}
         self._order: list[str] = []
+        self._failed: dict[str, str] = {}
         logger.debug("Output manager initialized: run_dir=%s save_mode=%s", self.run_dir, save_mode)
 
     def register_pages(self, slugs: list[str]) -> None:
@@ -109,6 +110,11 @@ class OutputManager:
         self.run_dir.mkdir(parents=True, exist_ok=True)
         self.write_result()
         logger.info("Run pages registered: %s", self._order)
+
+    def record_failure(self, slug: str, message: str) -> None:
+        """Note in result.json that a page's iteration raised, so the loss is not silent."""
+        self._failed[slug] = message
+        self.write_result()
 
     def iteration_dir(self, iteration: int) -> Path:
         return self.run_dir / ITERATIONS_DIRECTORY / f"iter{iteration}"
@@ -217,6 +223,8 @@ class OutputManager:
             "best_iteration": pages[entry]["best_iteration"] if entry else None,
             "best_score": pages[entry]["best_score"] if entry else None,
         }
+        if self._failed:
+            result["failed_pages"] = dict(self._failed)
         if entry and "floor_met" in pages[entry]:
             result["floor_met"] = pages[entry]["floor_met"]
         if entry and pages[entry].get("evaluation_stale"):

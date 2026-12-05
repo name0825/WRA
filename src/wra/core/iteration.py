@@ -259,6 +259,7 @@ class IterationEngine:
         self._browser_evaluator = browser_evaluator
         self._refiner = refiner
         self._visual_inspector = visual_inspector
+        self.failed_pages: dict[str, str] = {}
 
     def run_pages(self, pages: list[PreparedPage], iteration: int = 1) -> list[IterationResult]:
         """Redesign every page in lockstep: one iteration across all of them at a time.
@@ -267,6 +268,7 @@ class IterationEngine:
         Running one page to completion first would strand the rest behind a loop
         that, with termination disabled, never ends.
         """
+        self.failed_pages = {}
         site_context = self._build_site_context(pages) if self._config.input.mode == "site" else None
         run_dir = pages[0].run_root
         output_manager = OutputManager(run_dir, self._config.pipeline.output.save_mode, self._config.input.asset_directory)
@@ -300,6 +302,8 @@ class IterationEngine:
                     except Exception as exc:
                         logger.exception("Page '%s' failed at iteration %d; stopping this page and continuing with the others", state.page.slug, iteration)
                         failure = failure or exc
+                        self.failed_pages[state.page.slug] = str(exc) or type(exc).__name__
+                        output_manager.record_failure(state.page.slug, self.failed_pages[state.page.slug])
                         state.done = True
                         continue
                     regressions = getattr(result, "regressions", [])

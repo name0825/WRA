@@ -222,6 +222,16 @@ def _run() -> None:
         logger.info("Evaluation summary: %s", result.evaluation.summary)
     logger.info("Validation result written to %s", result.validation_path or "memory")
     logger.info("Final HTML written to %s", result.final_path)
+    finalized = {finished.slug for finished in results}
+    lost = {slug: message for slug, message in engine.failed_pages.items() if slug not in finalized}
+    for slug, message in engine.failed_pages.items():
+        if slug in finalized:
+            logger.warning("Page '%s' failed mid-run; its best earlier result was kept: %s", slug, message)
+    if lost:
+        for slug, message in lost.items():
+            logger.error("Page '%s' failed and produced no result: %s", slug, message)
+        logger.error("WRA finished with %d failed page(s) (%s); links to them are broken", len(lost), ", ".join(lost))
+        raise SystemExit(1)
     logger.info("WRA finished")
 
 

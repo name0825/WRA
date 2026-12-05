@@ -628,7 +628,7 @@ TEXT_OCCLUSION_SCRIPT = """() => {
       const parts = match[1].split(',').map(Number);
       if (parts.length < 4 || parts[3] > 0.05) return true;
     }
-    if (el instanceof SVGElement || ['IMG', 'VIDEO', 'CANVAS'].includes(el.tagName)) return true;
+    if ((el instanceof SVGElement && !(el instanceof SVGSVGElement)) || ['IMG', 'VIDEO', 'CANVAS'].includes(el.tagName)) return true;
     if (el.textContent && el.textContent.trim()) return true;
     return false;
   }

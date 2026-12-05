@@ -742,7 +742,7 @@ def test_a_failed_spawn_closes_the_console_log(tmp_path: Path, monkeypatch) -> N
 def test_a_path_setting_pointed_at_a_dot_directory_is_refused(tmp_path: Path, monkeypatch, value: str) -> None:
     _isolate_config(tmp_path, monkeypatch)
     original = settings.read_text("config.yaml")
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="점\\(\\.\\)으로 시작하는 디렉터리"):
         settings.save("config.yaml", original.replace('directory: "input"', f'directory: "{value}"'))
     assert 'directory: "input"' in settings.read_text("config.yaml")
 

@@ -71,3 +71,32 @@ def test_a_dropped_numeral_in_rewritten_prose_is_excused_at_high_freedom(freedom
 
 def test_a_dropped_numeral_is_still_reported_at_low_freedom() -> None:
     assert any("'Our 3 core'" in finding for finding in _findings("Our 3 core values", "Our core values", "low"))
+
+
+@pytest.mark.parametrize("stem", ["상담", "당신", "시작", "도입", "자신감"])
+def test_a_noun_ending_in_a_verb_stem_final_is_still_a_particle_swap(stem) -> None:
+    features = FeatureModel(content=Content(text=[f"{stem}은 중요합니다"]))
+    html = f"<p>{stem}는 중요합니다</p>"
+
+    assert any(f"'{stem}은'" in finding for finding in find_corrupted_tokens(html, features))
+    repaired, applied = repair_particle_swaps(html, features)
+    assert repaired == f"<p>{stem}은 중요합니다</p>"
+    assert applied
+
+
+@pytest.mark.parametrize("stem", ["사랑받", "담", "남"])
+def test_a_bare_verb_adnominal_is_neither_reported_nor_repaired(stem) -> None:
+    features = FeatureModel(content=Content(text=[f"{stem}은 제품"]))
+    html = f"<p>{stem}는 제품</p>"
+
+    assert not any(stem in finding for finding in find_corrupted_tokens(html, features))
+    assert repair_particle_swaps(html, features) == (html, [])
+
+
+@pytest.mark.parametrize("source, rendered", [("1.5mm 두께", "1-5mm 두께"), ("AB1.2 출시", "AB1-2 출시")])
+def test_a_separator_swapped_between_digits_is_still_corruption(source, rendered) -> None:
+    assert any("corrupted source token" in finding for finding in _findings(source, rendered))
+
+
+def test_a_hyphen_between_a_letter_and_a_digit_is_not_corruption() -> None:
+    assert _findings("AB-12 모델", "AB12 모델") == []

@@ -127,7 +127,7 @@ def _validate_path_settings(raw: dict) -> None:
         overlaps_config = resolved == config_dir or resolved in config_dir.parents or config_dir in resolved.parents
         hidden = any(part.startswith(".") for part in resolved.relative_to(repo_root).parts) if not outside_repo else False
         if outside_repo or overlaps_config or hidden:
-            raise ValueError(f"{label} 는 저장소 안, config 디렉터리 밖의 경로여야 합니다: {value}")
+            raise ValueError(f"{label} 는 저장소 안, config 디렉터리 밖의 경로여야 하며 점(.)으로 시작하는 디렉터리를 포함할 수 없습니다: {value}")
 
 
 def save(name: str, text: str) -> Path:

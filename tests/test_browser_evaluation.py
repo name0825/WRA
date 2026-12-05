@@ -1074,6 +1074,10 @@ OKLCH_OVERLAY_PAGE = """<!DOCTYPE html><html><body style="margin:0"><div style="
 <h1 style="margin:0;padding:20px;font-size:32px">Overlapped Heading Text</h1>
 <div style="position:absolute;inset:0;background:oklch(0.2 0.02 260)"></div>
 </div></body></html>"""
+DECORATIVE_WAVE_OVER_HEADING_PAGE = """<!DOCTYPE html><html><body style="margin:0"><div style="position:relative;height:200px">
+<h1 style="margin:0;padding:20px;font-size:32px">Overlapped Heading Text</h1>
+<svg style="position:absolute;inset:0;width:100%;height:100%" viewBox="0 0 10 10" preserveAspectRatio="none"><path d="M0 8 Q2.5 7 5 8 T10 8 V10 H0 Z" fill="#204060"/></svg>
+</div></body></html>"""
 HOVER_DROPDOWN_PAGE = """<!DOCTYPE html><html><head><style>
 body{margin:0;font-family:sans-serif}header{display:flex;gap:24px;padding:16px;background:#fff}
 .group{position:relative}.menu{position:absolute;top:100%;left:0;width:220px;background:#fff;opacity:0;transform:translateY(8px)}
@@ -1093,6 +1097,12 @@ def test_an_svg_or_oklch_overlay_over_a_heading_is_detected_as_occluded(run_dir:
     result = _evaluate(page, run_dir, tmp_path / "shots", run_dir)
 
     assert [element.selector for element in result.viewports[0].occluded_text_elements] == ["h1"]
+
+
+def test_a_decorative_svg_with_a_transparent_root_over_a_heading_is_not_an_occluder(run_dir: Path, tmp_path: Path) -> None:
+    result = _evaluate(DECORATIVE_WAVE_OVER_HEADING_PAGE, run_dir, tmp_path / "shots", run_dir)
+
+    assert result.viewports[0].occluded_text_elements == []
 
 
 def test_a_hidden_hover_dropdown_is_not_revealed_into_a_false_occlusion(run_dir: Path, tmp_path: Path) -> None:

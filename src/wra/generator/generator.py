@@ -343,7 +343,7 @@ class HTMLGenerator:
     def _extract_html(response: str) -> str:
         text = response.strip()
         for fenced in re.finditer(r"```(?:html)?[^\S\n]*\n(.*?)```", text, flags=re.IGNORECASE | re.DOTALL):
-            if "<html" in fenced.group(1).lower():
+            if "<html" in fenced.group(1).lower() and "</html" in fenced.group(1).lower():
                 text = fenced.group(1).strip()
                 break
         start = text.lower().find("<!doctype html>")
