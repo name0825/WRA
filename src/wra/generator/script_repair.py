@@ -71,19 +71,21 @@ class _TextNodeCollector(HTMLParser):
             self.spans.append((self._offset(), data))
 
 
-def _rewrite_token_runs(data: str, replacements: dict[str, str]) -> str:
+def _rewrite_token_runs(data: str, replacements: dict[str, str], used: set[str] | None = None) -> str:
     """Replace whitespace-delimited runs of `data` that exactly match a flagged token."""
 
     def substitute(match: re.Match[str]) -> str:
         replacement = replacements.get(match.group(0))
         if replacement is None:
             return match.group(0)
+        if used is not None:
+            used.add(match.group(0))
         return html.escape(replacement, quote=False)
 
     return _WORD_RE.sub(substitute, data)
 
 
-def _rewrite_text_nodes(source: str, replacements: dict[str, str]) -> str:
+def _rewrite_text_nodes(source: str, replacements: dict[str, str], used: set[str] | None = None) -> str:
     """Splice `replacements` into `source`'s visible text nodes, leaving everything else byte-identical."""
     collector = _TextNodeCollector(source)
     collector.feed(source)
@@ -91,7 +93,7 @@ def _rewrite_text_nodes(source: str, replacements: dict[str, str]) -> str:
     cursor = 0
     for start, data in collector.spans:
         pieces.append(source[cursor:start])
-        pieces.append(_rewrite_token_runs(data, replacements))
+        pieces.append(_rewrite_token_runs(data, replacements, used))
         cursor = start + len(data)
     pieces.append(source[cursor:])
     return "".join(pieces)
@@ -354,7 +356,8 @@ def repair_script_mixing(
         for token, replacement in replacements.items()
         if all(replacement.count(literal) >= token.count(literal) for literal in preserve_literals[token])
     }
-    repaired = _rewrite_text_nodes(html, replacements)
+    used: set[str] = set()
+    repaired = _rewrite_text_nodes(html, replacements, used)
 
-    rewrites = [f"'{token}' -> '{replacement}'" for token, replacement in replacements.items()]
+    rewrites = [f"'{token}' -> '{replacement}'" for token, replacement in replacements.items() if token in used]
     return repaired, rewrites

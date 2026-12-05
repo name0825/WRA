@@ -24,6 +24,23 @@ def _tripped(measured: dict) -> bool:
     return hidden >= _JS_OFF_HIDDEN_MIN_CHARS and hidden / max(total, 1) >= _JS_OFF_HIDDEN_MIN_RATIO
 
 
+def _css_escape(name: str) -> str:
+    out: list[str] = []
+    for index, char in enumerate(name):
+        code = ord(char)
+        if code == 0:
+            out.append("�")
+        elif code < 0x20 or code == 0x7F or (char.isascii() and char.isdigit() and (index == 0 or (index == 1 and name[0] == "-"))):
+            out.append(f"\\{code:x} ")
+        elif index == 0 and char == "-" and len(name) == 1:
+            out.append("\\-")
+        elif char.isascii() and not (char.isalnum() or char in "-_"):
+            out.append(f"\\{char}")
+        else:
+            out.append(char)
+    return "".join(out)
+
+
 def _selectors(measured: dict) -> list[str]:
     culprits, counts = measured["culprits"], measured["counts"]
     carried = Counter(token for culprit in culprits for token in culprit["classes"])
@@ -35,10 +52,10 @@ def _selectors(measured: dict) -> list[str]:
         if not tally:
             break
         token = min(tally, key=lambda name: (-tally[name], counts[name], name))
-        selectors.append(f".{token}")
+        selectors.append(f".{_css_escape(token)}")
         uncovered = [index for index in uncovered if token not in culprits[index]["classes"]]
     for index in uncovered:
-        selector = f"#{culprits[index]['id']}" if culprits[index]["id"] else None
+        selector = f"#{_css_escape(culprits[index]['id'])}" if culprits[index]["id"] else None
         if selector and selector not in selectors:
             selectors.append(selector)
     return selectors

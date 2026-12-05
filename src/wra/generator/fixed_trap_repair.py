@@ -97,12 +97,22 @@ def _style_block(traps: list[dict]) -> str:
     return "\n".join(rules)
 
 
+def mask_raw_text(html: str) -> str:
+    """Blank scripts, styles and comments to spaces so markup searches skip them; offsets are preserved."""
+    return re.sub(r"<!--.*?-->|<script\b.*?</script\s*>|<style\b.*?</style\s*>", lambda block: " " * len(block.group(0)), html, flags=re.IGNORECASE | re.DOTALL)
+
+
+def find_head_close(html: str) -> int | None:
+    match = re.search(r"</head\s*>", mask_raw_text(html), flags=re.IGNORECASE)
+    return match.start() if match else None
+
+
 def _inject_style(html: str, style_content: str, repair: str = "fixed-trap") -> str:
     style_block = f'<style data-wra-repair="{repair}">\n{style_content}\n</style>'
-    match = re.search(r"</head>", html, flags=re.IGNORECASE)
-    if match:
-        return f"{html[:match.start()]}{style_block}\n{html[match.start():]}"
-    match = re.search(r"<body[^>]*>", html, flags=re.IGNORECASE)
+    head_close = find_head_close(html)
+    if head_close is not None:
+        return f"{html[:head_close]}{style_block}\n{html[head_close:]}"
+    match = re.search(r"<body[^>]*>", mask_raw_text(html), flags=re.IGNORECASE)
     if match:
         insert_at = match.end()
         return f"{html[:insert_at]}\n{style_block}{html[insert_at:]}"

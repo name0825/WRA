@@ -185,10 +185,14 @@ def repair_js_syntax(
             pieces.append(source)
             cursor = end
             continue
-        try:
-            replacement_error = check(f"<script>{replacement}</script>").get(replacement)
-        except Exception:
-            replacement_error = "checker failed"
+        if "</script" in replacement.lower():
+            replacement_error = "replacement contains a closing script tag"
+        else:
+            try:
+                result = check(f"<script>{replacement}</script>")
+                replacement_error = result[replacement] if replacement in result else "checker returned no result"
+            except Exception:
+                replacement_error = "checker failed"
         if replacement_error:
             logger.warning("JS syntax repair replacement still fails to parse: %s", replacement_error)
             pieces.append(source)
