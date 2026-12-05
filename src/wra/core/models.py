@@ -10,26 +10,51 @@ from wra.browser.models import BrowserConfig
 logger = logging.getLogger(__name__)
 
 
-class OllamaConfig(BaseModel):
+class LLMOptions(BaseModel):
+    """Ollama sampling options; None sends nothing, so the server default applies."""
     model_config = ConfigDict(frozen=True)
 
+    # The model server behind base_url decodes greedily unless temperature is
+    # set, so identical prompts otherwise produce byte-identical outputs every run.
+    temperature: float | None = Field(default=None, ge=0)
+    # None sends nothing, so the server's default output cap applies.
+    num_predict: int | None = Field(default=None, ge=-2)
+    top_p: float | None = Field(default=None, ge=0, le=1)
+    top_k: int | None = Field(default=None, ge=1)
+    min_p: float | None = Field(default=None, ge=0, le=1)
+    repeat_penalty: float | None = Field(default=None, ge=0)
+    repeat_last_n: int | None = Field(default=None, ge=-1)
+    presence_penalty: float | None = None
+    frequency_penalty: float | None = None
+    stop: list[str] | None = None
+    num_gpu: int | None = Field(default=None, ge=0)
+    num_thread: int | None = Field(default=None, ge=1)
+    num_batch: int | None = Field(default=None, ge=1)
+
+    @field_validator("num_predict")
+    @classmethod
+    def reject_zero_num_predict(cls, value: int | None) -> int | None:
+        if value == 0:
+            raise ValueError("num_predict must be -1, -2, or a positive token count")
+        return value
+
+    def as_dict(self) -> dict:
+        return self.model_dump(include=set(LLMOptions.model_fields), exclude_none=True)
+
+
+class OllamaConfig(LLMOptions):
     base_url: str
     # Ollama unloads an idle model after 5 minutes by default, and a browser
     # evaluation or a save step easily runs longer than that between two LLM
     # calls. Holding the runner resident is what makes single-model mode pay off.
     keep_alive: str | float | None = "30m"
-    # None sends nothing, so the server's own default decode applies. The
-    # model server behind base_url decodes greedily unless temperature is set,
-    # so identical prompts otherwise produce byte-identical outputs every run.
-    temperature: float | None = Field(default=None, ge=0)
     # None sends nothing; an int fixes the seed for reproducible benchmarks;
     # "random" picks one random seed per run.
     seed: int | Literal["random"] | None = None
 
 
-class ModelSpec(BaseModel):
+class ModelSpec(LLMOptions):
     """Configuration for one selectable Ollama model."""
-    model_config = ConfigDict(frozen=True)
 
     name: str
     think: bool | None = None
@@ -47,9 +72,8 @@ class ModelSpec(BaseModel):
 SINGLE_MODEL_ROLES = ("analyzer", "designer", "generator", "evaluator", "vision", "creator", "refiner")
 
 
-class SingleModelConfig(BaseModel):
+class SingleModelConfig(LLMOptions):
     """One model, one context window, for the whole run."""
-    model_config = ConfigDict(frozen=True)
 
     enabled: bool = False
     name: str = ""
@@ -57,6 +81,7 @@ class SingleModelConfig(BaseModel):
     timeout: float | None = Field(default=None, gt=0)
     num_ctx: int | None = Field(default=32768, gt=0)
     exclude_roles: list[str] = Field(default_factory=list)
+    role_options: dict[str, LLMOptions] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def validate_name(self):
@@ -71,6 +96,33 @@ class SingleModelConfig(BaseModel):
             if role not in SINGLE_MODEL_ROLES:
                 raise ValueError(f"models.single.exclude_roles: unknown role {role!r}")
         return value
+
+    @field_validator("role_options", mode="before")
+    @classmethod
+    def validate_role_option_keys(cls, value):
+        if isinstance(value, dict):
+            for role, options in value.items():
+                if isinstance(options, dict):
+                    unknown = [key for key in options if key not in LLMOptions.model_fields]
+                    if unknown:
+                        allowed = ", ".join(LLMOptions.model_fields)
+                        raise ValueError(f"models.single.role_options.{role}: unknown option(s) {', '.join(repr(key) for key in unknown)}; allowed: {allowed}")
+        return value
+
+    @field_validator("role_options")
+    @classmethod
+    def validate_role_options(cls, value):
+        for role in value:
+            if role not in SINGLE_MODEL_ROLES:
+                raise ValueError(f"models.single.role_options: unknown role {role!r}")
+        return value
+
+    @model_validator(mode="after")
+    def validate_role_options_not_excluded(self):
+        for role in self.role_options:
+            if role in self.exclude_roles:
+                raise ValueError(f"models.single.role_options.{role} has no effect: {role} is in exclude_roles")
+        return self
 
 
 class ModelConfig(BaseModel):
@@ -468,8 +520,23 @@ class WRAConfig(BaseModel):
             spec["think"] = single["think"]
         if single.get("timeout") is not None:
             spec["timeout"] = single["timeout"]
+        for option in LLMOptions.model_fields:
+            if single.get(option) is not None:
+                spec[option] = single[option]
         exclude_roles = single.get("exclude_roles") or []
-        models = {**models, **{role: [dict(spec)] for role in SINGLE_MODEL_ROLES if role not in exclude_roles}}
+        role_options = single.get("role_options") or {}
+        if not isinstance(role_options, dict):
+            raise ValueError("models.single.role_options must be a mapping of role to options")
+
+        def role_spec(role):
+            override = role_options.get(role) or {}
+            if isinstance(override, LLMOptions):
+                override = override.as_dict()
+            if not isinstance(override, dict):
+                raise ValueError(f"models.single.role_options.{role} must be a mapping of option to value, got {type(override).__name__}")
+            return {**spec, **{key: value for key, value in override.items() if value is not None and key in LLMOptions.model_fields}}
+
+        models = {**models, **{role: [role_spec(role)] for role in SINGLE_MODEL_ROLES if role not in exclude_roles}}
 
         num_ctx = single.get("num_ctx", SingleModelConfig.model_fields["num_ctx"].default)
         recovery = data.get("recovery")

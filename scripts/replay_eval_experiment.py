@@ -430,7 +430,7 @@ def main() -> None:
             print(f"{len(items)} items, {len(schedule)} trials", flush=True)
             return
 
-        client = TrialSeededClient(config.ollama.base_url, keep_alive=config.ollama.keep_alive, temperature=config.ollama.temperature, seed=_resolve_seed(config.ollama.seed))
+        client = TrialSeededClient(config.ollama.base_url, keep_alive=config.ollama.keep_alive, default_options=config.ollama.as_dict(), seed=_resolve_seed(config.ollama.seed))
         results_path = out_dir / "results.jsonl"
         done = load_done(out_dir, schedule, model.name, args.no_visual, evaluation_settings(config, model, schedule))
         if not done:

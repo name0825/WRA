@@ -281,7 +281,7 @@ def main() -> None:
         run_offline(iterations, args.out.resolve() if args.out else bench_dir / "offline", config.content.freedom)
         return
     configure_logging(level=config.logging.level, console_level=config.logging.console_level, log_dir=config.logging.directory)
-    client = OllamaClient(config.ollama.base_url, keep_alive=config.ollama.keep_alive, temperature=config.ollama.temperature, seed=_resolve_seed(config.ollama.seed))
+    client = OllamaClient(config.ollama.base_url, keep_alive=config.ollama.keep_alive, default_options=config.ollama.as_dict(), seed=_resolve_seed(config.ollama.seed))
     warn_if_vision_missing(config.ollama.base_url, "evaluator", [model.name for model in config.models.evaluator])
     em = ModelSelector.select(config.models.evaluator, "evaluator")
     rec = config.recovery

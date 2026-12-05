@@ -83,7 +83,7 @@ def main() -> None:
     config = load_config()
     config = config.model_copy(update={"input": config.input.model_copy(update={"directory": str(SRC)})})
     configure_logging(level=config.logging.level, console_level=config.logging.console_level, log_dir=config.logging.directory)
-    client = OllamaClient(config.ollama.base_url, keep_alive=config.ollama.keep_alive, temperature=config.ollama.temperature, seed=_resolve_seed(config.ollama.seed))
+    client = OllamaClient(config.ollama.base_url, keep_alive=config.ollama.keep_alive, default_options=config.ollama.as_dict(), seed=_resolve_seed(config.ollama.seed))
     rec = config.recovery
     am = ModelSelector.select(config.models.analyzer, "analyzer")
     analyzer = HTMLAnalyzer(llm_client=client, analyzer_model=am.name, analyzer_think=am.think, analyzer_timeout=am.timeout, semantic_max_retries=rec.max_retries, min_num_ctx=rec.initial_num_ctx, max_num_ctx=rec.max_num_ctx, ceiling_num_ctx=rec.initial_ceiling_num_ctx)

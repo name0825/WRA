@@ -78,7 +78,7 @@ def test_generate_sends_no_sampling_options_by_default(monkeypatch) -> None:
 
 def test_generate_merges_temperature_and_seed_into_options(monkeypatch) -> None:
     monkeypatch.setattr(ollama_module, "Client", FakeUnderlyingClient)
-    client = OllamaClient(base_url="http://localhost:11434", temperature=0.7, seed=42)
+    client = OllamaClient(base_url="http://localhost:11434", default_options={"temperature": 0.7}, seed=42)
 
     client.generate(prompt="hi", model="test-model", options={"num_ctx": 4096})
 
@@ -88,12 +88,32 @@ def test_generate_merges_temperature_and_seed_into_options(monkeypatch) -> None:
 
 def test_generate_per_call_option_overrides_default(monkeypatch) -> None:
     monkeypatch.setattr(ollama_module, "Client", FakeUnderlyingClient)
-    client = OllamaClient(base_url="http://localhost:11434", temperature=0.7, seed=42)
+    client = OllamaClient(base_url="http://localhost:11434", default_options={"temperature": 0.7}, seed=42)
 
     client.generate(prompt="hi", model="test-model", options={"seed": 7})
 
     fake = client._get_client(None)
     assert fake.calls[0]["options"] == {"temperature": 0.7, "seed": 7}
+
+
+def test_generate_merges_num_predict_into_options(monkeypatch) -> None:
+    monkeypatch.setattr(ollama_module, "Client", FakeUnderlyingClient)
+    client = OllamaClient(base_url="http://localhost:11434", default_options={"num_predict": 4096})
+
+    client.generate(prompt="hi", model="test-model", options={"num_ctx": 4096})
+
+    fake = client._get_client(None)
+    assert fake.calls[0]["options"] == {"num_predict": 4096, "num_ctx": 4096}
+
+
+def test_generate_per_call_num_predict_overrides_default(monkeypatch) -> None:
+    monkeypatch.setattr(ollama_module, "Client", FakeUnderlyingClient)
+    client = OllamaClient(base_url="http://localhost:11434", default_options={"num_predict": 4096})
+
+    client.generate(prompt="hi", model="test-model", options={"num_predict": 8})
+
+    fake = client._get_client(None)
+    assert fake.calls[0]["options"] == {"num_predict": 8}
 
 
 def test_resolve_seed_random_returns_int() -> None:
@@ -109,6 +129,12 @@ def test_resolve_seed_passes_through_int_and_none() -> None:
 def test_ollama_config_rejects_negative_temperature() -> None:
     with pytest.raises(ValidationError):
         OllamaConfig(base_url="http://localhost:11434", temperature=-0.1)
+
+
+def test_ollama_config_num_predict_rejects_zero_and_accepts_minus_one() -> None:
+    with pytest.raises(ValidationError):
+        OllamaConfig(base_url="http://localhost:11434", num_predict=0)
+    assert OllamaConfig(base_url="http://localhost:11434", num_predict=-1).num_predict == -1
 
 
 def test_default_seed_increments_per_request(monkeypatch) -> None:

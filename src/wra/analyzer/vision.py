@@ -78,8 +78,9 @@ class VisionAnalyzer:
     how many images are ever sent.
     """
 
-    def __init__(self, llm_client: LLMClient, model: str, config: VisionConfig, think: bool | None = None, timeout: float | None = None, image_prompt_path: str | Path = "prompts/analyzer/vision_image.md", page_prompt_path: str | Path = "prompts/analyzer/vision_page.md", num_ctx: int | None = None) -> None:
+    def __init__(self, llm_client: LLMClient, model: str, config: VisionConfig, think: bool | None = None, timeout: float | None = None, image_prompt_path: str | Path = "prompts/analyzer/vision_image.md", page_prompt_path: str | Path = "prompts/analyzer/vision_page.md", num_ctx: int | None = None, llm_options: dict | None = None) -> None:
         self._num_ctx = num_ctx
+        self._llm_options = dict(llm_options or {})
         self._llm_client = llm_client
         self._model = model
         self._config = config
@@ -168,6 +169,10 @@ class VisionAnalyzer:
         digest.update(image_path.read_bytes())
         digest.update(self._model.encode("utf-8"))
         digest.update(prompt.encode("utf-8"))
+        if self._llm_options:
+            digest.update(json.dumps(self._llm_options, sort_keys=True).encode("utf-8"))
+        if self._num_ctx is not None:
+            digest.update(json.dumps({"num_ctx": self._num_ctx}).encode("utf-8"))
         return Path(directory) / f"{digest.hexdigest()}.json"
 
     def _read_cache(self, prompt: str, image_path: Path) -> dict | None:

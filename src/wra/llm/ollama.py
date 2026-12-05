@@ -69,21 +69,19 @@ class OllamaClient(LLMClient):
         base_url: str,
         default_timeout: float = DEFAULT_TIMEOUT,
         keep_alive: str | float | None = None,
-        temperature: float | None = None,
+        default_options: dict[str, Any] | None = None,
         seed: int | None = None,
     ) -> None:
         self._base_url = base_url
         self._default_timeout = default_timeout
         self._keep_alive = keep_alive
-        self._default_options: dict[str, Any] = {}
-        if temperature is not None:
-            self._default_options["temperature"] = temperature
+        self._default_options: dict[str, Any] = dict(default_options or {})
         self._seed = seed
         self._seed_counter = 0
         self._seed_lock = threading.Lock()
         self._clients: dict[float, Client] = {}
         self._responsive_models: set[str] = set()
-        logger.debug("Initialized Ollama client: %s timeout=%s keep_alive=%s temperature=%s seed=%s", redact_url(base_url), default_timeout, keep_alive, temperature, seed)
+        logger.debug("Initialized Ollama client: %s timeout=%s keep_alive=%s default_options=%s seed=%s", redact_url(base_url), default_timeout, keep_alive, self._default_options, seed)
 
     def _resolve_timeout(self, timeout: float | None) -> float:
         return self._default_timeout if timeout is None else timeout

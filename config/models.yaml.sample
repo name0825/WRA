@@ -8,11 +8,36 @@ ollama:
   # reproducible benchmarks; null sends nothing.
   temperature: 0.7
   seed: "random"
+  # Cap on generated tokens per request. null sends nothing (server default).
+  # -1 means unlimited, -2 fills the context. Too low a cap truncates the
+  # generator's full HTML output (done_reason=length) and every retry hits
+  # the same cap, so leave it null unless you are bounding runaway output.
+  num_predict: null
+  # The options below are all null (send nothing, server default) unless set.
+  # Each can also be set on a model entry or in models.single; precedence is
+  # ollama < model entry < models.single.role_options < the stage's own request.
+  # Some servers (exo) silently ignore some of these options.
+  # top_p: null              # nucleus sampling cutoff, 0..1
+  # top_k: null              # sample only from the k likeliest tokens, >= 1
+  # min_p: null              # drop tokens below this fraction of the top token's probability, 0..1
+  # repeat_penalty: null     # >= 0; above 1 discourages repetition
+  # repeat_last_n: null      # window the repeat penalty looks back over; -1 = num_ctx, 0 = off
+  # presence_penalty: null   # penalize tokens that already appeared
+  # frequency_penalty: null  # penalize tokens by how often they appeared
+  # stop: null               # list of strings that end generation, e.g. ["</html>"]
+  # num_gpu: null            # layers offloaded to the GPU, >= 0
+  # num_thread: null         # CPU threads, >= 1
+  # num_batch: null          # prompt batch size, >= 1
 
 # Multiple models may be configured for each role.
 # Each entry may be a model name string or an object with per-model options.
 # think: true/false enables/disables Ollama reasoning when supported by the model.
 # timeout: request timeout in seconds. Omit it to use the default of 900.
+# Any ollama option above (temperature, num_predict, top_p, ...) may also be set
+# on an entry and then applies only to that model within its role, e.g.
+#   - name: "qwen3.8:27b"
+#     temperature: 0.2
+# The same model name may repeat in one role's pool only with identical options.
 models:
   # Run everything on one model with one fixed context window. Ollama rebuilds
   # its runner whenever the model or num_ctx changes, so per-role models and
@@ -27,6 +52,15 @@ models:
     think: false
     timeout: 900
     num_ctx: 32768
+    # Any ollama option (temperature, top_p, ...) set directly here applies to every
+    # role; role_options overrides it per role. Roles listed in exclude_roles keep
+    # their own pool entries, so neither this nor role_options applies to them.
+    # exclude_roles: ["evaluator"]
+    # role_options:
+    #   evaluator:
+    #     temperature: 0.2
+    #   generator:
+    #     num_predict: -1
 
   analyzer: []
   designer: []

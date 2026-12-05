@@ -27,6 +27,7 @@ from wra.llm.preflight import configured_model_names, ensure_browser_available, 
 from wra.llm.vision_capability import warn_if_vision_missing
 from wra.refiner.refiner import HTMLRefiner
 from wra.llm.ollama import OllamaClient, redact_url
+from wra.llm.role_options import RoleOptionsClient
 from wra.utils.logging import configure_logging, get_logger
 
 logger = get_logger(__name__)
@@ -41,6 +42,10 @@ def create_run_directory() -> Path:
     return run_dir
 
 
+def _role_client(llm_client, pool, role: str):
+    return RoleOptionsClient(llm_client, pool, role) if pool else llm_client
+
+
 def build_vision_analyzer(config: WRAConfig, llm_client) -> VisionAnalyzer | None:
     """Build the media vision analyzer, or none when it is off or unconfigured."""
     if not config.input.vision.enabled:
@@ -52,7 +57,8 @@ def build_vision_analyzer(config: WRAConfig, llm_client) -> VisionAnalyzer | Non
     spec = ModelSelector.select(config.models.vision, "vision")
     logger.info("Vision model selected: %s think=%s timeout=%s", spec.name, spec.think, spec.timeout)
     num_ctx = config.models.single.num_ctx if config.models.single.enabled else None
-    return VisionAnalyzer(llm_client=llm_client, model=spec.name, config=config.input.vision, think=spec.think, timeout=spec.timeout, num_ctx=num_ctx)
+    llm_options = {**config.ollama.as_dict(), **spec.as_dict()}
+    return VisionAnalyzer(llm_client=llm_client, model=spec.name, config=config.input.vision, think=spec.think, timeout=spec.timeout, num_ctx=num_ctx, llm_options=llm_options)
 
 
 def build_visual_inspector(config: WRAConfig, llm_client) -> VisualInspector:
@@ -152,8 +158,21 @@ def _run() -> None:
         config = creating_config(config)
 
     seed = _resolve_seed(config.ollama.seed)
-    logger.info("LLM sampling: temperature=%s seed=%s", config.ollama.temperature, seed)
-    llm_client = OllamaClient(config.ollama.base_url, keep_alive=config.ollama.keep_alive, temperature=config.ollama.temperature, seed=seed)
+    logger.info("LLM sampling: %s seed=%s", config.ollama.as_dict(), seed)
+    llm_client = OllamaClient(config.ollama.base_url, keep_alive=config.ollama.keep_alive, default_options=config.ollama.as_dict(), seed=seed)
+    models = config.models
+    role_clients = {
+        role: _role_client(llm_client, pool, role)
+        for role, pool in {
+            "analyzer": models.analyzer,
+            "designer": models.designer,
+            "generator": models.generator,
+            "evaluator": models.evaluator,
+            "vision": models.vision,
+            "creator": models.creator or models.designer,
+            "refiner": models.refiner or models.generator,
+        }.items()
+    }
     ensure_models_available(config.ollama.base_url, configured_model_names(config, creates=bundle.creates))
     if config.browser.enabled:
         ensure_browser_available()
@@ -164,23 +183,23 @@ def _run() -> None:
     generator_recovery_policy = GeneratorRecoveryPolicy(max_retries=config.recovery.max_retries, initial_num_ctx=config.recovery.initial_num_ctx, max_num_ctx=config.recovery.max_num_ctx, ceiling_num_ctx=config.recovery.initial_ceiling_num_ctx, growth_power=config.recovery.growth_power, output_headroom_tokens=config.recovery.generator_output_headroom_tokens)
 
     analyzer_model = ModelSelector.select(config.models.analyzer, "analyzer")
-    analyzer = HTMLAnalyzer(llm_client=llm_client, analyzer_model=analyzer_model.name, analyzer_think=analyzer_model.think, analyzer_timeout=analyzer_model.timeout, semantic_max_retries=config.recovery.max_retries, min_num_ctx=config.recovery.initial_num_ctx, max_num_ctx=config.recovery.max_num_ctx, ceiling_num_ctx=config.recovery.initial_ceiling_num_ctx)
-    designer = DesignPlanner(llm_client=llm_client, designer_model="", frameworks=config.frameworks, recovery_policy=design_recovery_policy, content_freedom=config.content.freedom)
-    generator = HTMLGenerator(llm_client=llm_client, generator_model="", frameworks=config.frameworks, recovery_policy=generator_recovery_policy, content_freedom=config.content.freedom)
-    evaluator = LLMEvaluator(llm_client=llm_client, model="", min_num_ctx=config.recovery.initial_num_ctx, max_num_ctx=config.recovery.max_num_ctx, ceiling_num_ctx=config.recovery.initial_ceiling_num_ctx, max_retries=config.recovery.max_retries, content_freedom=config.content.freedom, growth_power=config.recovery.growth_power, screenshot_max_pixels=config.browser.evaluation_max_pixels)
+    analyzer = HTMLAnalyzer(llm_client=role_clients["analyzer"], analyzer_model=analyzer_model.name, analyzer_think=analyzer_model.think, analyzer_timeout=analyzer_model.timeout, semantic_max_retries=config.recovery.max_retries, min_num_ctx=config.recovery.initial_num_ctx, max_num_ctx=config.recovery.max_num_ctx, ceiling_num_ctx=config.recovery.initial_ceiling_num_ctx)
+    designer = DesignPlanner(llm_client=role_clients["designer"], designer_model="", frameworks=config.frameworks, recovery_policy=design_recovery_policy, content_freedom=config.content.freedom)
+    generator = HTMLGenerator(llm_client=role_clients["generator"], generator_model="", frameworks=config.frameworks, recovery_policy=generator_recovery_policy, content_freedom=config.content.freedom)
+    evaluator = LLMEvaluator(llm_client=role_clients["evaluator"], model="", min_num_ctx=config.recovery.initial_num_ctx, max_num_ctx=config.recovery.max_num_ctx, ceiling_num_ctx=config.recovery.initial_ceiling_num_ctx, max_retries=config.recovery.max_retries, content_freedom=config.content.freedom, growth_power=config.recovery.growth_power, screenshot_max_pixels=config.browser.evaluation_max_pixels)
     browser_evaluator = BrowserEvaluator(config.browser, frameworks=config.frameworks) if config.browser.enabled else None
     if config.browser.enabled:
         configure_preview_localization(config.frameworks, config.browser.localize_web_fonts)
-    visual_inspector = build_visual_inspector(config, llm_client) if config.browser.enabled and config.browser.visual_inspection else None
-    vision_analyzer = build_vision_analyzer(config, llm_client)
+    visual_inspector = build_visual_inspector(config, role_clients["evaluator"]) if config.browser.enabled and config.browser.visual_inspection else None
+    vision_analyzer = build_vision_analyzer(config, role_clients["vision"])
 
     run_dir = create_run_directory()
     logger.info("Run directory: %s", run_dir)
     snapshot = {**config.model_dump(mode="json", exclude={"viewer": {"admin": {"password"}}}), "resolved_seed": seed}
     (run_dir / "config.json").write_text(json.dumps(snapshot, ensure_ascii=False, indent=2), encoding="utf-8")
-    preparer = InputPreparer(config=config, analyzer=analyzer, vision_analyzer=vision_analyzer, site_planner=build_site_planner(config, llm_client), creator=build_creator(config, llm_client) if bundle.creates else None)
+    preparer = InputPreparer(config=config, analyzer=analyzer, vision_analyzer=vision_analyzer, site_planner=build_site_planner(config, role_clients["designer"]), creator=build_creator(config, role_clients["creator"]) if bundle.creates else None)
     pages = preparer.prepare(bundle, run_dir)
-    engine = IterationEngine(config=config, designer=designer, generator=generator, evaluator=evaluator, browser_evaluator=browser_evaluator, refiner=build_refiner(config, llm_client), visual_inspector=visual_inspector)
+    engine = IterationEngine(config=config, designer=designer, generator=generator, evaluator=evaluator, browser_evaluator=browser_evaluator, refiner=build_refiner(config, role_clients["refiner"]), visual_inspector=visual_inspector)
     results = engine.run_pages(pages)
     if not results:
         logger.error("No pages were produced to redesign: %s", input_dir)

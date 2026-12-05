@@ -1,3 +1,4 @@
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -133,6 +134,39 @@ def test_cache_prevents_a_second_call_for_the_same_file(tmp_path: Path) -> None:
         analyzer.analyze_assets([asset], {"assets/hero.png": path})
         assert asset.vision is not None
     assert len(client.calls) == 1
+
+
+def test_cache_key_changes_with_llm_options_only_when_present(tmp_path: Path) -> None:
+    client = RecordingClient(INSIGHT)
+    path = _image(tmp_path, "hero.png")
+    config = VisionConfig(cache_directory=str(tmp_path / "cache"))
+
+    def run(**kwargs) -> None:
+        analyzer = VisionAnalyzer(llm_client=client, model="test-vlm", config=config, **kwargs)
+        analyzer.analyze_assets([AssetInfo(path="a.png", kind="image", bytes=90000, width=1600, height=900)], {"a.png": path})
+
+    run()
+    run(llm_options={})
+    assert len(client.calls) == 1
+    run(llm_options={"temperature": 0.2, "top_p": 0.8})
+    run(llm_options={"top_p": 0.8, "temperature": 0.2})
+    assert len(client.calls) == 2
+    run(llm_options={"temperature": 0.3, "top_p": 0.8})
+    assert len(client.calls) == 3
+
+
+def test_cache_key_includes_num_ctx_only_when_pinned(tmp_path: Path) -> None:
+    path = _image(tmp_path, "hero.png")
+    config = VisionConfig(cache_directory=str(tmp_path / "cache"))
+
+    def key(**kwargs) -> str:
+        return VisionAnalyzer(llm_client=RecordingClient(INSIGHT), model="test-vlm", config=config, **kwargs)._cache_path("p", path).name
+
+    unpinned = hashlib.sha256(path.read_bytes() + b"test-vlm" + b"p").hexdigest()
+    assert key() == f"{unpinned}.json"
+    assert key(num_ctx=None) == key()
+    assert key(num_ctx=8192) != key(num_ctx=32768)
+    assert key(num_ctx=8192) != key()
 
 
 def test_page_impression_is_capped(tmp_path: Path) -> None:

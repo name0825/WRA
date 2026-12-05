@@ -122,6 +122,20 @@ show-pages        # http://localhost:<viewer.port> 로 접속
 | `keep_alive` | 모델을 메모리에 유지할 시간 (예: `"30m"`) |
 | `temperature` | 샘플링 온도 (`0.7`) |
 | `seed` | 정수, `"random"`, `null` 중 하나 |
+| `num_predict` | 요청당 최대 생성 토큰 수. `null`이면 서버 기본값, `-1` 무제한, `-2` 컨텍스트 끝까지. 너무 작으면 Generator HTML이 잘리고 재시도도 같은 상한에 걸린다 (`null`) |
+| `top_p` | 누적 확률 컷오프, 0~1 (`null`) |
+| `top_k` | 가능성 높은 상위 k개 토큰에서만 샘플링, 1 이상 (`null`) |
+| `min_p` | 최상위 토큰 확률 대비 이 비율 미만의 토큰 제외, 0~1 (`null`) |
+| `repeat_penalty` | 반복 억제, 0 이상이며 1보다 크면 반복을 억제 (`null`) |
+| `repeat_last_n` | 반복 억제가 되돌아보는 범위. `-1`은 `num_ctx`, `0`은 끔 (`null`) |
+| `presence_penalty` | 이미 등장한 토큰에 대한 페널티 (`null`) |
+| `frequency_penalty` | 등장 횟수에 비례한 페널티 (`null`) |
+| `stop` | 생성을 끝내는 문자열 목록 (`null`) |
+| `num_gpu` | GPU로 오프로드할 레이어 수, 0 이상 (`null`) |
+| `num_thread` | CPU 스레드 수, 1 이상 (`null`) |
+| `num_batch` | 프롬프트 배치 크기, 1 이상 (`null`) |
+
+위 샘플링 옵션(`temperature` 포함)은 모두 `null`이면 서버 기본값이 적용되며, 일부 서버(exo 등)는 일부 옵션을 조용히 무시할 수 있습니다. 같은 키를 모델 항목(`{name, think, timeout, temperature, ...}`)과 `models.single`에도 쓸 수 있고, `models.single.role_options.<역할>`로 단일 모델 모드에서 역할별로 덮어쓸 수도 있습니다. 우선순위는 `ollama` < 모델 항목 < `models.single.role_options` < 각 단계가 요청마다 지정하는 값이며, 같은 역할 풀에 같은 모델 이름을 서로 다른 옵션으로 두 번 넣으면 시작 시 거부됩니다. 단일 모델 모드의 `exclude_roles` 역할은 자기 풀 항목을 그대로 쓰므로 `models.single`의 옵션과 `role_options`가 적용되지 않습니다.
 
 `models` 블록은 역할(role)별 모델 풀입니다. 각 항목은 모델 이름 문자열 또는 `{name, think, timeout}` 객체이며, `timeout`을 생략하면 900초입니다.
 
