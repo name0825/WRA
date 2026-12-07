@@ -1,10 +1,11 @@
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from wra.core.models import InputConfig
-from wra.core.output import OutputManager, reroot_assets
+from wra.core.output import OutputManager, _Best, reroot_assets, select_site_iteration
 from wra.viewer.data import asset_folder
 
 
@@ -323,3 +324,171 @@ def test_floor_json_is_written_per_iteration_in_all_mode_only(tmp_path: Path) ->
     best_only.register_pages(["index"])
     best_only.save_iteration(iteration=1, slug="index", html="<html>a</html>", score=7.0, floor_violations=[])
     assert not (tmp_path / "best" / "iterations").exists()
+
+
+# --- one site iteration for every page ---------------------------------------
+
+def _entry(iteration: int, score: float, violations: list[str] | None = None) -> _Best:
+    return _Best(iteration=iteration, score=score, html=f"<html>{iteration}</html>", browser_source=None, floor_violations=violations)
+
+
+def _history(*iterations: dict[str, _Best]) -> dict[int, dict[str, _Best]]:
+    return {number: pages for number, pages in enumerate(iterations, start=1)}
+
+
+def test_the_iteration_meeting_every_floor_beats_a_higher_mean() -> None:
+    history = _history(
+        {"a": _entry(1, 9.0, ["x"]), "b": _entry(1, 9.0, [])},
+        {"a": _entry(2, 6.0, []), "b": _entry(2, 6.0, [])},
+    )
+    assert select_site_iteration(history, ["a", "b"]) == 2
+
+
+def test_with_no_iteration_meeting_every_floor_the_fewest_violations_win() -> None:
+    history = _history(
+        {"a": _entry(1, 9.0, ["x", "y"]), "b": _entry(1, 9.0, [])},
+        {"a": _entry(2, 5.0, ["x"]), "b": _entry(2, 5.0, [])},
+    )
+    assert select_site_iteration(history, ["a", "b"]) == 2
+
+
+def test_the_higher_mean_wins_then_the_higher_lowest_score_then_the_earlier_iteration() -> None:
+    assert select_site_iteration(_history({"a": _entry(1, 6.0), "b": _entry(1, 6.0)}, {"a": _entry(2, 9.0), "b": _entry(2, 5.0)}), ["a", "b"]) == 2
+    assert select_site_iteration(_history({"a": _entry(1, 8.0), "b": _entry(1, 4.0)}, {"a": _entry(2, 6.0), "b": _entry(2, 6.0)}), ["a", "b"]) == 2
+    assert select_site_iteration(_history({"a": _entry(1, 7.0), "b": _entry(1, 7.0)}, {"a": _entry(2, 7.0), "b": _entry(2, 7.0)}), ["a", "b"]) == 1
+
+
+def test_a_page_missing_from_every_iteration_leaves_no_site_iteration() -> None:
+    history = _history({"a": _entry(1, 9.0)}, {"a": _entry(2, 9.0)})
+    assert select_site_iteration(history, ["a", "b"]) is None
+
+
+def test_a_page_that_stopped_early_carries_its_last_result_forward() -> None:
+    history = _history({"a": _entry(1, 6.0), "b": _entry(1, 7.0)}, {"a": _entry(2, 9.0)})
+    assert select_site_iteration(history, ["a", "b"]) == 2
+
+
+def test_a_page_unscored_in_an_iteration_makes_it_ineligible_until_it_has_an_earlier_result() -> None:
+    history = _history({"a": _entry(1, 9.0)}, {"a": _entry(2, 9.0), "b": _entry(2, 5.0)})
+    assert select_site_iteration(history, ["a", "b"]) == 2
+
+
+def test_a_single_page_has_no_site_iteration() -> None:
+    assert select_site_iteration(_history({"a": _entry(1, 9.0)}), ["a"]) is None
+
+
+def _site_manager(tmp_path: Path, mode: str = "all") -> OutputManager:
+    manager = OutputManager(tmp_path, mode)
+    manager.register_pages(["index", "about"])
+    return manager
+
+
+def _score_iteration(manager: OutputManager, iteration: int, index: float, about: float) -> None:
+    manager.save_iteration(iteration=iteration, slug="index", html=f"<html>index {iteration}</html>", score=index, floor_violations=[])
+    manager.save_iteration(iteration=iteration, slug="about", html=f"<html>about {iteration}</html>", score=about, floor_violations=[])
+    manager.complete_iteration(iteration)
+
+
+def _published(tmp_path: Path) -> tuple[str, str]:
+    return (tmp_path / "index.html").read_text(encoding="utf-8"), (tmp_path / "about.html").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("mode", ["all", "best"])
+def test_every_page_is_published_from_the_same_iteration(tmp_path: Path, mode: str) -> None:
+    manager = _site_manager(tmp_path, mode)
+    _score_iteration(manager, 1, 7.0, 7.0)
+    assert _published(tmp_path) == ("<html>index 1</html>", "<html>about 1</html>")
+    _score_iteration(manager, 2, 9.0, 3.0)
+    assert _published(tmp_path) == ("<html>index 1</html>", "<html>about 1</html>")
+    _score_iteration(manager, 3, 5.0, 9.0)
+    assert _published(tmp_path) == ("<html>index 1</html>", "<html>about 1</html>")
+    assert manager.site_iteration == 1
+    result = _floor_result(tmp_path)
+    assert {page["best_iteration"] for page in result["pages"].values()} == {1}
+    assert result["best_iteration"] == 1
+    assert result["best_score"] == 7.0
+    assert result["min_score"] == 7.0
+    assert result["floor_met"] is True
+    assert (tmp_path / "iterations").exists() == (mode == "all")
+
+
+def test_the_site_follows_the_best_combination_not_each_pages_own_best(tmp_path: Path) -> None:
+    manager = _site_manager(tmp_path)
+    _score_iteration(manager, 1, 6.0, 6.0)
+    _score_iteration(manager, 2, 9.0, 3.0)
+    _score_iteration(manager, 3, 7.0, 9.0)
+
+    assert _published(tmp_path) == ("<html>index 3</html>", "<html>about 3</html>")
+    result = _floor_result(tmp_path)
+    assert result["best_iteration"] == 3
+    assert result["best_score"] == 8.0
+    assert result["min_score"] == 7.0
+
+
+def test_a_page_scored_mid_iteration_does_not_touch_the_published_site(tmp_path: Path) -> None:
+    manager = _site_manager(tmp_path)
+    _score_iteration(manager, 1, 6.0, 6.0)
+    manager.save_iteration(iteration=2, slug="index", html="<html>index 2</html>", score=9.0, floor_violations=[])
+
+    assert _published(tmp_path) == ("<html>index 1</html>", "<html>about 1</html>")
+    assert _floor_result(tmp_path)["pages"]["index"]["best_iteration"] == 1
+
+
+def test_a_repair_rewrites_the_site_iterations_page_and_marks_it_stale(tmp_path: Path) -> None:
+    manager = _site_manager(tmp_path)
+    _score_iteration(manager, 1, 7.0, 7.0)
+    _score_iteration(manager, 2, 9.0, 3.0)
+    manager.replace_best_html("index", "<html>index repaired</html>", [])
+    manager.finalize("index")
+
+    assert (tmp_path / "index.html").read_text(encoding="utf-8") == "<html>index repaired</html>"
+    result = _floor_result(tmp_path)
+    assert result["pages"]["index"]["evaluation_stale"] is True
+    assert result["evaluation_stale"] is True
+    assert result["pages"]["index"]["best_iteration"] == 1
+
+
+def test_switching_the_site_iteration_writes_result_json_once_after_every_page(tmp_path: Path, monkeypatch) -> None:
+    manager = _site_manager(tmp_path)
+    manager.save_iteration(iteration=1, slug="index", html="<html>index 1</html>", score=7.0, floor_violations=[])
+    manager.save_iteration(iteration=1, slug="about", html="<html>about 1</html>", score=7.0, floor_violations=[])
+    seen = []
+    original = manager.write_result
+    monkeypatch.setattr(manager, "write_result", lambda: seen.append(_published(tmp_path)) or original())
+
+    manager.complete_iteration(1)
+
+    assert seen == [("<html>index 1</html>", "<html>about 1</html>")]
+
+
+def _browser_run(directory: Path) -> SimpleNamespace:
+    directory.mkdir(parents=True)
+    (directory / "shot.png").write_bytes(b"png")
+    return SimpleNamespace(enabled=True, viewports=[SimpleNamespace(screenshot_path=str(directory / "shot.png"))])
+
+
+def test_a_best_without_browser_artifacts_clears_the_previous_ones(tmp_path: Path) -> None:
+    manager = OutputManager(tmp_path, "best")
+    manager.register_pages(["index"])
+    manager.save_iteration(iteration=1, slug="index", html="<html>1</html>", score=7.0, browser=_browser_run(tmp_path / "tmp" / "iteration_001"))
+    assert (tmp_path / "data" / "index" / "browser" / "shot.png").is_file()
+
+    manager.save_iteration(iteration=2, slug="index", html="<html>2</html>", score=9.0)
+
+    assert (tmp_path / "index.html").read_text(encoding="utf-8") == "<html>2</html>"
+    assert not (tmp_path / "data" / "index" / "browser").exists()
+
+
+def test_a_single_page_run_never_enters_site_mode(tmp_path: Path) -> None:
+    manager = OutputManager(tmp_path, "all")
+    manager.register_pages(["index"])
+    manager.save_iteration(iteration=1, slug="index", html="<html>1</html>", score=7.0, floor_violations=[])
+    manager.complete_iteration(1)
+    manager.save_iteration(iteration=2, slug="index", html="<html>2</html>", score=9.0, floor_violations=[])
+    manager.complete_iteration(2)
+
+    assert manager.site_iteration is None
+    assert (tmp_path / "index.html").read_text(encoding="utf-8") == "<html>2</html>"
+    result = _floor_result(tmp_path)
+    assert "min_score" not in result
+    assert result["best_iteration"] == 2 and result["best_score"] == 9.0

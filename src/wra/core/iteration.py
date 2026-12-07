@@ -72,6 +72,7 @@ class _PageRun:
     setback: dict | None = None
     done: bool = False
     design_system: dict | None = None
+    results: dict[int, IterationResult] = field(default_factory=dict)
 
     @property
     def best_score(self) -> float | None:
@@ -86,6 +87,8 @@ class _PageRun:
         """Take the result as the new base if it improved on the best so far and lost nothing the best had."""
         self.last = result
         score = result.evaluation.overall_score if result.evaluation else None
+        if score is not None:
+            self.results[result.iteration] = result
         violations = len(_floor_violations(result))
         best_violations = len(_floor_violations(self.best)) if self.best is not None else 0
         improved = (self.best is None or outranks(score, violations, self.best_score, best_violations)) and self.adopts(violations, regressions)
@@ -315,6 +318,7 @@ class IterationEngine:
                                     f", {len(regressions)} regression(s)" if regressions else "")
                     if self._should_terminate(iteration, state):
                         state.done = True
+                output_manager.complete_iteration(iteration)
                 iteration += 1
             if failure is not None and all(state.last is None for state in states):
                 raise failure
@@ -347,11 +351,17 @@ class IterationEngine:
 
     def _finalize_pages(self, states: list[_PageRun], output_manager: OutputManager) -> list[IterationResult]:
         results = []
+        if len(states) > 1 and output_manager.site_iteration is None:
+            if output_manager.iteration_completed:
+                logger.warning("No completed iteration has every page scored; publishing each page's own best iteration instead of one site iteration")
+            else:
+                logger.warning("The run stopped before any iteration completed; publishing each page's own best iteration instead of one site iteration")
         for state in states:
             if state.last is None:
                 logger.warning("Page '%s' produced no result to finalize", state.page.slug)
                 continue
-            chosen = state.best or state.last
+            site_page_iteration = output_manager.page_iteration(state.page.slug) if output_manager.site_iteration is not None else None
+            chosen = state.results.get(site_page_iteration) or state.best or state.last
             violations = _floor_violations(chosen)
             if violations:
                 logger.warning("floor not met: page=%s iteration=%d violations=%d: %s", chosen.slug, chosen.iteration, len(violations), violations[:5])
