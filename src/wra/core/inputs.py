@@ -285,7 +285,7 @@ def discover(directory: str | Path, entry: str | None = None, asset_directory: s
     return bundle
 
 
-def _mapped(reference: str, asset_map: dict[str, str], base: str = "", start: str | None = None) -> str | None:
+def _mapped(reference: str, asset_map: dict[str, str], base: str = "", start: str | None = None, delivered: frozenset[str] = frozenset()) -> str | None:
     candidate = reference.strip()
     if not candidate or candidate.startswith(("http://", "https://", "//", "data:", "#", "mailto:", "tel:")):
         return None
@@ -300,6 +300,8 @@ def _mapped(reference: str, asset_map: dict[str, str], base: str = "", start: st
     path = path.lstrip("/")
     while path.startswith("./"):
         path = path[2:]
+    if path.lower() in delivered:
+        return None
     keys = []
     if not rooted:
         resolved = posixpath.normpath(posixpath.join(base, path))
@@ -315,13 +317,13 @@ def _mapped(reference: str, asset_map: dict[str, str], base: str = "", start: st
     return None
 
 
-def _rewrite_css_urls(text: str, asset_map: dict[str, str], base: str, start: str | None) -> str:
+def _rewrite_css_urls(text: str, asset_map: dict[str, str], base: str, start: str | None, delivered: frozenset[str] = frozenset()) -> str:
     def replace_url(match: re.Match[str]) -> str:
-        target = _mapped(match.group(3), asset_map, base, start)
+        target = _mapped(match.group(3), asset_map, base, start, delivered)
         return f"{match.group(1)}{match.group(2)}{target}{match.group(2)}{match.group(4)}" if target else match.group(0)
 
     def replace_import(match: re.Match[str]) -> str:
-        target = _mapped(match.group(3), asset_map, base, start)
+        target = _mapped(match.group(3), asset_map, base, start, delivered)
         return f"{match.group(1)}{match.group(2)}{target}{match.group(2)}" if target else match.group(0)
 
     return _CSS_IMPORT_RE.sub(replace_import, _CSS_URL_RE.sub(replace_url, text))
@@ -334,7 +336,7 @@ def _attribute_value(match: re.Match[str]) -> tuple[str, str]:
     return "", ""
 
 
-def rewrite_asset_paths(html: str, asset_map: dict[str, str], page_map: dict[str, str] | None = None, source: str = "") -> str:
+def rewrite_asset_paths(html: str, asset_map: dict[str, str], page_map: dict[str, str] | None = None, source: str = "", delivered: frozenset[str] = frozenset()) -> str:
     """Point every local asset and page reference at its delivered output path."""
     combined = dict(asset_map)
     combined.update(page_map or {})
@@ -342,7 +344,7 @@ def rewrite_asset_paths(html: str, asset_map: dict[str, str], page_map: dict[str
 
     def replace_attribute(match: re.Match[str]) -> str:
         quote_mark, value = _attribute_value(match)
-        target = _mapped(value, combined, base)
+        target = _mapped(value, combined, base, None, delivered)
         return f"{match.group(1)}{quote_mark}{target}{quote_mark}" if target else match.group(0)
 
     def replace_srcset(match: re.Match[str]) -> str:
@@ -353,13 +355,13 @@ def rewrite_asset_paths(html: str, asset_map: dict[str, str], page_map: dict[str
             if not piece:
                 continue
             url, _, descriptor = piece.partition(" ")
-            target = _mapped(url, combined, base)
+            target = _mapped(url, combined, base, None, delivered)
             parts.append(f"{target or url} {descriptor}".strip())
         return f"{match.group(1)}{quote_mark}{', '.join(parts)}{quote_mark}"
 
     html = _URL_ATTRIBUTE_RE.sub(replace_attribute, html)
     html = _SRCSET_RE.sub(replace_srcset, html)
-    return _rewrite_css_urls(html, combined, base, None)
+    return _rewrite_css_urls(html, combined, base, None, delivered)
 
 
 def page_map_for(bundle: InputBundle) -> dict[str, str]:

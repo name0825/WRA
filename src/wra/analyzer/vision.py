@@ -1,4 +1,6 @@
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import hashlib
 import io
 import json
@@ -6,6 +8,7 @@ import logging
 import os
 from pathlib import Path
 import tempfile
+from typing import Any
 
 from PIL import Image
 
@@ -38,6 +41,11 @@ VISION_INSIGHT_SCHEMA = _required(VisionInsight, ["subject", "mood", "role", "ha
 PAGE_IMPRESSION_SCHEMA = _required(PageImpression, ["mood", "density", "layout", "strengths", "weaknesses"])
 
 SOURCE_PREVIEW_PREFIX = ".source_preview"
+
+_DOM_NOISE_SELECTOR = (
+    '[aria-modal="true"],[role="dialog"],[role="alertdialog"],.slick-cloned,.swiper-slide-duplicate,'
+    '[class*="cookie" i],[id*="cookie" i],[class*="consent" i]'
+)
 # Ollama cannot decode these, so sending them only buys a 400 per file: ICO is
 # an unsupported container, SVG is vector markup rather than an image.
 UNSUPPORTED_SUFFIXES = {".ico", ".svg"}
@@ -236,20 +244,9 @@ def _reveal_animated_content(page, timeout_ms: int) -> None:
         logger.warning("Source page reveal pass failed, capturing the page as it stands: %s", exc)
 
 
-def render_source_page(html: str, asset_root: str | Path, screenshot_path: str | Path, browser_config: BrowserConfig, reveal_animations: bool = True) -> Path | None:
-    """Screenshot the source page beside its copied assets so the media resolves.
-
-    The page is rendered from `asset_root`, where the run's `assets/` directory
-    lives, but the screenshot is written wherever the caller asks, so pages do
-    not overwrite each other's captures.
-    """
-    screenshot_path = Path(screenshot_path)
-    screenshot_path.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        from playwright.sync_api import sync_playwright
-    except ImportError:
-        logger.warning("Source page screenshot skipped: Playwright is not installed (pip install 'wra[browser]')")
-        return None
+@contextmanager
+def _preview_page(html: str, asset_root: str | Path, browser_config: BrowserConfig) -> Iterator[tuple[Any, int, int]]:
+    from playwright.sync_api import sync_playwright
 
     viewport = browser_config.viewports[0] if browser_config.viewports else None
     width, height = (viewport.width, viewport.height) if viewport else (1440, 900)
@@ -269,16 +266,47 @@ def render_source_page(html: str, asset_root: str | Path, screenshot_path: str |
                     page.wait_for_load_state("networkidle", timeout=browser_config.timeout_ms)
                 except Exception:
                     logger.debug("Source page networkidle timeout")
-                if reveal_animations:
-                    _reveal_animated_content(page, browser_config.timeout_ms)
-                page.screenshot(path=str(screenshot_path), full_page=True)
+                yield page, width, height
                 context.close()
             finally:
                 browser.close()
+    finally:
+        preview_path.unlink(missing_ok=True)
+
+
+def render_source_page(html: str, asset_root: str | Path, screenshot_path: str | Path, browser_config: BrowserConfig, reveal_animations: bool = True) -> Path | None:
+    """Screenshot the source page beside its copied assets so the media resolves.
+
+    The page is rendered from `asset_root`, where the run's `assets/` directory
+    lives, but the screenshot is written wherever the caller asks, so pages do
+    not overwrite each other's captures.
+    """
+    screenshot_path = Path(screenshot_path)
+    screenshot_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with _preview_page(html, asset_root, browser_config) as (page, width, height):
+            if reveal_animations:
+                _reveal_animated_content(page, browser_config.timeout_ms)
+            page.screenshot(path=str(screenshot_path), full_page=True)
+    except ImportError:
+        logger.warning("Source page screenshot skipped: Playwright is not installed (pip install 'wra[browser]')")
+        return None
     except Exception as exc:
         logger.warning("Source page screenshot failed: %s", exc)
         return None
-    finally:
-        preview_path.unlink(missing_ok=True)
     logger.info("Source page screenshot captured: %s (%dx%d)", screenshot_path, width, height)
     return screenshot_path
+
+
+def render_source_dom(html: str, asset_root: str | Path, browser_config: BrowserConfig) -> str | None:
+    """The source page's DOM after its scripts ran, minus overlays and slider clones."""
+    try:
+        with _preview_page(html, asset_root, browser_config) as (page, _, _):
+            page.evaluate("(selector) => document.querySelectorAll(selector).forEach((node) => node.remove())", _DOM_NOISE_SELECTOR)
+            return page.content()
+    except ImportError:
+        logger.warning("Source DOM augmentation skipped: Playwright is not installed (pip install 'wra[browser]')")
+        return None
+    except Exception as exc:
+        logger.warning("Source DOM render failed: %s", exc)
+        return None

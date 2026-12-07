@@ -39,8 +39,7 @@ class HTMLAnalyzer:
         self._max_num_ctx = max_num_ctx
         self._ceiling_num_ctx = ceiling_num_ctx
 
-    def analyze(self, html: str) -> FeatureModel:
-        logger.info("Analyzer started: html_chars=%d model=%s", len(html), self._analyzer_model or "none")
+    def extract(self, html: str) -> FeatureModel:
         root = parse_html(html)
         content = extract_content(root)
         media = extract_media(root)
@@ -56,6 +55,11 @@ class HTMLAnalyzer:
             requirements=extract_requirements(content, media),
         )
         logger.debug("Deterministic extraction completed: headings=%d paragraphs=%d links=%d images=%d", len(content.headings), len(content.paragraphs), len(content.links), len(media.images))
+        return features
+
+    def analyze(self, html: str) -> FeatureModel:
+        logger.info("Analyzer started: html_chars=%d model=%s", len(html), self._analyzer_model or "none")
+        features = self.extract(html)
 
         if self._llm_client is not None and self._analyzer_model:
             logger.info("Analyzer semantic LLM phase started: model=%s retries=%d", self._analyzer_model, self._semantic_max_retries)
