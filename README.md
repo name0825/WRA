@@ -39,12 +39,11 @@ output/run_<timestamp>/<slug>.html
 
 ## 설치
 
-Anaconda 환경 `WRA`를 기준으로 설명합니다. 다른 가상환경을 써도 됩니다.
+저장소 루트에서 가상환경을 만들고 패키지를 설치합니다.
 
 ```bash
-conda create -n WRA python=3.12    # 이미 있으면 생략
-conda activate WRA
-cd <저장소 루트>
+python -m venv .venv
+source .venv/bin/activate          # Windows: .venv\Scripts\activate
 pip install -e ".[test]"           # 테스트가 필요 없으면 ".[test]" 대신 "."
 playwright install chromium        # browser.enabled를 켤 때만 필요
 ```
