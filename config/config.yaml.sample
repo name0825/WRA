@@ -13,6 +13,11 @@ input:
   # The source text is never sent to a model; only the distilled digest is.
   max_css_bytes: 512000
   max_js_bytes: 512000
+  # A page with little static text and a script may build its content in the
+  # browser. When that is the case, render it once and add the text and media
+  # the scripts produced. Static values are never changed, only appended to.
+  augment_rendered_dom: true
+  augment_min_text_chars: 200
   vision:
     enabled: true
     # Images below either threshold are skipped (favicons, sprite icons).

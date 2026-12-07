@@ -469,6 +469,8 @@ class InputConfig(BaseModel):
     asset_directory: str = "assets"
     max_css_bytes: int = 512000
     max_js_bytes: int = 512000
+    augment_rendered_dom: bool = True
+    augment_min_text_chars: int = Field(default=200, ge=0)
     vision: VisionConfig = VisionConfig()
 
     @field_validator("asset_directory")

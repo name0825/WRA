@@ -6,7 +6,8 @@ import logging
 import shutil
 
 from wra.analyzer.assets import build_asset_infos, build_script_digest, build_style_digest
-from wra.analyzer.vision import VisionAnalyzer, render_source_page
+from wra.analyzer.dom_augment import has_executable_script, merge_rendered_dom, needs_dom_augmentation
+from wra.analyzer.vision import VisionAnalyzer, render_source_dom, render_source_page
 from wra.core.brief import BriefDirectives
 from wra.core.inputs import InputBundle, InputPage, collect_css, collect_js, copy_assets, page_map_for, rewrite_asset_paths
 from wra.core.models import BusinessInfo, Content, FeatureModel, Media, PageImpression, Requirements, ScriptDigest, SourceAssets, StyleDigest, Structure, WRAConfig
@@ -336,6 +337,7 @@ class InputPreparer:
         logger.info("Analyzing source page: relative=%s slug=%s", page.relative, page.slug)
 
         features = self._analyzer.analyze(html)
+        features = self._augment_from_dom(bundle, page, page_map, html, features, asset_infos, run_root)
         features.source_assets = SourceAssets(
             styles=build_style_digest(collect_css(bundle, page, self._config.input.max_css_bytes)),
             scripts=build_script_digest(collect_js(bundle, page, self._config.input.max_js_bytes)),
@@ -344,6 +346,32 @@ class InputPreparer:
         )
         logger.info("Source assets attached: page=%s json_chars=%d", page.slug, len(features.source_assets.model_dump_json()))
         return SourcePage(slug=page.slug, relative=page.relative, html=html, features=features, staging_dir=staging_dir)
+
+    def _augment_from_dom(self, bundle, page: InputPage, page_map, html: str, features: FeatureModel, asset_infos, run_root: Path) -> FeatureModel:
+        """Append what the page's scripts build in the browser to a thin static analysis."""
+        settings = self._config.input
+        if not settings.augment_rendered_dom or not needs_dom_augmentation(html, features, settings.augment_min_text_chars):
+            logger.info(
+                "DOM augmentation not triggered: page=%s enabled=%s chars=%d scripts=%s",
+                page.slug, settings.augment_rendered_dom, sum(len(text) for text in features.content.text), has_executable_script(html),
+            )
+            return features
+        try:
+            dom_html = render_source_dom(html, run_root, self._config.browser)
+            if dom_html is None:
+                logger.warning("DOM augmentation unavailable, keeping static result: page=%s", page.slug)
+                return features
+            delivered = frozenset(value.lower() for value in (*bundle.render_map.values(), *page_map.values()))
+            dom_html = rewrite_asset_paths(dom_html, bundle.render_map, page_map, page.relative, delivered)
+            extract = getattr(self._analyzer, "extract", self._analyzer.analyze)
+            dom = extract(dom_html)
+            merged = features.model_copy(deep=True)
+            added = merge_rendered_dom(merged, dom, {info.path for info in asset_infos})
+        except Exception as exc:
+            logger.warning("DOM augmentation failed, keeping static result: page=%s error=%s", page.slug, exc)
+            return features
+        logger.info("DOM augmentation applied: page=%s added=%d", page.slug, added)
+        return merged
 
     def _plan_site(self, sources: list[SourcePage]) -> SitePlan:
         """Let the planner reshape the page set, but only where that is allowed."""

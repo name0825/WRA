@@ -139,6 +139,7 @@ show-pages        # http://localhost:5002 (viewer.port 기본값)
 |---|---|---|
 | `input` | `directory`, `mode`, `entry`, `asset_directory` | 입력 위치, 처리 범위, 진입 페이지, 에셋 폴더(`assets`) |
 | `input` | `max_css_bytes`, `max_js_bytes` | 스타일·스크립트 요약을 위해 읽을 원본 CSS/JS 상한 (원문은 모델에 보내지 않음) |
+| `input` | `augment_rendered_dom`, `augment_min_text_chars` | 정적 본문이 `augment_min_text_chars`(`200`)자 미만이고 스크립트가 있는 페이지를 한 번 렌더해, 스크립트가 만든 텍스트·미디어를 기존 값을 바꾸지 않고 덧붙임. Playwright 필요 |
 | `input.vision` | `enabled`, `min_bytes`, `min_dimension`, `max_images`, `screenshot`, `reveal_animations`, `concurrency`, `cache_directory` | 이미지 판독과 원본 스크린샷. 캐시는 파일 내용 기준 (`.cache/vision`) |
 | `creator` | `max_pages` | 브리프 모드에서 만들 최대 페이지 수 (`4`) |
 | `design` | `mode` | 디자인 모드 (`"auto"`) |
