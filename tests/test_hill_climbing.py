@@ -660,3 +660,66 @@ def test_a_redesign_page_is_selected_by_score_alone(tmp_path: Path, monkeypatch)
     result = _floor_result_json(tmp_path)
     assert result["pages"]["index"]["best_iteration"] == 2
     assert result["pages"]["index"]["floor_met"] is True
+
+
+# --- every page is published from one site iteration -------------------------
+
+def test_a_page_run_keeps_every_result_by_iteration() -> None:
+    state = _state()
+    state.record(_result(1, _evaluation(7.0)))
+    state.record(_result(2, _evaluation(4.0)))
+    assert sorted(state.results) == [1, 2]
+    assert state.results[2].iteration == 2
+
+
+def test_a_multi_page_run_publishes_every_page_from_one_iteration(tmp_path: Path, monkeypatch) -> None:
+    import json
+
+    monkeypatch.setattr("wra.core.iteration.validate_html", lambda html, features, content_freedom="low": SimpleNamespace(valid=True, errors=[], warnings=[]))
+    monkeypatch.setattr("wra.core.iteration.find_corrupted_tokens", lambda html, features, content_freedom="low": [])
+    config = _config(patience=0)
+    pipeline = config.pipeline.model_copy(update={
+        "max_iterations": 3, "evaluation_threshold": 99.0,
+        "refine": config.pipeline.refine.model_copy(update={"enabled": False}),
+        "output": config.pipeline.output.model_copy(update={"save_mode": "best"}),
+    })
+    config = config.model_copy(update={"pipeline": pipeline})
+    designer = _Designer()
+    designer.plan = lambda features, design_constraints, model, think=None, timeout=None, allow_forms=True: _spec("#abc")
+    designer.revise = lambda features, previous_design_spec, previous_html, evaluation, design_constraints, model, think=None, timeout=None, allow_forms=True: _spec("#abc")
+    engine = IterationEngine(config=config, designer=designer, generator=_Generator(), evaluator=_Evaluator([6.0, 6.0, 9.0, 3.0, 7.0, 9.0]))
+    pages = [PreparedPage(slug=slug, relative=f"{slug}.html", html="", features=FeatureModel(), run_root=tmp_path,
+                          data_dir=tmp_path / "data" / slug, is_entry=slug == "index") for slug in ("index", "about")]
+
+    results = engine.run_pages(pages)
+
+    assert [result.iteration for result in results] == [3, 3]
+    assert (tmp_path / "index.html").read_text(encoding="utf-8") == "<html>v5</html>"
+    assert (tmp_path / "about.html").read_text(encoding="utf-8") == "<html>v6</html>"
+    published = json.loads((tmp_path / "result.json").read_text(encoding="utf-8"))
+    assert {page["best_iteration"] for page in published["pages"].values()} == {3}
+    assert published["best_iteration"] == 3
+
+
+def test_an_unscored_result_is_not_kept_for_the_site_choice() -> None:
+    state = _state()
+    state.record(_result(1, _evaluation(7.0)))
+    state.record(_result(2, None))
+    assert list(state.results) == [1]
+
+
+def test_the_warning_for_a_run_without_a_site_iteration_names_its_cause(caplog) -> None:
+    from wra.core.output import OutputManager
+
+    engine = _engine(_config(patience=0))
+    manager = OutputManager(Path("."), "best")
+    manager._order = ["index", "about"]
+
+    with caplog.at_level("WARNING", logger="wra.core.iteration"):
+        engine._finalize_pages([_state(), _state()], manager)
+        manager.complete_iteration(1)
+        engine._finalize_pages([_state(), _state()], manager)
+
+    messages = [record.getMessage() for record in caplog.records if "site iteration" in record.getMessage()]
+    assert "stopped before any iteration completed" in messages[0]
+    assert "No completed iteration has every page scored" in messages[1]

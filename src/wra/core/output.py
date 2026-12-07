@@ -1,10 +1,11 @@
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 import json
 from pathlib import Path
 import logging
 import re
 import shutil
+from statistics import fmean
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -76,6 +77,34 @@ def outranks(score: float | None, violations: int, best_score: float | None, bes
     return score > best_score
 
 
+def _site_entries(history: Mapping[int, Mapping[str, _Best]], slugs: Sequence[str], iteration: int) -> dict[str, _Best] | None:
+    """Each page as it stood at `iteration`: its latest scored result up to then, so a page that stopped early or missed an iteration carries its last one."""
+    entries: dict[str, _Best] = {}
+    for slug in slugs:
+        found = next((history[earlier][slug] for earlier in sorted(history, reverse=True) if earlier <= iteration and slug in history[earlier]), None)
+        if found is None:
+            return None
+        entries[slug] = found
+    return entries
+
+
+def select_site_iteration(history: Mapping[int, Mapping[str, _Best]], slugs: Sequence[str]) -> int | None:
+    """The iteration whose pages, taken together, make the best site: fewest unmet floors, then highest mean score, then highest lowest score, then earliest."""
+    if len(slugs) < 2:
+        return None
+    chosen: int | None = None
+    chosen_key: tuple | None = None
+    for iteration in sorted(history):
+        entries = _site_entries(history, slugs, iteration)
+        if entries is None:
+            continue
+        scores = [entry.score for entry in entries.values()]
+        key = (sum(len(entry.floor_violations or ()) for entry in entries.values()), -fmean(scores), -min(scores), iteration)
+        if chosen_key is None or key < chosen_key:
+            chosen, chosen_key = iteration, key
+    return chosen
+
+
 class OutputManager:
     """Persist a run's artifacts: source material per page, results per iteration.
 
@@ -95,6 +124,10 @@ class OutputManager:
         self.save_mode = save_mode
         self.asset_directory = asset_directory
         self._best: dict[str, _Best] = {}
+        self._history: dict[int, dict[str, _Best]] = {}
+        self._site: int | None = None
+        self._completed = False
+        self._site_pages: dict[str, _Best] = {}
         self._order: list[str] = []
         self._failed: dict[str, str] = {}
         logger.debug("Output manager initialized: run_dir=%s save_mode=%s", self.run_dir, save_mode)
@@ -156,38 +189,84 @@ class OutputManager:
         # It must not replace a scored page: `_publish` writes the best straight
         # to the run root, so accepting it overwrites the good page with a
         # broken one -- and disagrees with the loop, which keeps the old best.
-        if score is not None and (best is None or adoptable and outranks(score, len(floor_violations or ()), best.score, len(best.floor_violations or ()))):
-            self._best[slug] = _Best(iteration=iteration, score=score, html=html, browser_source=self._browser_source(browser), floor_violations=list(floor_violations) if floor_violations is not None else None)
-            logger.info("New best iteration for page '%s': iteration=%d score=%s", slug, iteration, score if score is not None else "n/a")
-            # Publish now rather than at the end of the run. Termination is
-            # normally disabled, so every run ends by being stopped, and a stop
-            # that is not a clean interrupt never reaches finalize: a run killed
-            # after two hours of iterating left `result.json` holding nulls and
-            # no page at the run root.
-            self._publish(slug)
+        if score is not None:
+            entry = _Best(iteration=iteration, score=score, html=html, browser_source=self._browser_source(browser), floor_violations=list(floor_violations) if floor_violations is not None else None)
+            self._history.setdefault(iteration, {})[slug] = entry
+            if best is None or adoptable and outranks(score, len(floor_violations or ()), best.score, len(best.floor_violations or ())):
+                self._best[slug] = entry
+                logger.info("New best iteration for page '%s': iteration=%d score=%s", slug, iteration, score)
+                # Publish now rather than at the end of the run. Termination is
+                # normally disabled, so every run ends by being stopped, and a stop
+                # that is not a clean interrupt never reaches finalize: a run killed
+                # after two hours of iterating left `result.json` holding nulls and
+                # no page at the run root. Once a site iteration is chosen, only
+                # `complete_iteration` changes what is published.
+                if self._site is None:
+                    self._publish(slug)
 
         return IterationOutput(iteration, slug, html_path, design_spec_path, validation_path, evaluation_path, browser_path)
 
+    @property
+    def site_iteration(self) -> int | None:
+        return self._site
+
+    @property
+    def iteration_completed(self) -> bool:
+        return self._completed
+
+    def page_iteration(self, slug: str) -> int | None:
+        """The iteration a page is published from."""
+        current = self._current(slug)
+        return current.iteration if current is not None else None
+
+    def complete_iteration(self, iteration: int) -> None:
+        """Choose the one iteration the whole site is published from, once every page has had its turn.
+
+        Pages are redesigned one after another, so each one's own best would
+        otherwise come from a different iteration and the published site
+        would mix designs that were never meant to sit together.
+        """
+        self._completed = True
+        if len(self._order) < 2:
+            return
+        chosen = select_site_iteration(self._history, self._order)
+        if chosen is None or chosen == self._site:
+            return
+        self._site = chosen
+        self._site_pages = _site_entries(self._history, self._order, chosen)
+        logger.info("Site iteration after iteration %d: %d", iteration, chosen)
+        for slug in self._order:
+            self._write_page(slug)
+        self.write_result()
+
+    def _current(self, slug: str) -> _Best | None:
+        return self._site_pages.get(slug) or self._best.get(slug)
+
     def _publish(self, slug: str, fallback_html: str | None = None) -> Path:
         """Write a page's current best to the run root, with the run summary."""
-        best = self._best.get(slug)
+        final_path = self._write_page(slug, fallback_html)
+        self.write_result()
+        return final_path
+
+    def _write_page(self, slug: str, fallback_html: str | None = None) -> Path:
+        best = self._current(slug)
         html = best.html if best is not None else fallback_html
         if html is None:
             raise ValueError(f"No HTML result is available to finalize for page '{slug}'")
         final_path = self.run_dir / f"{slug}.html"
         # Written beside `assets/`, so its references need no rerooting.
         final_path.write_text(html, encoding="utf-8")
-        if best is not None and best.browser_source is not None:
+        if best is not None:
             browser_dir = self.page_data_dir(slug) / "browser"
             if browser_dir.exists():
                 shutil.rmtree(browser_dir)
-            browser_dir.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copytree(best.browser_source, browser_dir)
-        self.write_result()
+            if best.browser_source is not None:
+                browser_dir.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copytree(best.browser_source, browser_dir)
         return final_path
 
     def replace_best_html(self, slug: str, html: str, floor_violations: Sequence[str]) -> None:
-        best = self._best.get(slug)
+        best = self._current(slug)
         if best is not None:
             best.html = html
             best.floor_violations = list(floor_violations)
@@ -195,7 +274,7 @@ class OutputManager:
 
     def finalize(self, slug: str, fallback_html: str | None = None) -> Path:
         final_path = self._publish(slug, fallback_html=fallback_html)
-        best = self._best.get(slug)
+        best = self._current(slug)
         logger.info("Output finalized: page=%s final=%s best_iteration=%s best_score=%s", slug, final_path, best.iteration if best else None, best.score if best else None)
         return final_path
 
@@ -204,7 +283,7 @@ class OutputManager:
         order = self._order or list(self._best)
         pages = {}
         for slug in order:
-            best = self._best.get(slug)
+            best = self._current(slug)
             pages[slug] = {"best_iteration": best.iteration if best else None, "best_score": best.score if best else None}
             if best is not None and best.floor_violations is not None:
                 pages[slug]["floor_met"] = not best.floor_violations
@@ -225,10 +304,20 @@ class OutputManager:
         }
         if self._failed:
             result["failed_pages"] = dict(self._failed)
-        if entry and "floor_met" in pages[entry]:
-            result["floor_met"] = pages[entry]["floor_met"]
-        if entry and pages[entry].get("evaluation_stale"):
-            result["evaluation_stale"] = True
+        if self._site is not None:
+            scores = [page["best_score"] for page in pages.values()]
+            result["best_iteration"] = self._site
+            result["best_score"] = fmean(scores)
+            result["min_score"] = min(scores)
+            if all("floor_met" in page for page in pages.values()):
+                result["floor_met"] = all(page["floor_met"] for page in pages.values())
+            if any(page.get("evaluation_stale") for page in pages.values()):
+                result["evaluation_stale"] = True
+        else:
+            if entry and "floor_met" in pages[entry]:
+                result["floor_met"] = pages[entry]["floor_met"]
+            if entry and pages[entry].get("evaluation_stale"):
+                result["evaluation_stale"] = True
         self._write_json(path, result)
         return path
 
