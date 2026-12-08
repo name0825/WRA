@@ -5,7 +5,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
-from wra.core.models import WRAConfig
+from wra.core.models import ModelSpec, WRAConfig
 from wra.llm.ollama import describe_exception, redact_url
 
 logger = logging.getLogger(__name__)
@@ -74,16 +74,22 @@ def _placed_names(root: str) -> set[str] | None:
         return None
 
 
-def configured_model_names(config: WRAConfig, *, creates: bool) -> list[str]:
+def active_model_pools(config: WRAConfig, *, creates: bool) -> dict[str, list[ModelSpec]]:
     models = config.models
-    pools = [models.analyzer, models.designer, models.generator, models.evaluator]
+    pools = {} if creates else {"analyzer": models.analyzer}
+    pools.update(designer=models.designer, generator=models.generator, evaluator=models.evaluator)
     if config.pipeline.refine.enabled:
-        pools.append(models.refiner or models.generator)
+        pools["refiner"] = models.refiner or models.generator
     if creates:
-        pools.append(models.creator or models.designer)
+        pools["creator"] = models.creator or models.designer
     if config.input.vision.enabled:
-        pools.append(models.vision)
-    return list(dict.fromkeys(spec.name for pool in pools for spec in pool))
+        pools["vision"] = models.vision
+    return pools
+
+
+def configured_model_names(config: WRAConfig, *, creates: bool) -> list[str]:
+    pools = active_model_pools(config, creates=creates)
+    return list(dict.fromkeys(spec.name for pool in pools.values() for spec in pool))
 
 
 def ensure_models_available(base_url: str, model_names: Iterable[str]) -> None:

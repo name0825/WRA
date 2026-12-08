@@ -58,6 +58,23 @@ def test_run_view_switches_between_pages(viewer) -> None:
     assert f"/raw/{run_id}/final/about" in body
 
 
+def test_viewer_uses_committed_publication_for_get_and_head(tmp_path: Path) -> None:
+    root = tmp_path / "output"
+    run = root / "run_20260101_000000"
+    manager = OutputManager(run, "best")
+    manager.register_pages(["index", "about"])
+    manager.save_iteration(3, "index", "<html>entry snapshot</html>", score=8)
+    manager.save_iteration(3, "about", "<html>sibling snapshot</html>", score=6)
+    manager.complete_iteration(3)
+    (run / "index.html").write_text("<html>legacy export</html>", encoding="utf-8")
+
+    client = create_app(ViewerConfig(output_root=str(root))).test_client()
+    path = f"/raw/{run.name}/final/index"
+    assert "entry snapshot" in client.get(path).get_data(as_text=True)
+    assert client.head(path).status_code == 200
+    assert "7.00" in client.get("/").get_data(as_text=True)
+
+
 def test_iteration_pages_and_their_artifacts_are_reachable(viewer) -> None:
     client, run_id = viewer
     assert client.get(f"/run/{run_id}/iteration/2?page=about").status_code == 200

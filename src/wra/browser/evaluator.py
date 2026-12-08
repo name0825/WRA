@@ -774,6 +774,16 @@ TEXT_WIDTH_SCRIPT = """() => {
     for (const s of document.styleSheets) { try { walk(s.cssRules); } catch (e) {} }
     return found;
   };
+  const layoutBlock = (block, section) => {
+    if (block === section || block.tagName !== "P" || block.textContent.trim().length < 140) return block;
+    const parent = block.parentElement;
+    if (!parent || !["block", "flow-root"].includes(getComputedStyle(parent).display)) return block;
+    for (const prop of ["max-width", "width", "max-inline-size", "inline-size"]) {
+      const rule = authored(block, prop);
+      if (rule && /:\\s*[\\d.]+(?:ch|ic)\\s*\\}/i.test(rule)) return parent;
+    }
+    return block;
+  };
   const authoredAll = (el, prop) => {
     const out = [];
     const walk = (rules) => {
@@ -844,7 +854,7 @@ TEXT_WIDTH_SCRIPT = """() => {
       let visible = false;
       for (const rc of range.getClientRects()) if (rc.width >= 1 && rc.height >= 1) { visible = true; break; }
       if (!visible) continue;
-      const b = blockOf(p, sec);
+      const b = layoutBlock(blockOf(p, sec), sec);
       if (blocks.has(b)) continue;
       blocks.add(b);
       const rc = contentBox(b);
@@ -1215,7 +1225,7 @@ class BrowserEvaluator:
             with sync_playwright() as playwright:
                 browser = launch_guarded(playwright)
                 try:
-                    for viewport in self._config.viewports:
+                    for viewport_index, viewport in enumerate(self._config.viewports, start=1):
                         logger.info("Browser viewport started: name=%s size=%dx%d", viewport.name, viewport.width, viewport.height)
                         console_errors: list[str] = []
                         page_errors: list[str] = []
@@ -1234,7 +1244,7 @@ class BrowserEvaluator:
                                 screenshot_path = None
                                 revealed = 0
                                 if self._config.screenshot:
-                                    path = browser_dir / f"{viewport.name}.png"
+                                    path = browser_dir / f"viewport-{viewport_index}.png"
                                     try:
                                         revealed = reveal_animated_content(page, self._config.timeout_ms)
                                         logger.info("Browser viewport reveal pass: name=%s forced_visible=%d", viewport.name, revealed)

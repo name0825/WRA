@@ -101,10 +101,10 @@ class VisualInspector:
         checked claims of this kind were false (see plan_114a).
         """
         self.last_check_failed = False
-        if browser_result is None or not browser_result.enabled or not model:
-            return []
-        shots = [viewport for viewport in browser_result.viewports if viewport.screenshot_path]
-        if not shots:
+        shots = [viewport for viewport in browser_result.viewports if viewport.screenshot_path] if browser_result and browser_result.enabled else []
+        if not shots or not model or browser_result.failed_viewports or len(shots) != len(browser_result.viewports):
+            self.last_check_failed = True
+            logger.warning("Visual inspection could not run: screenshot set or model is unavailable")
             return []
         listing = "\n".join(f"- Image {index}: `{viewport.name}` viewport, {viewport.width}px wide" for index, viewport in enumerate(shots, 1))
         prompt = f"{self._system_prompt}\n\n## Screenshots\n\n{listing}"
@@ -114,11 +114,21 @@ class VisualInspector:
                 response = self._llm_client.generate(prompt=prompt, model=model, options={"num_ctx": self._num_ctx}, images=[viewport.screenshot_path for viewport in shots], think=think, format=VISUAL_CHECK_SCHEMA, timeout=timeout)
                 try:
                     defects = json.loads(normalize_json_response(response))["defects"]
+                    if not isinstance(defects, list) or any(
+                        not isinstance(defect, dict)
+                        or not isinstance(defect.get("viewport"), str)
+                        or defect.get("kind") not in DEFECT_KINDS
+                        or defect.get("severity") not in ("high", "low")
+                        or not isinstance(defect.get("description"), str)
+                        or not defect["description"].strip()
+                        for defect in defects
+                    ):
+                        raise ValueError("Visual inspection defects did not match their schema")
                     break
-                except json.JSONDecodeError as exc:
+                except (ValueError, KeyError, TypeError) as exc:
                     if attempt == 2:
                         raise
-                    logger.warning("Visual inspection reply was not JSON, retrying once: %s reply=%r", exc, response[:200])
+                    logger.warning("Visual inspection reply did not match the expected format, retrying once: %s reply=%r", exc, response[:200])
             findings: list[str] = []
             dropped: list[str] = []
             for defect in defects:

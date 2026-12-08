@@ -20,7 +20,7 @@ import re
 import subprocess
 import sys
 import time
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -35,6 +35,7 @@ from wra.designer.schema import DesignSpec
 from wra.evaluator.llm import LLMEvaluator
 from wra.llm.model_selector import ModelSelector
 from wra.llm.ollama import OllamaClient
+from wra.llm.role_options import RoleOptionsClient
 from wra.llm.vision_capability import warn_if_vision_missing
 from wra.utils.logging import configure_logging
 from wra.validator.anchors import find_broken_anchors
@@ -51,15 +52,25 @@ def read_json(path: Path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def archived_screenshot(data_dir: Path, name: str, recorded_path: str | None = None) -> Path | None:
+    directory = (data_dir / "browser").resolve()
+    archived_name = PureWindowsPath(recorded_path or "").name
+    for candidate in (archived_name, f"{name}.png"):
+        if candidate and PureWindowsPath(candidate).name == candidate:
+            path = directory / candidate
+            if path.resolve().parent == directory and path.is_file():
+                return path
+    return None
+
+
 def load_browser_result(browser_json_path: Path, data_dir: Path) -> BrowserEvaluationResult | None:
     if not browser_json_path.exists():
         return None
     browser_result = BrowserEvaluationResult.model_validate(read_json(browser_json_path))
     fixed_viewports = []
     for viewport in browser_result.viewports:
-        png_path = data_dir / "browser" / f"{viewport.name}.png"
-        screenshot_path = str(png_path) if png_path.exists() else viewport.screenshot_path
-        fixed_viewports.append(viewport.model_copy(update={"screenshot_path": screenshot_path}))
+        path = archived_screenshot(data_dir, viewport.name, viewport.screenshot_path)
+        fixed_viewports.append(viewport.model_copy(update={"screenshot_path": str(path) if path else None}))
     return browser_result.model_copy(update={"viewports": fixed_viewports})
 
 
@@ -81,6 +92,9 @@ def discover_iterations(bench_dir: Path) -> tuple[list[dict], list[str]]:
                 errors.append(f"{sample}/{run_name}: missing result.json")
                 continue
             result = read_json(result_path)
+            config_path = run_dir / "config.json"
+            saved_browser = read_json(config_path).get("browser", {}) if config_path.is_file() else {}
+            expected_screenshots = saved_browser.get("screenshot", True)
             for page in result.get("pages", {}):
                 feature_path = run_dir / "data" / page / "features.json"
                 if not feature_path.exists():
@@ -111,8 +125,10 @@ def discover_iterations(bench_dir: Path) -> tuple[list[dict], list[str]]:
                         errors.append(f"{sample}/{run_name}/{page}/iter{iteration}: {exc}")
                         continue
                     source_path = run_dir / "data" / page / "original.html"
+                    facts_path = source_path.with_name("fact_source.html")
                     iterations.append({
                         "source_html": source_path.read_text(encoding="utf-8") if source_path.exists() else "",
+                        "fact_source_html": facts_path.read_text(encoding="utf-8") if facts_path.exists() else None,
                         "sample": sample,
                         "run_name": run_name,
                         "page": page,
@@ -121,6 +137,7 @@ def discover_iterations(bench_dir: Path) -> tuple[list[dict], list[str]]:
                         "design_spec": design_spec,
                         "html": html,
                         "browser_result": browser_result,
+                        "expected_screenshots": expected_screenshots,
                         "old_evaluation": old_evaluation,
                         "data_dir": data_dir,
                     })
@@ -153,20 +170,34 @@ def code_version() -> dict | None:
     return {"commit": commit, "dirty_hash": digest.hexdigest() if diff or untracked else None}
 
 
-def build_fingerprint(config, model) -> dict:
+def build_fingerprint(config, model, *, resolved_seed: int | None = None) -> dict:
     prompt_hashes = {name: hashlib.sha256((ROOT / "prompts" / "evaluator" / name).read_bytes()).hexdigest() for name in PROMPT_FILES}
     return {
         "evaluator_model": model.name,
         "think": model.think,
         "timeout": model.timeout,
-        "temperature": config.ollama.temperature,
+        "endpoint_digest": hashlib.sha256(config.ollama.base_url.encode("utf-8")).hexdigest(),
+        "sampling": {**config.ollama.as_dict(), **model.as_dict()},
         "seed": config.ollama.seed,
+        "resolved_seed": resolved_seed,
         "recovery": config.recovery.model_dump(mode="json"),
         "content_freedom": config.content.freedom,
         "evaluation_max_pixels": config.browser.evaluation_max_pixels,
+        "visual_inspection": visual_inspection_enabled(config),
         "prompts": prompt_hashes,
         "code": code_version(),
     }
+
+
+def visual_inspection_enabled(config) -> bool:
+    return config.browser.visual_inspection
+
+
+def item_seed(seed: int | None, item: dict) -> int | None:
+    if seed is None:
+        return None
+    identity = [seed, item["sample"], item["run_name"], item["page"], item["iteration"]]
+    return int.from_bytes(hashlib.sha256(json.dumps(identity).encode()).digest()[:4]) >> 2
 
 
 def write_fingerprint(path: Path, fingerprint: dict) -> None:
@@ -229,7 +260,7 @@ def build_table(bench_dir: Path, iterations: list[dict], out_dir: Path) -> list[
 
 
 def page_of(item: dict) -> SimpleNamespace:
-    return SimpleNamespace(features=item["features"], html=item["source_html"], created=not item["source_html"])
+    return SimpleNamespace(features=item["features"], html=item["source_html"], created=not item["source_html"], fact_source_html=item.get("fact_source_html"))
 
 
 def offline_rows(iterations: list[dict], freedom: str) -> list[dict]:
@@ -281,17 +312,23 @@ def main() -> None:
         run_offline(iterations, args.out.resolve() if args.out else bench_dir / "offline", config.content.freedom)
         return
     configure_logging(level=config.logging.level, console_level=config.logging.console_level, log_dir=config.logging.directory)
-    client = OllamaClient(config.ollama.base_url, keep_alive=config.ollama.keep_alive, default_options=config.ollama.as_dict(), seed=_resolve_seed(config.ollama.seed))
-    warn_if_vision_missing(config.ollama.base_url, "evaluator", [model.name for model in config.models.evaluator])
     em = ModelSelector.select(config.models.evaluator, "evaluator")
-    rec = config.recovery
-    evaluator = LLMEvaluator(llm_client=client, model="", min_num_ctx=rec.initial_num_ctx, max_num_ctx=rec.max_num_ctx, ceiling_num_ctx=rec.initial_ceiling_num_ctx, max_retries=rec.max_retries, content_freedom=config.content.freedom, growth_power=rec.growth_power, screenshot_max_pixels=config.browser.evaluation_max_pixels)
-    visual_inspector = build_visual_inspector(config, client)
-
     model_slug = re.sub(r"[^A-Za-z0-9._-]+", "-", em.name)
     out_dir = args.out.resolve() if args.out else bench_dir / f"reeval_{model_slug}"
     out_dir.mkdir(parents=True, exist_ok=True)
-    check_fingerprint(out_dir, build_fingerprint(config, em), args.force_resume)
+    seed = _resolve_seed(config.ollama.seed)
+    fingerprint_path = out_dir / FINGERPRINT_NAME
+    if config.ollama.seed == "random" and fingerprint_path.is_file():
+        previous_seed = read_json(fingerprint_path).get("resolved_seed")
+        if type(previous_seed) is int:
+            seed = previous_seed
+    check_fingerprint(out_dir, build_fingerprint(config, em, resolved_seed=seed), args.force_resume)
+
+    use_visual_inspection = visual_inspection_enabled(config)
+    if use_visual_inspection:
+        warn_if_vision_missing(config.ollama.base_url, "evaluator", [em.name])
+    rec = config.recovery
+    failed_visual = 0
 
     to_process = iterations[: args.limit] if args.limit is not None else iterations
     for item in to_process:
@@ -303,7 +340,16 @@ def main() -> None:
         design_spec = item["design_spec"]
         html = item["html"]
         browser_result = item["browser_result"]
-        inspection_findings = visual_inspector.inspect(browser_result, html, model=em.name, think=em.think, timeout=em.timeout)
+        client = RoleOptionsClient(OllamaClient(config.ollama.base_url, keep_alive=config.ollama.keep_alive, default_options=config.ollama.as_dict(), seed=item_seed(seed, item)), [em], "evaluator")
+        inspection_findings = []
+        if use_visual_inspection and item.get("expected_screenshots", True) and browser_result is not None and browser_result.enabled:
+            inspector = build_visual_inspector(config, client)
+            inspection_findings = inspector.inspect(browser_result, html, model=em.name, think=em.think, timeout=em.timeout)
+            if inspector.last_check_failed:
+                failed_visual += 1
+                print(f"{out_path.stem}: visual inspection failed, skipping the score", file=sys.stderr)
+                continue
+        evaluator = LLMEvaluator(llm_client=client, model="", min_num_ctx=rec.initial_num_ctx, max_num_ctx=rec.max_num_ctx, ceiling_num_ctx=rec.initial_ceiling_num_ctx, max_retries=rec.max_retries, content_freedom=config.content.freedom, growth_power=rec.growth_power, screenshot_max_pixels=config.browser.evaluation_max_pixels)
         evaluation = evaluator.evaluate(
             features, design_spec, html, browser_result=browser_result,
             content_findings=collect_content_findings(page_of(item), html, config.content.freedom),
@@ -322,6 +368,8 @@ def main() -> None:
 
     lines = build_table(bench_dir, iterations, out_dir)
     print("\n".join(lines))
+    if failed_visual:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

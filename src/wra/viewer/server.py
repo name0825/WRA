@@ -6,13 +6,13 @@ import secrets
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from flask import Flask, abort, render_template_string, request, send_from_directory
+from flask import Flask, abort, render_template_string, request, send_file
 
 from wra.core.config import load_raw
 from wra.core.models import ViewerConfig
 from wra.viewer import security
 from wra.viewer.admin import create_admin_blueprint
-from wra.viewer.data import ARTIFACTS, asset_folder, criteria_scores, is_slug, iteration_artifacts, list_runs, load_run, read_json, safe_run_dir, score_band
+from wra.viewer.data import ARTIFACTS, artifact_file, asset_folder, criteria_scores, final_file, is_slug, iteration_artifacts, list_runs, load_run, read_json, safe_run_dir, score_band
 from wra.viewer.inputs import MAX_UPLOAD_BYTES
 from wra.viewer.templates import BASE_CSS, ITERATION_TEMPLATE, JSON_TEMPLATE, RUN_DETAIL_TEMPLATE, RUN_LIST_TEMPLATE
 
@@ -132,7 +132,7 @@ def create_app(config: ViewerConfig | None = None) -> Flask:
         filename = ARTIFACTS.get(artifact)
         if filename is None:
             abort(404)
-        payload = read_json(run.directory / "iterations" / f"iter{number}" / "data" / run.slug / filename)
+        payload = read_json(run.directory / "iterations" / f"iter{number}" / "data" / run.slug / filename, root=run.directory)
         if payload is None:
             abort(404)
         return render_template_string(JSON_TEMPLATE, css=BASE_CSS, run_id=run_id, heading=f"반복 {number} / {filename}", payload=json.dumps(payload, ensure_ascii=False, indent=2))
@@ -143,7 +143,11 @@ def create_app(config: ViewerConfig | None = None) -> Flask:
         run_dir = safe_run_dir(root, run_id)
         if run_dir is None or not is_slug(slug):
             abort(404)
-        return _sandboxed(send_from_directory(run_dir, f"{slug}.html"))
+        result = read_json(run_dir / "result.json", root=run_dir)
+        target = final_file(run_dir, slug, result)
+        if target is None:
+            abort(404)
+        return _sandboxed(send_file(target))
 
     @app.route("/raw/<run_id>/original/<slug>")
     def raw_original(run_id: str, slug: str):
@@ -151,7 +155,7 @@ def create_app(config: ViewerConfig | None = None) -> Flask:
         run_dir = safe_run_dir(root, run_id)
         if run_dir is None or not is_slug(slug):
             abort(404)
-        return _sandboxed(send_from_directory(run_dir / "data" / slug, "original.html"))
+        return serve_artifact(run_dir, run_dir / "data" / slug / "original.html")
 
     @app.route("/raw/<run_id>/iteration/<int:number>/<slug>")
     def raw_iteration(run_id: str, number: int, slug: str):
@@ -159,7 +163,13 @@ def create_app(config: ViewerConfig | None = None) -> Flask:
         run_dir = safe_run_dir(root, run_id)
         if run_dir is None or not is_slug(slug):
             abort(404)
-        return _sandboxed(send_from_directory(run_dir / "iterations" / f"iter{number}", f"{slug}.html"))
+        return serve_artifact(run_dir, run_dir / "iterations" / f"iter{number}" / f"{slug}.html")
+
+    def serve_artifact(root: Path, path: Path):
+        target = artifact_file(root, path)
+        if target is None:
+            abort(404)
+        return _sandboxed(send_file(target))
 
     # Generated pages reference media as `<asset folder>/<file>`, relative to
     # wherever the page itself is served from, so every raw view needs the same
@@ -173,9 +183,9 @@ def create_app(config: ViewerConfig | None = None) -> Flask:
         if run_dir is None:
             abort(404)
         folder = asset_folder(run_dir)
-        if not asset.startswith(f"{folder}/"):
+        if not asset.startswith(f"{folder}/") or "\\" in asset or ":" in asset:
             abort(404)
-        return _sandboxed(send_from_directory(run_dir / folder, asset[len(folder) + 1:]))
+        return serve_artifact(run_dir, run_dir / asset)
 
     return app
 

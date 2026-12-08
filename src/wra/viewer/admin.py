@@ -51,7 +51,7 @@ def create_admin_blueprint(config: ViewerConfig, output_root: Path) -> Blueprint
     blueprint = Blueprint("admin", __name__, url_prefix="/admin")
     log_dir = log_directory()
     input_dir = input_directory()
-    manager = ProcessManager(log_dir, config.admin.run_command or None)
+    manager = ProcessManager(log_dir, config.admin.run_command or None, output_root=output_root)
     throttle = security.LoginThrottle()
     css = BASE_CSS + ADMIN_CSS
 

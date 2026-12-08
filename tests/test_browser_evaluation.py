@@ -891,6 +891,16 @@ def test_a_wide_text_layout_is_measured_above_the_threshold(run_dir: Path) -> No
     assert result.wide_text_width_median >= 1000
 
 
+def test_prose_measure_does_not_replace_section_width(run_dir: Path) -> None:
+    prose = "This editorial paragraph has a readable line length on large displays. " * 25
+    html = f'<html><body><main><section style="max-width:1280px;min-height:230px;margin:auto"><p style="max-width:65ch">{prose}</p></section></main></body></html>'
+    config = BrowserConfig(enabled=True, viewports=[BrowserViewport(name="Desktop Wide", width=1440, height=900)])
+    result = BrowserEvaluator(config).evaluate(html=html, output_dir=run_dir / ".browser_tmp", iteration=1, asset_root=run_dir)
+    assert result.wide_text_width_median == 1280
+    assert result.viewports[0].name == "Desktop Wide"
+    assert Path(result.viewports[0].screenshot_path).name == "viewport-1.png"
+
+
 def test_a_full_width_heading_inside_a_wide_container_widens_the_layout_column(run_dir: Path) -> None:
     section = f'<section style="min-height:200px"><div style="max-width:1280px;margin:0 auto"><h2>Heading</h2><p style="max-width:40ch">{"Lorem ipsum dolor sit amet consectetur. " * 30}</p></div></section>'
     page = f'<!DOCTYPE html><html><body style="margin:0"><main>{section}{section}</main></body></html>'

@@ -80,20 +80,21 @@ def test_existing_results_without_fingerprint_are_refused(tmp_path):
 
 def test_fingerprint_changes_with_prompt_and_settings():
     from support import sample_config_data
-    from wra.core.models import WRAConfig
+    from wra.core.models import ModelSpec, WRAConfig
 
     config = WRAConfig.model_validate(sample_config_data())
-    model = SimpleNamespace(name="m", think=None, timeout=None)
+    model = ModelSpec(name="m")
     base = reevaluate_bench.build_fingerprint(config, model)
     assert set(base["prompts"]) == {"llm.md", "visual_check.md"}
     assert "single_num_ctx" not in base
     for field, value in (("name", "other"), ("think", True), ("timeout", 99.0)):
-        assert reevaluate_bench.build_fingerprint(config, SimpleNamespace(**{**vars(model), field: value})) != base
+        assert reevaluate_bench.build_fingerprint(config, model.model_copy(update={field: value})) != base
     changed = config.model_copy(update={"browser": config.browser.model_copy(update={"evaluation_max_pixels": 12345})})
     assert reevaluate_bench.build_fingerprint(changed, model) != base
-    for field, value in (("temperature", 0.123), ("seed", 987654)):
+    for field, value in (("temperature", 0.123), ("seed", 987654), ("top_p", 0.5), ("base_url", "http://localhost:11435")):
         changed = config.model_copy(update={"ollama": config.ollama.model_copy(update={field: value})})
         assert reevaluate_bench.build_fingerprint(changed, model) != base
+    assert reevaluate_bench.build_fingerprint(config, model.model_copy(update={"top_p": 0.8})) != base
 
 
 def fake_git(monkeypatch, tmp_path, diff=b"", untracked=()):

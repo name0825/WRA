@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -168,7 +169,7 @@ class RecordingEngine(IterationEngine):
             evaluation=None,
             features=state.page.features,
             design_spec=None,
-            validation=None,
+            validation=SimpleNamespace(valid=True),
             browser=None,
             html_path=None,
             validation_path=None,
@@ -337,6 +338,32 @@ def test_the_run_records_its_page_order_before_redesigning_anything(tmp_path: Pa
     assert result["entry"] == "index"
 
 
+def test_shared_source_loss_prevents_premature_site_termination(tmp_path: Path) -> None:
+    pages, run_dir = _prepare(tmp_path, "site")
+    original = "<html><body><p>Program begins on 2026-09-14.</p></body></html>"
+    pages = [replace(page, fact_source_html="", shared_fact_sources=(("index", original, page.features),)) for page in pages]
+
+    class FinishesOnlyWhenRestored(RecordingEngine):
+        def _run_one_iteration(self, state, iteration, site_context, output_manager, *args):
+            self.recorded.append((iteration, state.page.slug, tuple(state.shared_findings)))
+            html = original if iteration == 2 and state.page.slug == "about" else f"<html>{state.page.slug}</html>"
+            output_manager.save_iteration(iteration, state.page.slug, html, score=9)
+            return SimpleNamespace(slug=state.page.slug, iteration=iteration, html=html, features=state.page.features,
+                                   evaluation=None, design_spec=None, validation=SimpleNamespace(valid=True), browser=None,
+                                   html_path=None, validation_path=None)
+
+        def _should_terminate(self, iteration, state):
+            return True
+
+    engine = FinishesOnlyWhenRestored(_capped(_config(mode="site"), 2), [])
+    engine.run_pages(pages)
+    assert [(iteration, slug) for iteration, slug, _ in engine.recorded] == [(1, "index"), (1, "about"), (2, "index"), (2, "about")]
+    assert any("2026" in finding for finding in engine.recorded[2][2])
+    manifest = json.loads((run_dir / "result.json").read_text(encoding="utf-8"))
+    assert manifest["best_iteration"] == 2
+    assert manifest["shared_source_findings"] == []
+
+
 def test_sibling_pages_inherit_the_entry_page_design_system(tmp_path: Path) -> None:
     pages, _ = _prepare(tmp_path, "site")
     engine = SpecRecordingEngine(_capped(_config(mode="site"), 2), [])
@@ -396,6 +423,7 @@ def test_cli_creates_feature_model(tmp_path: Path, monkeypatch) -> None:
     config_data = sample_config_data()
     config_data["input"]["vision"]["enabled"] = False
     config_data.setdefault("viewer", {}).setdefault("admin", {})["password"] = "hunter2-secret"
+    config_data["ollama"]["base_url"] = "http://demo:demo-secret@localhost:11434/proxy?token=sample-token"
     monkeypatch.setattr("wra.cli.load_config", lambda: WRAConfig.model_validate(config_data))
     monkeypatch.setattr("wra.cli.warn_if_vision_missing", lambda *args, **kwargs: None)
     monkeypatch.setattr("wra.cli.ensure_models_available", lambda *args, **kwargs: None)
@@ -429,6 +457,7 @@ def test_cli_creates_feature_model(tmp_path: Path, monkeypatch) -> None:
     assert snapshot["content"]["freedom"] == "low"
     assert "password" not in snapshot["viewer"]["admin"]
     assert "hunter2-secret" not in snapshot_text
+    assert snapshot["ollama"]["base_url"] == "http://localhost:11434/proxy"
 
     # Since the run directory was reorganized, a page's Feature Model lives at
     # run_*/data/<slug>/features.json rather than at the run root.

@@ -5,6 +5,8 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field, field_validator
 
+from wra.core.publication import is_slug
+
 from wra.llm.client import LLMClient
 from wra.llm.context import COMPACT_JSON, estimate_num_ctx
 from wra.llm.response import normalize_json_response
@@ -31,7 +33,7 @@ class SitePlanPage(BaseModel):
         slug = _SLUG_RE.sub("-", value.strip().lower()).strip("-")
         if not slug:
             raise ValueError("Site plan page slug must contain a letter or digit")
-        return slug
+        return f"page-{slug}" if not is_slug(slug) else slug
 
 
 class SitePlan(BaseModel):

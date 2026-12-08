@@ -2,6 +2,7 @@ import importlib.util
 import io
 import logging
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from PIL import Image as PILImage
@@ -12,6 +13,9 @@ from wra.analyzer.vision import SOURCE_PREVIEW_PREFIX
 from wra.core.inputs import discover
 from wra.core.models import BusinessInfo, Button, FeatureModel, Heading, Image, Link, Section, Video, WRAConfig
 from wra.core.preparation import InputPreparer
+from wra.designer.site_plan import SitePlan, SitePlanPage
+from wra.validator.dates import find_dropped_dates
+from wra.validator.quantities import find_dropped_questions
 from support import sample_config_data
 
 THIN_SHELL = '<html><head><title>Shell</title></head><body><div id="app"></div><script>var a = 1;</script></body></html>'
@@ -113,6 +117,22 @@ def test_merge_buttons_links_sections_and_forms_by_identity() -> None:
     assert [s.text for s in static.structure.sections] == ["Fresh section text"]
     assert added == 3
     assert static.requirements.must_preserve.count("Join") == 1
+
+
+def test_rendered_tables_extend_existing_rows_and_preserve_distinct_tables_with_the_same_header() -> None:
+    static = FeatureModel()
+    static.content.tables = [[["Class", "Price"]], [["Day", "Hours"]]]
+    dom = FeatureModel()
+    dom.content.tables = [
+        [["Class", "Price"], ["Sunday", "$25"]],
+        [["Day", "Hours"]],
+        [["Day", "Hours"], ["Saturday", "9 to 5"]],
+    ]
+
+    merge_rendered_dom(static, dom, set())
+    merge_rendered_dom(static, dom, set())
+
+    assert static.content.tables == dom.content.tables
 
 
 def test_merge_sections_keep_only_text_missing_from_static() -> None:
@@ -258,6 +278,43 @@ def test_preparer_does_not_rewrite_delivered_paths_again(tmp_path: Path, monkeyp
     assert "Static logo" in features.requirements.must_preserve
 
 
+def test_prepared_facts_include_generic_rendered_text_and_preserve_original(tmp_path: Path, monkeypatch) -> None:
+    rendered = '<html><body><main><div>Open on 2026-12-20</div><details><summary>When do doors open?</summary>At noon.</details></main></body></html>'
+    monkeypatch.setattr("wra.core.preparation.render_source_dom", lambda *args: rendered)
+    root = _site(tmp_path / "input", THIN_SHELL)
+    page, = InputPreparer(_config(), HTMLAnalyzer(None)).prepare(discover(root), tmp_path / "run")
+
+    assert "Open on 2026-12-20" in " ".join(page.features.content.text)
+    assert (page.data_dir / "original.html").read_text(encoding="utf-8") == THIN_SHELL
+    assert page.html == THIN_SHELL
+    assert (page.data_dir / "fact_source.html").read_text(encoding="utf-8") == page.fact_source_html
+    assert find_dropped_dates("", page.fact_source_html)
+    assert find_dropped_questions("", page.fact_source_html)
+
+
+def test_shared_and_exclusive_fact_sources_follow_site_plan(tmp_path: Path) -> None:
+    shared = "<html><body><p>Opens on 2026-12-20.</p></body></html>"
+    exclusive = "<html><body><p>Closing date 2026-12-30.</p></body></html>"
+    root = _site(tmp_path / "input", shared)
+    (root / "dates.html").write_text(exclusive, encoding="utf-8")
+    config = _config(mode="site")
+    config = config.model_copy(update={"content": config.content.model_copy(update={"freedom": "madmax"})})
+    plan = SitePlan(pages=[
+        SitePlanPage(slug="index", sources=["index"], entry=True),
+        SitePlanPage(slug="calendar", sources=["dates", "index"]),
+    ])
+    preparer = InputPreparer(config, HTMLAnalyzer(None), site_planner=SimpleNamespace(plan=lambda _: plan))
+
+    first, second = preparer.prepare(discover(root), tmp_path / "run")
+
+    assert first.fact_source_html == ""
+    assert first.shared_fact_sources == second.shared_fact_sources
+    assert [(slug, html) for slug, html, _ in first.shared_fact_sources] == [("index", shared)]
+    assert second.fact_source_html == exclusive
+    assert (first.data_dir / "fact_source.html").read_text(encoding="utf-8") == ""
+    assert (second.data_dir / "original.html").read_text(encoding="utf-8") == exclusive
+
+
 @pytest.mark.parametrize("failure", ["none", "raise"])
 def test_preparer_keeps_static_result_when_render_fails(tmp_path: Path, monkeypatch, caplog, failure: str) -> None:
     def fake_render(html, asset_root, browser_config):
@@ -289,7 +346,7 @@ def test_untriggered_pages_are_identical_and_never_render(tmp_path: Path, monkey
 def test_real_browser_captures_script_built_content(tmp_path: Path) -> None:
     page_html = (
         '<html><head><title>SPA</title></head><body><div id="app"></div><script>'
-        "setTimeout(()=>{app.innerHTML='<h2>Rendered Title</h2><p>Injected paragraph</p><img src=\"img/hero.png\" alt=\"Hero\">'},50)"
+        "setTimeout(()=>{app.innerHTML='<h2>Rendered Title</h2><p>Injected paragraph</p><div>Children enter free.</div><img src=\"img/hero.png\" alt=\"Hero\">'},50)"
         "</script></body></html>"
     )
     features = _prepare(tmp_path, page_html)
@@ -298,3 +355,4 @@ def test_real_browser_captures_script_built_content(tmp_path: Path) -> None:
     assert features.content.paragraphs == ["Injected paragraph"]
     assert [image.src for image in features.media.images] == ["assets/hero.png"]
     assert list((tmp_path / "run").glob(SOURCE_PREVIEW_PREFIX + "*")) == []
+    assert "Children enter free." in " ".join(features.content.text)

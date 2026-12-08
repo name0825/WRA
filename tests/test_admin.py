@@ -738,6 +738,36 @@ def test_a_failed_spawn_closes_the_console_log(tmp_path: Path, monkeypatch) -> N
     assert not manager.running
 
 
+def test_console_stop_recovers_the_committed_publication_from_the_child_marker(tmp_path: Path, monkeypatch) -> None:
+    from wra.core.output import OutputManager
+    from wra.core.publication import PUBLICATIONS
+
+    output_root = tmp_path / "output"
+    run = output_root / "run_20260101_000000"
+    writer = OutputManager(run, "best")
+    writer.register_pages(["index", "about"])
+    writer.save_iteration(1, "index", "<html>committed entry</html>", score=8)
+    writer.save_iteration(1, "about", "<html>committed sibling</html>", score=8)
+    writer.complete_iteration(1)
+    (run / "about.html").write_text("<html>earlier export</html>", encoding="utf-8")
+    pending = run / PUBLICATIONS / ".pending"
+    pending.touch()
+
+    monkeypatch.chdir(tmp_path)
+    child = SimpleNamespace(returncode=None)
+    child.poll = lambda: child.returncode
+    child.wait = lambda timeout: child.returncode
+    monkeypatch.setattr("wra.viewer.process.subprocess.Popen", lambda *args, **kwargs: child)
+    monkeypatch.setattr("wra.viewer.process._interrupt", lambda process: setattr(process, "returncode", 130))
+    manager = ProcessManager(tmp_path / "log", ["wra"], output_root=tmp_path / "another-viewer-root")
+    process = manager.start()
+    process.log_path.with_suffix(".run").write_text(str(run), encoding="utf-8")
+
+    assert manager.stop()
+    assert (run / "about.html").read_text(encoding="utf-8") == "<html>committed sibling</html>"
+    assert not pending.exists()
+
+
 @pytest.mark.parametrize("value", [".github", ".git/hooks", "input/.hidden"])
 def test_a_path_setting_pointed_at_a_dot_directory_is_refused(tmp_path: Path, monkeypatch, value: str) -> None:
     _isolate_config(tmp_path, monkeypatch)
