@@ -24,7 +24,7 @@ from wra.validator.dates import DROPPED_DATE_PREFIX, date_is_present, date_keys,
 from wra.validator.quantities import DROPPED_QUANTITY_PREFIX, FAQ_QUESTION_PREFIX
 from wra.validator.names import FULL_NAME as _FULL_NAME, MISNAMED_PERSON_PREFIX
 from wra.validator.tokens import extract_visible_text, normalize_for_match
-from wra.validator.visual import BROKEN_IMAGE_PREFIX, CLIPPED_TABLE_PREFIX, EXPOSED_MARKUP_PREFIX, IMAGES_DROPPED_PREFIX, IMAGES_MISSING_PREFIX, LOW_CONTRAST_PREFIX, OVERFLOW_PREFIX, RENDER_COLLAPSE_PREFIX, STUCK_REVEAL_PREFIX, UNSTYLED_PREFIX, find_broken_image_markup
+from wra.validator.visual import BROKEN_IMAGE_PREFIX, CLIPPED_TABLE_PREFIX, EXPOSED_MARKUP_PREFIX, IMAGES_DROPPED_PREFIX, IMAGES_MISSING_PREFIX, LOW_CONTRAST_PREFIX, OVERFLOW_PREFIX, OVERWIDE_CONTENT_PREFIX, RENDER_COLLAPSE_PREFIX, STUCK_REVEAL_PREFIX, UNSTYLED_PREFIX, WIDE_TEXT_WIDTH_PREFIX, find_broken_image_markup
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +48,7 @@ _IMAGES_DROPPED_CAP = 6.0
 _IMAGES_MISSING_RE = re.compile(r"(\d+) of (\d+)")
 _SEEN_DEFECT_CAP = 6.0
 _SINGLE_DEFECT_CAP = 8.0
+_NARROW_LAYOUT_CAP = 6.5
 _DEFECT_COUNT_RE = re.compile(r"[^:]*:\s*(\d+)\s")
 _LOW_CONTRAST_CAPPED_DIMENSIONS =("visual_hierarchy", "readability")
 _MAX_CONTENT_DEFECTS = 10
@@ -166,6 +167,14 @@ def _apply_deterministic_caps(parsed: dict, ux_findings: list[str], visual_findi
     clipped_table = next((finding for finding in visual_findings if finding.startswith(CLIPPED_TABLE_PREFIX)), None)
     if clipped_table is not None:
         _apply_dimension_cap(parsed, "responsive_design", _SEEN_DEFECT_CAP, clipped_table)
+
+    narrow_text = next((finding for finding in visual_findings if finding.startswith(WIDE_TEXT_WIDTH_PREFIX)), None)
+    if narrow_text is not None:
+        _apply_dimension_cap(parsed, "responsive_design", _NARROW_LAYOUT_CAP, narrow_text)
+
+    overwide_content = next((finding for finding in visual_findings if finding.startswith(OVERWIDE_CONTENT_PREFIX)), None)
+    if overwide_content is not None:
+        _apply_dimension_cap(parsed, "responsive_design", _NARROW_LAYOUT_CAP, overwide_content)
 
     inspected = next(
         (
@@ -627,7 +636,7 @@ class LLMEvaluator:
             "feature_model": _drop_in_page_anchor_hrefs(features.model_dump(mode="json")),
             "design_spec": design_spec.model_dump(mode="json"),
             "generated_html": html,
-            "browser_evaluation": browser_result.model_dump(mode="json", exclude={"wide_text_width_median": True, "craft": True,"viewports": {"__all__": {"screenshot_path"}}}) if browser_result is not None else None,
+            "browser_evaluation": browser_result.model_dump(mode="json", exclude={"wide_text_width_median": True, "wide_text_width_limiters": True, "wide_text_width_overwide": True, "wide_text_width_overwide_limiters": True, "craft": True,"viewports": {"__all__": {"screenshot_path"}}}) if browser_result is not None else None,
             "deterministic_content_findings": content_findings or [],
             "deterministic_ux_findings": ux_findings or [],
             "deterministic_visual_findings": visual_findings or [],

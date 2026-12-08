@@ -6,7 +6,7 @@ from wra.browser.models import BrowserEvaluationResult,BrowserViewportResult, Ed
 from wra.browser.models import ClippedTable
 from wra.core.models import FeatureModel, Image, Media
 from wra.validator.visual import STUCK_REVEAL_PREFIX, find_clipped_table_defects, find_refinable_browser_defects, find_stuck_reveal_defects
-from wra.validator.visual import EDGE_HUGGING_TEXT_PREFIX, HEADER_OVERLAP_PREFIX, IMAGES_DROPPED_PREFIX, IMAGES_MISSING_PREFIX, OCCLUDED_TEXT_PREFIX, OVERSIZED_HEADER_LOGO_PREFIX, RENDER_COLLAPSE_PREFIX, VERTICAL_GAP_PREFIX, WIDE_TEXT_WIDTH_PREFIX, find_broken_image_markup, find_edge_hugging_text_defects, find_exposed_markup, find_header_overlap_defects, find_missing_content_images, find_occluded_text_defects, find_oversized_header_logo_defects, find_overflow_defects, find_render_collapse_defects, find_vertical_gap_defects, find_visual_defects, find_wide_text_width_defects, _is_unstyled
+from wra.validator.visual import EDGE_HUGGING_TEXT_PREFIX, HEADER_OVERLAP_PREFIX, IMAGES_DROPPED_PREFIX, IMAGES_MISSING_PREFIX, OCCLUDED_TEXT_PREFIX, OVERSIZED_HEADER_LOGO_PREFIX, OVERWIDE_CONTENT_PREFIX, RENDER_COLLAPSE_PREFIX, VERTICAL_GAP_PREFIX, WIDE_TEXT_WIDTH_PREFIX, find_broken_image_markup, find_edge_hugging_text_defects, find_exposed_markup, find_header_overlap_defects, find_missing_content_images, find_occluded_text_defects, find_oversized_header_logo_defects, find_overflow_defects, find_overwide_content_defects, find_render_collapse_defects, find_vertical_gap_defects, find_visual_defects, find_wide_text_width_defects, _is_unstyled
 
 
 def test_truncated_css_is_reported_as_a_render_collapse() -> None:
@@ -408,6 +408,17 @@ def test_browser_result_with_zero_rules_and_inline_styling_is_not_unstyled() -> 
     assert _is_unstyled('<html><body><img src="a.png" style="width:100px;height:50px;border:0"></body></html>', browser_result) is True
 
 
+def test_repair_blocks_comment_only_styles_and_font_links_are_unstyled() -> None:
+    fonts = '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter">'
+    repairs = '<style data-wra-repair="skeleton">body{margin:0}</style><style data-wra-repair="hangul-wrap">p{word-break:keep-all}</style><style data-wra-repair="edge">main{padding:0 16px}</style>'
+    html = f"<html><head>{fonts}{repairs}<style>/* nothing here */</style></head><body><p>hello</p></body></html>"
+    zero = BrowserEvaluationResult(enabled=True, viewports=[BrowserViewportResult(name="desktop", width=1440, height=900, stylesheet_rule_count=0)])
+
+    assert _is_unstyled(html, None) is True
+    assert _is_unstyled(html, zero) is True
+    assert _is_unstyled(html.replace("<style>/* nothing here */</style>", "<style>p { color: red; }</style>"), None) is False
+
+
 def test_linked_stylesheet_satisfies_the_static_check() -> None:
     html = '<html><head><link rel="stylesheet" href="styles.css"></head><body></body></html>'
 
@@ -672,18 +683,30 @@ def test_overflow_finding_is_wired_into_find_visual_defects() -> None:
 
 
 def test_a_narrow_text_median_is_reported() -> None:
-    findings = find_wide_text_width_defects(BrowserEvaluationResult(enabled=True, wide_text_width_median=332))
+    findings = find_wide_text_width_defects(BrowserEvaluationResult(enabled=True, wide_text_width_median=332, wide_text_width_limiters=["div.container max-width 704px"]))
 
     assert len(findings) == 1
     assert findings[0].startswith(WIDE_TEXT_WIDTH_PREFIX)
     assert "332px" in findings[0]
     assert "1920px" in findings[0]
-    assert "cap" not in findings[0]
+    assert "17%" in findings[0]
+    assert "div.container max-width 704px" in findings[0]
+    assert "The binding rule(s): div.container max-width 704px." in findings[0]
+    assert "Change those exact selectors" in findings[0]
+    assert "median" not in findings[0]
+    assert "Measured value, not a verdict" not in findings[0]
+
+
+def test_a_narrow_text_median_without_limiters_names_none() -> None:
+    findings = find_wide_text_width_defects(BrowserEvaluationResult(enabled=True, wide_text_width_median=332))
+
+    assert "binding rule" not in findings[0]
 
 
 def test_a_wide_text_median_is_not_reported() -> None:
-    assert find_wide_text_width_defects(BrowserEvaluationResult(enabled=True, wide_text_width_median=600)) == []
-    assert find_wide_text_width_defects(BrowserEvaluationResult(enabled=True, wide_text_width_median=1018)) == []
+    assert find_wide_text_width_defects(BrowserEvaluationResult(enabled=True, wide_text_width_median=960)) == []
+    assert find_wide_text_width_defects(BrowserEvaluationResult(enabled=True, wide_text_width_median=1280)) == []
+    assert len(find_wide_text_width_defects(BrowserEvaluationResult(enabled=True, wide_text_width_median=959))) == 1
 
 
 def test_an_unmeasured_text_width_is_not_reported() -> None:
@@ -698,6 +721,27 @@ def test_the_narrow_text_finding_is_wired_into_find_visual_defects() -> None:
     findings = find_visual_defects(html, _features([]), BrowserEvaluationResult(enabled=True, wide_text_width_median=332))
 
     assert any(finding.startswith(WIDE_TEXT_WIDTH_PREFIX) for finding in findings)
+
+
+def test_an_overwide_content_column_is_reported_with_its_binding_rule() -> None:
+    limiter = ".hero-inner {width: 100%} overriding .container {width: min(1440px, 100% - 48px)} = 1888px"
+    findings = find_overwide_content_defects(BrowserEvaluationResult(enabled=True, wide_text_width_overwide=2, wide_text_width_overwide_limiters=[limiter]))
+
+    assert len(findings) == 1
+    assert findings[0].startswith(OVERWIDE_CONTENT_PREFIX)
+    assert "2 section content column(s) exceed the 1440px container cap" in findings[0]
+    assert f"The binding rule(s): {limiter}." in findings[0]
+    assert find_overwide_content_defects(BrowserEvaluationResult(enabled=True, wide_text_width_overwide=0)) == []
+    assert find_overwide_content_defects(BrowserEvaluationResult(enabled=True)) == []
+    assert find_overwide_content_defects(None) == []
+
+
+def test_the_overwide_finding_is_wired_into_find_visual_defects() -> None:
+    html = "<html><head><style>body { color: red; }</style></head><body></body></html>"
+
+    findings = find_visual_defects(html, _features([]), BrowserEvaluationResult(enabled=True, wide_text_width_overwide=1))
+
+    assert any(finding.startswith(OVERWIDE_CONTENT_PREFIX) for finding in findings)
 
 
 def _table_result(overflow_x: str | None) -> BrowserEvaluationResult:

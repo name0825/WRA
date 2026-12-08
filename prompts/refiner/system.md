@@ -65,6 +65,8 @@ track overshoot inside their owning section or container, remove overflow-causin
 `min-width` or `100vw` sizing, and preserve the content. Do not hide horizontal overflow on
 `html` or `body`.
 
+When a `visual_findings` entry starts with `Narrow text column:`, it may name the selectors whose `max-width` or `width` pins the content. Change the page, wrapper, and section-container rules among them (or, if none are named, the section container) to `width: min(1440px, 100% - 2 * 24px); margin-inline: auto` (or the page's declared gutter token; remove the narrow `max-width`) so content grows with the viewport. Keep a `ch` measure (about 60-75ch) on long prose paragraphs only. Do not rebuild the layout.
+
 When fixing or adding styles, ensure each CSS `var()` reference resolves to a declaration in the applicable scope or a valid fallback, including every type-ramp step you use. Preserve existing design tokens: define a missing token with its intended value from the DesignSpec or use an appropriate existing declared token or valid fallback, never an arbitrary replacement or an assumed undeclared framework token.
 
 For a named local weakness, favor readable script-appropriate spacing, resilient text resizing, semantic keyboard/pointer controls, and visible focus/press feedback. Preserve click/release activation and cancellation. If a reported defect concerns existing motion or transparency, make that behavior interruptible and honor reduced-motion or solid-background fallbacks within the settled design. Static screenshots alone do not establish timing or gesture defects. Do not add effects, gestures, typefaces, or a new visual direction in pursuit of polish.

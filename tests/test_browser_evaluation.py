@@ -891,6 +891,125 @@ def test_a_wide_text_layout_is_measured_above_the_threshold(run_dir: Path) -> No
     assert result.wide_text_width_median >= 1000
 
 
+def test_a_full_width_heading_inside_a_wide_container_widens_the_layout_column(run_dir: Path) -> None:
+    section = f'<section style="min-height:200px"><div style="max-width:1280px;margin:0 auto"><h2>Heading</h2><p style="max-width:40ch">{"Lorem ipsum dolor sit amet consectetur. " * 30}</p></div></section>'
+    page = f'<!DOCTYPE html><html><body style="margin:0"><main>{section}{section}</main></body></html>'
+    result = _evaluate(page, run_dir, run_dir / ".browser_tmp", asset_root=run_dir)
+
+    assert 1250 <= result.wide_text_width_median <= 1290
+    assert result.wide_text_width_limiters == []
+
+
+def test_the_binding_max_width_is_reported_as_a_limiter(run_dir: Path) -> None:
+    result = _evaluate(_wide_text_page(420), run_dir, run_dir / ".browser_tmp", asset_root=run_dir)
+
+    assert result.wide_text_width_limiters == ["div[style] {max-width: 420px} = 420px"]
+
+
+def test_a_border_box_padded_container_is_the_first_limiter_not_its_child(run_dir: Path) -> None:
+    section = f'<section style="min-height:200px"><div class="c" style="max-width:704px;padding:0 24px;margin:0 auto"><div class="grid"><h2>Heading</h2></div><div class="grid"><h3>Sub</h3></div></div></section>'
+    page = f'<!DOCTYPE html><html><head><style>*{{box-sizing:border-box}}</style></head><body style="margin:0"><main>{section}{section}</main></body></html>'
+    result = _evaluate(page, run_dir, run_dir / ".browser_tmp", asset_root=run_dir)
+
+    assert result.wide_text_width_limiters == ["div.c[style] {max-width: 704px} = 704px"]
+
+
+def test_a_ch_limited_paragraph_is_not_listed_as_a_limiter(run_dir: Path) -> None:
+    section = f'<section style="min-height:200px"><div style="max-width:900px;margin:0 auto"><p style="max-width:30ch">{"Lorem ipsum dolor sit amet consectetur. " * 30}</p></div></section>'
+    page = f'<!DOCTYPE html><html><body style="margin:0"><main>{section}{section}</main></body></html>'
+    result = _evaluate(page, run_dir, run_dir / ".browser_tmp", asset_root=run_dir)
+
+    assert result.wide_text_width_limiters == ["div[style] {max-width: 900px} = 900px"]
+
+
+def test_a_fixed_width_container_is_reported_as_a_limiter(run_dir: Path) -> None:
+    section = f'<section style="min-height:200px"><div class="box" style="width:min(100% - 40px, 700px);margin:0 auto"><p>{"Lorem ipsum dolor sit amet consectetur. " * 30}</p></div></section>'
+    page = f'<!DOCTYPE html><html><body style="margin:0"><main>{section}{section}</main></body></html>'
+    result = _evaluate(page, run_dir, run_dir / ".browser_tmp", asset_root=run_dir)
+
+    assert result.wide_text_width_limiters == ["div.box[style] {width: min(100% - 40px, 700px)} = 700px"]
+
+
+def test_a_two_column_grid_inside_a_wide_container_is_not_a_narrow_column(run_dir: Path) -> None:
+    text = "Lorem ipsum dolor sit amet consectetur. " * 30
+    section = f'<section style="min-height:200px"><div class="w"><div class="g"><div><p>{text}</p></div><div><p>{text}</p></div></div></div></section>'
+    css = ".w{max-width:1280px;margin:0 auto}.g{display:grid;grid-template-columns:1fr 1fr;gap:20px}"
+    page = f'<!DOCTYPE html><html><head><style>{css}</style></head><body style="margin:0"><main>{section}{section}{section}</main></body></html>'
+    result = _evaluate(page, run_dir, run_dir / ".browser_tmp", asset_root=run_dir)
+
+    assert result.wide_text_width_median >= 960
+    assert result.wide_text_width_limiters == []
+
+
+def test_rem_max_widths_on_hero_and_body_are_named_by_their_authored_rule(run_dir: Path) -> None:
+    text = "Lorem ipsum dolor sit amet consectetur. " * 30
+    hero = f'<section style="min-height:200px"><div class="hero-inner"><h1>Hero</h1><p>{text}</p></div></section>'
+    body = f'<section style="min-height:200px"><div class="body"><p>{text}</p></div></section>'
+    css = ".hero-inner{max-width:46rem;margin:0 auto}.body{max-width:46rem;margin:0 auto}"
+    page = f'<!DOCTYPE html><html><head><style>{css}</style></head><body style="margin:0"><main>{hero}{body}{body}</main></body></html>'
+    result = _evaluate(page, run_dir, run_dir / ".browser_tmp", asset_root=run_dir)
+
+    assert any(limiter.startswith(".hero-inner {max-width: 46rem}") for limiter in result.wide_text_width_limiters)
+    assert any(limiter.startswith(".body {max-width: 46rem}") for limiter in result.wide_text_width_limiters)
+
+
+def test_a_width_100_override_of_the_container_is_reported_as_overwide(run_dir: Path) -> None:
+    text = "Lorem ipsum dolor sit amet consectetur. " * 30
+    hero = f'<section style="min-height:200px"><div class="container hero-inner"><h1>Hero</h1><p>{text}</p></div></section>'
+    css = ".container{width:min(1440px,100% - 48px);margin-inline:auto}.hero-inner{width:100%}"
+    page = f'<!DOCTYPE html><html><head><style>{css}</style></head><body style="margin:0"><main>{hero}{hero}</main></body></html>'
+    result = _evaluate(page, run_dir, run_dir / ".browser_tmp", asset_root=run_dir)
+
+    assert result.wide_text_width_overwide >= 1
+    assert any(limiter.startswith(".hero-inner {width: 100%} overriding .container {width: min(1440px, 100% - 48px)}") for limiter in result.wide_text_width_overwide_limiters)
+
+
+def test_a_container_within_the_cap_with_full_bleed_background_is_not_overwide(run_dir: Path) -> None:
+    text = "Lorem ipsum dolor sit amet consectetur. " * 30
+    band = f'<section class="band" style="min-height:200px"><div class="container"><h2>Band</h2><p>{text}</p></div></section>'
+    css = ".container{width:min(1440px,100% - 48px);margin-inline:auto}.band{background:#123;color:#fff;width:100%}"
+    page = f'<!DOCTYPE html><html><head><style>{css}</style></head><body style="margin:0"><main>{band}{band}</main></body></html>'
+    result = _evaluate(page, run_dir, run_dir / ".browser_tmp", asset_root=run_dir)
+
+    assert result.wide_text_width_overwide == 0
+    assert result.wide_text_width_overwide_limiters == []
+
+
+def _padded_section_page(padding: str) -> str:
+    text = "Lorem ipsum dolor sit amet consectetur. " * 30
+    section = f'<section style="min-height:200px;padding:{padding}"><p>{text}</p></section>'
+    return f'<!DOCTYPE html><html><body style="margin:0"><main>{section}{section}</main></body></html>'
+
+
+def test_section_direct_text_with_large_inline_padding_is_measured_by_its_content_box(run_dir: Path) -> None:
+    result = _evaluate(_padded_section_page("40px 15%"), run_dir, run_dir / ".browser_tmp", asset_root=run_dir)
+
+    assert 1330 <= result.wide_text_width_median <= 1350
+    assert result.wide_text_width_overwide == 0
+    assert result.wide_text_width_overwide_limiters == []
+
+
+def test_section_direct_text_with_padding_0_30_percent_is_a_narrow_column(run_dir: Path) -> None:
+    result = _evaluate(_padded_section_page("0 30%"), run_dir, run_dir / ".browser_tmp", asset_root=run_dir)
+
+    assert 760 <= result.wide_text_width_median <= 780
+    assert result.wide_text_width_limiters == ["section[style] {padding: 0px 30%} = 768px"]
+
+
+def test_with_fewer_than_three_sections_the_widest_one_is_the_measured_width(run_dir: Path) -> None:
+    page = f'<!DOCTYPE html><html><body style="margin:0"><main>{_narrow_section(600)}{_narrow_section(1280)}</main></body></html>'
+    result = _evaluate(page, run_dir, run_dir / ".browser_tmp", asset_root=run_dir)
+
+    assert 1250 <= result.wide_text_width_median <= 1290
+
+
+def test_repair_style_blocks_and_font_sheets_do_not_count_as_stylesheet_rules(run_dir: Path) -> None:
+    html = '<!DOCTYPE html><html><head><style data-wra-repair="skeleton">body{margin:0}.a{color:red}</style><style>@font-face{font-family:X;src:local(Arial)}</style></head><body><p>hi</p></body></html>'
+    result = _evaluate(html, run_dir, run_dir / ".browser_tmp", asset_root=run_dir)
+
+    assert result.viewports[0].stylesheet_rule_count == 0
+
+
 def test_nav_and_fixed_elements_do_not_widen_the_text_width(run_dir: Path) -> None:
     ends = '<span>Left end</span><span>Right end</span>'
     nav = f'<nav style="display:flex;justify-content:space-between">{ends}</nav>'

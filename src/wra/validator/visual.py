@@ -30,8 +30,11 @@ JS_DISABLED_CONTENT_PREFIX = "Hidden without JavaScript:"
 _JS_OFF_HIDDEN_MIN_CHARS = 200
 _JS_OFF_HIDDEN_MIN_RATIO = 0.4
 WIDE_TEXT_WIDTH_PREFIX = "Narrow text column:"
-_WIDE_TEXT_WIDTH_THRESHOLD = 600
+OVERWIDE_CONTENT_PREFIX = "Overwide content column:"
+_WIDE_TEXT_VIEWPORT_WIDTH = 1920
+_WIDE_TEXT_WIDTH_RATIO = 0.5
 _SEVERE_CONTRAST_RATIO = 3.0
+_FONT_HOSTS = ("fonts.googleapis.com", "fonts.gstatic.com")
 _ICON_NAME_TOKENS = {"icon", "icons", "ico", "favicon", "sprite", "sprites"}
 # Desktop viewports only: a normally laid-out page's first screen uses most
 # of the viewport width; a collapsed multi-column layout that pushes
@@ -64,17 +67,17 @@ class _StyleParser(HTMLParser):
             self.inline_styled_elements += 1
         if tag == "link":
             rel = (attr_dict.get("rel") or "").lower().split()
-            if "stylesheet" in rel:
+            if "stylesheet" in rel and not any(host in (attr_dict.get("href") or "") for host in _FONT_HOSTS):
                 self.has_stylesheet_link = True
         elif tag == "style":
-            self._in_style = True
+            self._in_style = "data-wra-repair" not in attr_dict
 
     def handle_endtag(self, tag: str) -> None:
         if tag == "style":
             self._in_style = False
 
     def handle_data(self, data: str) -> None:
-        if self._in_style and data.strip():
+        if self._in_style and re.sub(r"/\*.*?(?:\*/|$)", "", data, flags=re.DOTALL).strip():
             self.has_style_content = True
 
 
@@ -432,17 +435,31 @@ def find_occluded_text_defects(browser_result: BrowserEvaluationResult | None) -
 
 
 def find_wide_text_width_defects(browser_result: BrowserEvaluationResult | None) -> list[str]:
-    """Report a narrow text column at a 1920px-wide viewport.
+    """Report a narrow layout column at a 1920px-wide viewport.
 
-    Evidence only, not folded into any cap: the median width of each tall section's text and
-    image content is a measured value that the evaluator weighs against the screenshots.
+    The measured value is the median width of the tall sections' layout columns (the boxes
+    around their text and media), or the widest one when there are fewer than 3 sections.
+    Only responsive_design is capped on it, in the evaluator.
     """
     if browser_result is None or not browser_result.enabled:
         return []
     median = browser_result.wide_text_width_median
-    if median is None or median >= _WIDE_TEXT_WIDTH_THRESHOLD:
+    if median is None or median >= _WIDE_TEXT_WIDTH_RATIO * _WIDE_TEXT_VIEWPORT_WIDTH:
         return []
-    return [f"{WIDE_TEXT_WIDTH_PREFIX} at a 1920px-wide viewport the median width of the page's text and image content per section is {median}px, below {_WIDE_TEXT_WIDTH_THRESHOLD}px; on wide screens the body text sits in a narrow column. Measured value, not a verdict: weigh it with the screenshots."]
+    limiters = browser_result.wide_text_width_limiters
+    limited_by = f" The binding rule(s): {'; '.join(limiters)}. Change those exact selectors (remove the ch/rem max-width or widen the track/container), not only the outer container." if limiters else ""
+    return [f"{WIDE_TEXT_WIDTH_PREFIX} at a {_WIDE_TEXT_VIEWPORT_WIDTH}px-wide viewport the section content column is {median}px ({median / _WIDE_TEXT_VIEWPORT_WIDTH:.0%} of the viewport, below {_WIDE_TEXT_WIDTH_RATIO:.0%}), so on wide screens the page sits in a narrow column.{limited_by} Widen section containers to ~min(1280-1440px, 100% - 2*gutter); keep a ch measure only on long running-prose paragraphs, never on containers, grids, card rows or heroes."]
+
+
+def find_overwide_content_defects(browser_result: BrowserEvaluationResult | None) -> list[str]:
+    if browser_result is None or not browser_result.enabled:
+        return []
+    count = browser_result.wide_text_width_overwide
+    if not count:
+        return []
+    limiters = browser_result.wide_text_width_overwide_limiters
+    limited_by = f" The binding rule(s): {'; '.join(limiters)}." if limiters else ""
+    return [f"{OVERWIDE_CONTENT_PREFIX} at a {_WIDE_TEXT_VIEWPORT_WIDTH}px-wide viewport {count} section content column(s) exceed the 1440px container cap.{limited_by} Remove that override so the shared container (at most 1440px) sizes the element; keep full-bleed only for backgrounds."]
 
 
 def find_refinable_browser_defects(browser_result: BrowserEvaluationResult | None) -> list[str]:
@@ -488,7 +505,8 @@ def find_visual_defects(
     that plain page-structure reasoning can miss but a deterministic check cannot.
     """
     findings: list[str] = []
-    if _is_unstyled(html, browser_result):
+    unstyled = _is_unstyled(html, browser_result)
+    if unstyled:
         findings.append(f"{UNSTYLED_PREFIX} the page has no applied CSS (no styled <style> content, no working stylesheet link)")
 
     basenames = _source_image_basenames(features)
@@ -510,6 +528,8 @@ def find_visual_defects(
     findings.extend(find_header_overlap_defects(browser_result))
     findings.extend(find_occluded_text_defects(browser_result))
     findings.extend(find_wide_text_width_defects(browser_result))
+    if not unstyled:
+        findings.extend(find_overwide_content_defects(browser_result))
 
     if findings:
         logger.warning("Visual defects detected: %s", findings)

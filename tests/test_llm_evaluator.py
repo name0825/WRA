@@ -21,7 +21,7 @@ from wra.designer.schema import (
     Typography,
 )
 from wra.evaluator.llm import LLMEvaluator, _extract_shown_text, _is_pure_rewording
-from wra.validator.visual import find_wide_text_width_defects
+from wra.validator.visual import find_overwide_content_defects, find_wide_text_width_defects
 from wra.llm.client import LLMClient
 from wra.llm import context as context_module
 from wra.llm.ollama import LLMTransportError
@@ -1025,13 +1025,49 @@ def test_the_narrow_text_finding_reaches_the_prompt_only_when_flagged(tmp_path):
         return client.calls[0]["prompt"], result
 
     flagged_prompt, flagged_result = run(332)
-    unflagged_prompt, _ = run(800)
+    unflagged_prompt, unflagged_result = run(1280)
+
+    assert unflagged_result.responsive_design.score == 8.0
 
     assert "Narrow text column:" in flagged_prompt
     assert "wide_text_width_median" not in flagged_prompt
-    assert flagged_result.overall_score == 8
+    assert flagged_result.responsive_design.score == 6.5
     assert "Narrow text column:" not in unflagged_prompt
     assert "wide_text_width_median" not in unflagged_prompt
+    assert "wide_text_width_limiters" not in unflagged_prompt
+
+
+def test_narrow_text_finding_caps_responsive_design_only(tmp_path):
+    prompt_path = tmp_path / "system.md"
+    prompt_path.write_text("Evaluate this page.", encoding="utf-8")
+    client = FakeLLMClient(RuntimeError("unused"), _evaluation_response())
+    evaluator = LLMEvaluator(client, "evaluator-model", prompt_path=prompt_path, min_num_ctx=1000, max_num_ctx=32768, ceiling_num_ctx=32768, max_retries=1, growth_power=2.0)
+    browser_result = BrowserEvaluationResult(enabled=True, wide_text_width_median=704, wide_text_width_limiters=["div.container max-width 704px"])
+
+    result = evaluator.evaluate(FeatureModel(), make_spec(), "<html></html>", browser_result=browser_result, visual_findings=find_wide_text_width_defects(browser_result))
+
+    assert result.responsive_design.score == 6.5
+    assert "Narrow text column:" in result.responsive_design.feedback
+    assert "div.container max-width 704px" in result.responsive_design.feedback
+    assert result.visual_hierarchy.score == 8.0
+    assert result.readability.score == 8.0
+    assert result.content_preservation.score == 8.0
+
+
+def test_overwide_content_finding_caps_responsive_design_only(tmp_path):
+    prompt_path = tmp_path / "system.md"
+    prompt_path.write_text("Evaluate this page.", encoding="utf-8")
+    client = FakeLLMClient(RuntimeError("unused"), _evaluation_response())
+    evaluator = LLMEvaluator(client, "evaluator-model", prompt_path=prompt_path, min_num_ctx=1000, max_num_ctx=32768, ceiling_num_ctx=32768, max_retries=1, growth_power=2.0)
+    browser_result = BrowserEvaluationResult(enabled=True, wide_text_width_median=1888, wide_text_width_overwide=1, wide_text_width_overwide_limiters=[".hero-inner {width: 100%} = 1888px"])
+
+    result = evaluator.evaluate(FeatureModel(), make_spec(), "<html></html>", browser_result=browser_result, visual_findings=find_overwide_content_defects(browser_result))
+
+    assert result.responsive_design.score == 6.5
+    assert "Overwide content column:" in result.responsive_design.feedback
+    assert "wide_text_width_overwide" not in client.calls[0]["prompt"]
+    assert result.visual_hierarchy.score == 8.0
+    assert result.readability.score == 8.0
 
 
 def test_the_craft_measurement_is_not_in_the_evaluation_payload(tmp_path):
