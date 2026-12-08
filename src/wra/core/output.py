@@ -1,12 +1,15 @@
-from collections.abc import Mapping, Sequence
-from dataclasses import asdict, dataclass
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import asdict, dataclass, replace
 import json
 from pathlib import Path
 import logging
-import re
 import shutil
 from statistics import fmean
 from typing import Any
+from urllib.parse import quote
+
+from wra.core.asset_urls import rewrite_asset_urls
+from wra.core.publication import PUBLICATIONS, export_page, recover_publication, replace_text, snapshot_page
 
 logger = logging.getLogger(__name__)
 
@@ -17,31 +20,16 @@ ITERATIONS_DIRECTORY = "iterations"
 # resolves from the run directory itself. A copy saved deeper in the tree needs
 # the same media reached by a longer path, and rewriting the reference beats
 # duplicating a megabyte of images into every iteration.
-_SRCSET_RE = re.compile(r"""(srcset\s*=\s*)(["'])([^"']*)\2""", re.I)
-
-
 def reroot_assets(html: str, prefix: str, asset_directory: str = "assets") -> str:
     """Point every `<asset_directory>/...` reference at the run directory from `prefix` deep."""
     if not prefix:
         return html
-    asset_root = f"{asset_directory}/"
-    escaped = re.escape(asset_root)
-    attribute_re = re.compile(rf"""((?:src|href|poster|data-src)\s*=\s*["'])({escaped})""", re.I)
-    url_re = re.compile(rf"""(url\(\s*["']?)({escaped})""", re.I)
+    roots = (asset_directory.casefold() + "/", quote(asset_directory).casefold() + "/")
 
-    def prefix_srcset(match: re.Match[str]) -> str:
-        candidates = []
-        for candidate in match.group(3).split(","):
-            piece = candidate.strip()
-            if piece.startswith(asset_root):
-                piece = prefix + piece
-            if piece:
-                candidates.append(piece)
-        return f"{match.group(1)}{match.group(2)}{', '.join(candidates)}{match.group(2)}"
+    def prefix_url(url: str) -> str | None:
+        return prefix + url if url.casefold().startswith(roots) else None
 
-    html = attribute_re.sub(lambda match: match.group(1) + prefix + match.group(2), html)
-    html = url_re.sub(lambda match: match.group(1) + prefix + match.group(2), html)
-    return _SRCSET_RE.sub(prefix_srcset, html)
+    return rewrite_asset_urls(html, prefix_url, rewrite_css=prefix_url)
 
 
 @dataclass(frozen=True)
@@ -57,12 +45,13 @@ class IterationOutput:
 
 @dataclass
 class _Best:
-    iteration: int
+    iteration: int | None
     score: float | None
     html: str
     browser_source: Path | None
     floor_violations: list[str] | None = None
     evaluation_stale: bool = False
+    publication: str | None = None
 
 
 def outranks(score: float | None, violations: int, best_score: float | None, best_violations: int) -> bool:
@@ -88,7 +77,7 @@ def _site_entries(history: Mapping[int, Mapping[str, _Best]], slugs: Sequence[st
     return entries
 
 
-def select_site_iteration(history: Mapping[int, Mapping[str, _Best]], slugs: Sequence[str]) -> int | None:
+def select_site_iteration(history: Mapping[int, Mapping[str, _Best]], slugs: Sequence[str], shared_findings: Mapping[int, Sequence[str]] | None = None) -> int | None:
     """The iteration whose pages, taken together, make the best site: fewest unmet floors, then highest mean score, then highest lowest score, then earliest."""
     if len(slugs) < 2:
         return None
@@ -99,7 +88,7 @@ def select_site_iteration(history: Mapping[int, Mapping[str, _Best]], slugs: Seq
         if entries is None:
             continue
         scores = [entry.score for entry in entries.values()]
-        key = (sum(len(entry.floor_violations or ()) for entry in entries.values()), -fmean(scores), -min(scores), iteration)
+        key = (sum(len(entry.floor_violations or ()) for entry in entries.values()), len((shared_findings or {}).get(iteration, ())), -fmean(scores), -min(scores), iteration)
         if chosen_key is None or key < chosen_key:
             chosen, chosen_key = iteration, key
     return chosen
@@ -117,7 +106,7 @@ class OutputManager:
             data/<slug>/           that iteration's design, scores, and validation
     """
 
-    def __init__(self, run_dir: str | Path, save_mode: str, asset_directory: str = "assets") -> None:
+    def __init__(self, run_dir: str | Path, save_mode: str, asset_directory: str = "assets", shared_source_validator: Callable[[Mapping[str, str]], Sequence[str]] | None = None) -> None:
         if save_mode not in {"all", "best"}:
             raise ValueError("output.save_mode must be 'all' or 'best'")
         self.run_dir = Path(run_dir)
@@ -127,7 +116,9 @@ class OutputManager:
         self._history: dict[int, dict[str, _Best]] = {}
         self._site: int | None = None
         self._completed = False
-        self._site_pages: dict[str, _Best] = {}
+        self._published: dict[str, _Best] = {}
+        self.shared_source_validator = shared_source_validator
+        self._shared_findings: dict[int, Sequence[str]] = {}
         self._order: list[str] = []
         self._failed: dict[str, str] = {}
         logger.debug("Output manager initialized: run_dir=%s save_mode=%s", self.run_dir, save_mode)
@@ -189,10 +180,10 @@ class OutputManager:
         # It must not replace a scored page: `_publish` writes the best straight
         # to the run root, so accepting it overwrites the good page with a
         # broken one -- and disagrees with the loop, which keeps the old best.
-        if score is not None:
+        if score is not None and adoptable:
             entry = _Best(iteration=iteration, score=score, html=html, browser_source=self._browser_source(browser), floor_violations=list(floor_violations) if floor_violations is not None else None)
             self._history.setdefault(iteration, {})[slug] = entry
-            if best is None or adoptable and outranks(score, len(floor_violations or ()), best.score, len(best.floor_violations or ())):
+            if best is None or outranks(score, len(floor_violations or ()), best.score, len(best.floor_violations or ())):
                 self._best[slug] = entry
                 logger.info("New best iteration for page '%s': iteration=%d score=%s", slug, iteration, score)
                 # Publish now rather than at the end of the run. Termination is
@@ -219,6 +210,9 @@ class OutputManager:
         current = self._current(slug)
         return current.iteration if current is not None else None
 
+    def shared_findings(self, iteration: int) -> Sequence[str]:
+        return self._shared_findings.get(iteration, ())
+
     def complete_iteration(self, iteration: int) -> None:
         """Choose the one iteration the whole site is published from, once every page has had its turn.
 
@@ -229,48 +223,74 @@ class OutputManager:
         self._completed = True
         if len(self._order) < 2:
             return
-        chosen = select_site_iteration(self._history, self._order)
+        if self.shared_source_validator is not None:
+            entries = _site_entries(self._history, self._order, iteration)
+            if entries is not None:
+                self._shared_findings[iteration] = self.shared_source_validator({slug: entry.html for slug, entry in entries.items()})
+        chosen = select_site_iteration(self._history, self._order, self._shared_findings)
         if chosen is None or chosen == self._site:
             return
-        self._site = chosen
-        self._site_pages = _site_entries(self._history, self._order, chosen)
         logger.info("Site iteration after iteration %d: %d", iteration, chosen)
-        for slug in self._order:
-            self._write_page(slug)
-        self.write_result()
+        self._commit(_site_entries(self._history, self._order, chosen), chosen)
 
     def _current(self, slug: str) -> _Best | None:
-        return self._site_pages.get(slug) or self._best.get(slug)
+        return self._published.get(slug) if self._site is not None else self._best.get(slug)
 
     def _publish(self, slug: str, fallback_html: str | None = None) -> Path:
         """Write a page's current best to the run root, with the run summary."""
-        final_path = self._write_page(slug, fallback_html)
-        self.write_result()
-        return final_path
-
-    def _write_page(self, slug: str, fallback_html: str | None = None) -> Path:
         best = self._current(slug)
-        html = best.html if best is not None else fallback_html
-        if html is None:
-            raise ValueError(f"No HTML result is available to finalize for page '{slug}'")
-        final_path = self.run_dir / f"{slug}.html"
-        # Written beside `assets/`, so its references need no rerooting.
-        final_path.write_text(html, encoding="utf-8")
-        if best is not None:
-            browser_dir = self.page_data_dir(slug) / "browser"
-            if browser_dir.exists():
-                shutil.rmtree(browser_dir)
-            if best.browser_source is not None:
-                browser_dir.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copytree(best.browser_source, browser_dir)
-        return final_path
+        if best is None:
+            if fallback_html is None:
+                raise ValueError(f"No HTML result is available to finalize for page '{slug}'")
+            best = _Best(None, None, fallback_html, None)
+        self._commit({**self._published, slug: best}, self._site)
+        return self.run_dir / f"{slug}.html"
+
+    def _commit(self, pages: dict[str, _Best], site: int | None) -> None:
+        changed = {slug: entry for slug, entry in pages.items() if self._published.get(slug) is not entry}
+        if not changed and site == self._site:
+            return
+        previous, previous_site = self._published, self._site
+        multi = len(self._order) > 1
+        pending = self.run_dir / PUBLICATIONS / ".pending"
+        if multi:
+            recover_publication(self.run_dir)
+        for slug, entry in changed.items():
+            if multi:
+                if entry.publication is None:
+                    entry.publication = snapshot_page(self.run_dir, slug, entry.html, entry.browser_source)
+            else:
+                replace_text(self.run_dir / f"{slug}.html", entry.html)
+                browser_dir = self.page_data_dir(slug) / "browser"
+                if browser_dir.exists():
+                    shutil.rmtree(browser_dir)
+                if entry.browser_source is not None:
+                    browser_dir.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copytree(entry.browser_source, browser_dir)
+        if multi and changed:
+            pending.touch()
+        self._published, self._site = pages, site
+        try:
+            self.write_result()
+        except BaseException:
+            self._published, self._site = previous, previous_site
+            raise
+        if multi and changed:
+            for slug, entry in changed.items():
+                export_page(self.run_dir, slug, entry.publication)
+            pending.unlink()
 
     def replace_best_html(self, slug: str, html: str, floor_violations: Sequence[str]) -> None:
         best = self._current(slug)
         if best is not None:
-            best.html = html
-            best.floor_violations = list(floor_violations)
-            best.evaluation_stale = True
+            repaired = replace(best, html=html, floor_violations=list(floor_violations), evaluation_stale=True, publication=None)
+            if self._site is None:
+                self._best[slug] = repaired
+            else:
+                pages = {**self._published, slug: repaired}
+                if self.shared_source_validator is not None:
+                    self._shared_findings[self._site] = self.shared_source_validator({key: entry.html for key, entry in pages.items()})
+                self._commit(pages, self._site)
 
     def finalize(self, slug: str, fallback_html: str | None = None) -> Path:
         final_path = self._publish(slug, fallback_html=fallback_html)
@@ -283,8 +303,10 @@ class OutputManager:
         order = self._order or list(self._best)
         pages = {}
         for slug in order:
-            best = self._current(slug)
+            best = self._published.get(slug)
             pages[slug] = {"best_iteration": best.iteration if best else None, "best_score": best.score if best else None}
+            if best is not None and best.publication is not None:
+                pages[slug]["publication"] = best.publication
             if best is not None and best.floor_violations is not None:
                 pages[slug]["floor_met"] = not best.floor_violations
                 pages[slug]["floor_violations"] = list(best.floor_violations)
@@ -309,6 +331,8 @@ class OutputManager:
             result["best_iteration"] = self._site
             result["best_score"] = fmean(scores)
             result["min_score"] = min(scores)
+            if self.shared_source_validator is not None:
+                result["shared_source_findings"] = list(self._shared_findings[self._site])
             if all("floor_met" in page for page in pages.values()):
                 result["floor_met"] = all(page["floor_met"] for page in pages.values())
             if any(page.get("evaluation_stale") for page in pages.values()):
@@ -318,7 +342,7 @@ class OutputManager:
                 result["floor_met"] = pages[entry]["floor_met"]
             if entry and pages[entry].get("evaluation_stale"):
                 result["evaluation_stale"] = True
-        self._write_json(path, result)
+        replace_text(path, json.dumps(result, ensure_ascii=False, indent=2))
         return path
 
     @staticmethod

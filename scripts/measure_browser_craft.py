@@ -2,6 +2,7 @@ import argparse
 import json
 import shutil
 import sys
+import tempfile
 from collections import Counter
 from pathlib import Path
 
@@ -12,25 +13,43 @@ from wra.browser.framework_cache import DEFAULT_CACHE_DIR
 from wra.browser.guard import launch_guarded
 from wra.browser.craft_measure import measure_craft
 from wra.core.config import load_config
+from wra.core.publication import is_slug, published_html_path
 from wra.validator.visual import find_refinable_browser_defects
 from wra.browser.models import BrowserEvaluationResult
 
-PREVIEW_NAME = ".craft_preview.html"
-CACHE_DIRNAME = ".craft_frameworks"
 TIMEOUT_MS = 10000
 
 
-def _html_files(run_dir: Path, include_iterations: bool) -> list[Path]:
-    files = [run_dir / "index.html"] if (run_dir / "index.html").is_file() else []
+def _html_files(run_dir: Path, include_iterations: bool, index_only: bool = False) -> list[tuple[Path, Path]]:
+    result_path = run_dir / "result.json"
+    try:
+        raw_manifest = json.loads(result_path.read_text(encoding="utf-8")) if result_path.is_file() else None
+    except (OSError, ValueError) as exc:
+        print(f"{run_dir.name}: could not read result.json: {exc}", file=sys.stderr)
+        raw_manifest = None
+    manifest = raw_manifest if isinstance(raw_manifest, dict) else {}
+    pages = manifest.get("pages")
+    if not isinstance(pages, dict) or not pages:
+        pages = {path.stem: None for path in sorted(run_dir.glob("*.html")) if is_slug(path.stem)}
+    entry = manifest.get("entry", "index")
+    files = []
+    for slug, page in pages.items():
+        if index_only and slug != entry:
+            continue
+        path = published_html_path(run_dir, slug, page)
+        if path is not None and path.is_file():
+            files.append((path, run_dir / f"{slug}.html"))
     if include_iterations:
-        files += sorted(run_dir.glob("iterations/iter*/*.html"))
+        files.extend((path, path) for path in sorted(run_dir.glob("iterations/iter*/*.html")))
     return files
 
 
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("runs", nargs="*", type=Path)
-    parser.add_argument("--index-only", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--index-only", action="store_true")
+    mode.add_argument("--final-only", action="store_true")
     args = parser.parse_args()
     skipped: list[str] = []
     frameworks = load_config().frameworks
@@ -43,12 +62,14 @@ def main() -> int:
         browser = launch_guarded(playwright)
         try:
             for run_dir in runs:
-                for html_file in _html_files(run_dir, not args.index_only):
-                    preview = run_dir / PREVIEW_NAME
-                    label = f"{run_dir.name}/{html_file.relative_to(run_dir).as_posix()}"
+                for html_file, logical_path in _html_files(run_dir, not (args.index_only or args.final_only), args.index_only):
+                    label = f"{run_dir.name}/{logical_path.relative_to(run_dir).as_posix()}"
+                    with tempfile.NamedTemporaryFile(dir=logical_path.parent, prefix=".craft_", suffix=".html", delete=False) as handle:
+                        preview = Path(handle.name)
+                    cache = preview.with_suffix("")
                     try:
                         try:
-                            html = _localize_framework_cdns(html_file.read_text(encoding="utf-8"), frameworks, DEFAULT_CACHE_DIR, run_dir, CACHE_DIRNAME)
+                            html = _localize_framework_cdns(html_file.read_text(encoding="utf-8"), frameworks, DEFAULT_CACHE_DIR, logical_path.parent, cache.name)
                         except Exception as exc:
                             print(json.dumps({"file": label, "skipped_cdn": str(exc)[:200]}, ensure_ascii=False), flush=True)
                             skipped.append(label)
@@ -57,7 +78,7 @@ def main() -> int:
                         craft = measure_craft(browser, preview.resolve().as_uri(), run_dir.resolve(), TIMEOUT_MS)
                     finally:
                         preview.unlink(missing_ok=True)
-                        shutil.rmtree(run_dir / CACHE_DIRNAME, ignore_errors=True)
+                        shutil.rmtree(cache, ignore_errors=True)
                     print(json.dumps({"file": label, "craft": craft.model_dump(mode="json") if craft else None}, ensure_ascii=False), flush=True)
                     if craft is None:
                         continue

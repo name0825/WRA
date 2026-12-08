@@ -27,7 +27,7 @@ class BrowserConfig(BaseModel):
         for viewport in viewports:
             key = viewport.name.casefold()
             if key in seen:
-                raise ValueError(f"browser.viewports names must be unique (screenshots are saved by name): {viewport.name!r}")
+                raise ValueError(f"browser.viewports names must be unique: {viewport.name!r}")
             seen.add(key)
         return viewports
 

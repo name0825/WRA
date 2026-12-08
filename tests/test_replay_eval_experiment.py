@@ -224,6 +224,9 @@ def test_discover_items_keeps_every_page_of_an_iteration(tmp_path, monkeypatch):
     monkeypatch.setattr(replay, "ROOT", tmp_path)
     items = replay.discover_items()
     assert sorted(item["page"] for item in items) == ["about", "index"]
+    browser = replay.load_replay_browser(items[0]["data_dir"])
+    assert [viewport.name for viewport in browser.viewports] == list(replay.VIEWPORTS)
+    assert all((viewport.width, viewport.height) == (10, 10) for viewport in browser.viewports)
 
 
 def test_half_cache_does_not_collide_across_pages(tmp_path, monkeypatch):

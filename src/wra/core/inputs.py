@@ -9,8 +9,10 @@ import re
 import shutil
 from urllib.parse import quote, unquote
 
+from wra.core.asset_urls import rewrite_asset_urls
 from wra.core.brief import BriefDirectives, parse_brief_directives, parse_brief_records
 from wra.core.models import RecordSection
+from wra.core.publication import WINDOWS_DEVICE_NAMES
 
 logger = logging.getLogger(__name__)
 
@@ -22,8 +24,6 @@ BRIEF_EXTENSIONS = {".md", ".txt", ".yaml", ".yml"}
 IGNORED_DIRECTORIES = {".git", "node_modules", "__pycache__", ".cache", ".idea", ".vscode"}
 
 _ENTRY_PREFERENCE = ("index.html", "index.htm", "input.html")
-_URL_ATTRIBUTE_RE = re.compile(r"""(\b(?:src|href|poster|data-src)\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))""", re.I)
-_SRCSET_RE = re.compile(r"""(\bsrcset\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))""", re.I)
 _CSS_URL_RE = re.compile(r"""(url\(\s*)(["']?)([^"')]+)\2(\s*\))""", re.I)
 _CSS_IMPORT_RE = re.compile(r"""(@import\s+)(["'])([^"']+)\2""", re.I)
 _STYLE_BLOCK_RE = re.compile(r"<style\b[^>]*>(.*?)</style>", re.I | re.S)
@@ -116,7 +116,7 @@ def _is_ignored(path: Path, root: Path) -> bool:
 def _slug_for(relative: str) -> str:
     stem = re.sub(r"\.html?$", "", relative, flags=re.I)
     slug = re.sub(r"[^A-Za-z0-9]+", "-", stem).strip("-").lower()
-    return slug or "page"
+    return f"page-{slug}" if slug in WINDOWS_DEVICE_NAMES else slug or "page"
 
 
 def _unique_slugs(relatives: list[str]) -> dict[str, str]:
@@ -329,38 +329,13 @@ def _rewrite_css_urls(text: str, asset_map: dict[str, str], base: str, start: st
     return _CSS_IMPORT_RE.sub(replace_import, _CSS_URL_RE.sub(replace_url, text))
 
 
-def _attribute_value(match: re.Match[str]) -> tuple[str, str]:
-    for quote_mark, group in (('"', 2), ("'", 3), ("", 4)):
-        if match.group(group) is not None:
-            return quote_mark, match.group(group)
-    return "", ""
-
-
 def rewrite_asset_paths(html: str, asset_map: dict[str, str], page_map: dict[str, str] | None = None, source: str = "", delivered: frozenset[str] = frozenset()) -> str:
     """Point every local asset and page reference at its delivered output path."""
     combined = dict(asset_map)
     combined.update(page_map or {})
     base = posixpath.dirname(source.replace("\\", "/"))
 
-    def replace_attribute(match: re.Match[str]) -> str:
-        quote_mark, value = _attribute_value(match)
-        target = _mapped(value, combined, base, None, delivered)
-        return f"{match.group(1)}{quote_mark}{target}{quote_mark}" if target else match.group(0)
-
-    def replace_srcset(match: re.Match[str]) -> str:
-        quote_mark, value = _attribute_value(match)
-        parts = []
-        for candidate in value.split(","):
-            piece = candidate.strip()
-            if not piece:
-                continue
-            url, _, descriptor = piece.partition(" ")
-            target = _mapped(url, combined, base, None, delivered)
-            parts.append(f"{target or url} {descriptor}".strip())
-        return f"{match.group(1)}{quote_mark}{', '.join(parts)}{quote_mark}"
-
-    html = _URL_ATTRIBUTE_RE.sub(replace_attribute, html)
-    html = _SRCSET_RE.sub(replace_srcset, html)
+    html = rewrite_asset_urls(html, lambda url: _mapped(url, combined, base, None, delivered))
     return _rewrite_css_urls(html, combined, base, None, delivered)
 
 

@@ -37,7 +37,6 @@ def test_keeps_only_high_severity_defects(tmp_path) -> None:
     response = json.dumps({"defects": [
         {"viewport": "desktop", "kind": "unreadable_text", "description": "Card titles are dark blue on navy.", "severity": "high"},
         {"viewport": "mobile", "kind": "empty_gap", "description": "Slightly loose spacing.", "severity": "low"},
-        {"viewport": "desktop", "kind": "made_up", "description": "Unknown kind.", "severity": "high"},
     ]})
     client = FakeClient(response)
     browser = _browser()
@@ -63,6 +62,20 @@ def test_a_client_error_fails_soft(tmp_path, caplog) -> None:
 def test_unparseable_output_fails_soft(tmp_path) -> None:
     assert _inspector(tmp_path, FakeClient("not json")).inspect(_browser(), "<html></html>", model="vision-model") == []
     assert _inspector(tmp_path, FakeClient("[1, 2]")).inspect(_browser(), "<html></html>", model="vision-model") == []
+
+
+def test_incomplete_screenshots_and_malformed_defects_mark_inspection_failed(tmp_path) -> None:
+    client = FakeClient('{"defects": {}}')
+    inspector = _inspector(tmp_path, client)
+    browser = _browser()
+    browser.viewports[0].screenshot_path = None
+    assert inspector.inspect(browser, "", model="vision-model") == []
+    assert inspector.last_check_failed
+    assert client.calls == []
+
+    assert inspector.inspect(_browser(), "", model="vision-model") == []
+    assert inspector.last_check_failed
+    assert len(client.calls) == 2
 
 
 class SequenceClient(FakeClient):

@@ -1,3 +1,4 @@
+from collections import Counter
 from dataclasses import dataclass, replace
 from itertools import zip_longest
 from pathlib import Path
@@ -30,6 +31,7 @@ class SourcePage:
     html: str
     features: FeatureModel
     staging_dir: Path
+    fact_source_html: str | None = None
 
     def summary(self) -> dict:
         """The compact description the site planner reads."""
@@ -73,6 +75,8 @@ class PreparedPage:
     # be held against that one page; with several pages each carries a share.
     brief: str = ""
     directives: BriefDirectives | None = None
+    fact_source_html: str | None = None
+    shared_fact_sources: tuple[tuple[str, str, FeatureModel], ...] = ()
 
     @property
     def site_path(self) -> Path:
@@ -337,7 +341,7 @@ class InputPreparer:
         logger.info("Analyzing source page: relative=%s slug=%s", page.relative, page.slug)
 
         features = self._analyzer.analyze(html)
-        features = self._augment_from_dom(bundle, page, page_map, html, features, asset_infos, run_root)
+        features, dom_html = self._augment_from_dom(bundle, page, page_map, html, features, asset_infos, run_root)
         features.source_assets = SourceAssets(
             styles=build_style_digest(collect_css(bundle, page, self._config.input.max_css_bytes)),
             scripts=build_script_digest(collect_js(bundle, page, self._config.input.max_js_bytes)),
@@ -345,9 +349,10 @@ class InputPreparer:
             impression=self._page_impression(html, run_root, staging_dir, page.slug),
         )
         logger.info("Source assets attached: page=%s json_chars=%d", page.slug, len(features.source_assets.model_dump_json()))
-        return SourcePage(slug=page.slug, relative=page.relative, html=html, features=features, staging_dir=staging_dir)
+        fact_source_html = f"{html}\n{dom_html}" if dom_html and dom_html != html else None
+        return SourcePage(slug=page.slug, relative=page.relative, html=html, features=features, staging_dir=staging_dir, fact_source_html=fact_source_html)
 
-    def _augment_from_dom(self, bundle, page: InputPage, page_map, html: str, features: FeatureModel, asset_infos, run_root: Path) -> FeatureModel:
+    def _augment_from_dom(self, bundle, page: InputPage, page_map, html: str, features: FeatureModel, asset_infos, run_root: Path) -> tuple[FeatureModel, str | None]:
         """Append what the page's scripts build in the browser to a thin static analysis."""
         settings = self._config.input
         if not settings.augment_rendered_dom or not needs_dom_augmentation(html, features, settings.augment_min_text_chars):
@@ -355,12 +360,12 @@ class InputPreparer:
                 "DOM augmentation not triggered: page=%s enabled=%s chars=%d scripts=%s",
                 page.slug, settings.augment_rendered_dom, sum(len(text) for text in features.content.text), has_executable_script(html),
             )
-            return features
+            return features, None
         try:
             dom_html = render_source_dom(html, run_root, self._config.browser)
             if dom_html is None:
                 logger.warning("DOM augmentation unavailable, keeping static result: page=%s", page.slug)
-                return features
+                return features, None
             delivered = frozenset(value.lower() for value in (*bundle.render_map.values(), *page_map.values()))
             dom_html = rewrite_asset_paths(dom_html, bundle.render_map, page_map, page.relative, delivered)
             extract = getattr(self._analyzer, "extract", self._analyzer.analyze)
@@ -369,9 +374,9 @@ class InputPreparer:
             added = merge_rendered_dom(merged, dom, {info.path for info in asset_infos})
         except Exception as exc:
             logger.warning("DOM augmentation failed, keeping static result: page=%s error=%s", page.slug, exc)
-            return features
+            return features, None
         logger.info("DOM augmentation applied: page=%s added=%d", page.slug, added)
-        return merged
+        return merged, dom_html
 
     def _plan_site(self, sources: list[SourcePage]) -> SitePlan:
         """Let the planner reshape the page set, but only where that is allowed."""
@@ -394,6 +399,7 @@ class InputPreparer:
 
     def _materialize(self, plan: SitePlan, sources: list[SourcePage], root: Path) -> list[PreparedPage]:
         by_slug = {source.slug: source for source in sources}
+        uses = Counter(slug for page in plan.pages for slug in set(page.sources))
         link_map = self._link_map(plan)
         prepared: list[PreparedPage] = []
         for index, planned in enumerate(plan.pages):
@@ -403,17 +409,24 @@ class InputPreparer:
             self._place_source_artifacts(planned, page_sources, data_dir)
             features = merge_feature_models([source.features for source in page_sources], planned.title)
             retarget_links(features, link_map)
+            original = "\n".join(source.html for source in page_sources)
+            fact_sources = [(source.slug, source.fact_source_html or source.html) for source in page_sources]
+            fact_html = "\n".join(html for slug, html in fact_sources if uses[slug] == 1)
+            if fact_html != page_sources[0].html:
+                (data_dir / "fact_source.html").write_text(fact_html, encoding="utf-8")
             logger.info("Output page ready: slug=%s entry=%s sources=%s", planned.slug, index == 0, planned.sources)
             prepared.append(PreparedPage(
                 slug=planned.slug,
                 relative=page_sources[0].relative,
-                html="\n".join(source.html for source in page_sources),
+                html=original,
                 features=features,
                 run_root=root,
                 data_dir=data_dir,
                 is_entry=index == 0,
                 sources=tuple(planned.sources),
                 content_focus=planned.content_focus,
+                fact_source_html=fact_html if fact_html != original else None,
+                shared_fact_sources=tuple((slug, html, by_slug[slug].features) for slug, html in fact_sources if uses[slug] > 1),
             ))
         return prepared
 

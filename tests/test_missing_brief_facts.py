@@ -38,6 +38,14 @@ def test_a_dropped_date_carries_the_whole_brief_entry_it_came_from() -> None:
     assert "Home Lab" in by_fact["Proxmox"]
 
 
+def test_a_brief_url_requires_its_destination_fragment() -> None:
+    brief = "Hours https://example.org/guide#hours"
+    wrong = '<a href="https://example.org/guide#faq">Hours</a>'
+    correct = '<a href="https://example.org/guide#hours">Hours</a>'
+    assert any("guide#hours" in finding for finding in find_dropped_brief_facts(wrong, brief))
+    assert find_dropped_brief_facts(correct, brief) == []
+
+
 def test_a_spaced_date_in_the_brief_is_located() -> None:
     brief = "## 경력\n- 2022. 03 입사\n"
 

@@ -41,6 +41,17 @@ def test_the_first_result_becomes_the_base() -> None:
     assert state.stalled == 0
 
 
+def test_failed_visual_inspection_cannot_become_best_or_stop_at_the_threshold() -> None:
+    engine = _engine(_config(patience=1))
+    state = _state()
+    result = _result(1, _evaluation(10))
+    result.visual_check_failed = True
+    assert not state.record(result)
+    assert state.best is None
+    assert state.results == {}
+    assert not engine._should_terminate(1, state)
+
+
 def test_a_better_result_replaces_the_base() -> None:
     state = _state()
     state.record(_result(1, _evaluation(7.0)))

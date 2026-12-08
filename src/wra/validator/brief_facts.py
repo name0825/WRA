@@ -2,7 +2,7 @@ import re
 import unicodedata
 from html import escape, unescape
 from typing import NamedTuple
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 
 from wra.validator.dates import find_dropped_dates
 from wra.validator.tokens import extract_visible_text
@@ -17,7 +17,7 @@ _FACT_FINDING_RE = re.compile(rf"^{re.escape(MISSING_BRIEF_FACT_PREFIX)}: (date|
 _URL_RE = re.compile(r"https?://[A-Za-z0-9\-._~:/?#@$&+,;=%!()]+", re.IGNORECASE)
 _URL_TRAILING = ".,;:!*)"
 _ATTR_RE = re.compile(r"""\b(?:alt|title|aria-label|href)\s*=\s*(?:"([^"]*)"|'([^']*)')""", re.IGNORECASE)
-_URL_PARTS_RE = re.compile(r"^https?://(?:www\.)?([^/?#]*)([^?#]*)(?:\?([^#]*))?", re.IGNORECASE | re.DOTALL)
+_URL_PARTS_RE = re.compile(r"^https?://(?:www\.)?([^/?#]*)([^?#]*)(?:\?([^#]*))?(?:#(.*))?$", re.IGNORECASE | re.DOTALL)
 _LINK_ATTR_RE = re.compile(r"""(?<![\w-])(?:href|src)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))""", re.IGNORECASE)
 _ABSOLUTE_RE = re.compile(r"(?:https?:)?//", re.IGNORECASE)
 _SCHEME_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*:(?!\d+(?:[/?#]|$))")
@@ -45,11 +45,27 @@ def _squash(text: str) -> str:
 
 
 def _url_keys(url: str) -> list[str]:
-    match = _URL_PARTS_RE.match(unquote(unescape(url.strip().rstrip(_URL_TRAILING))))
+    match = _URL_PARTS_RE.match(unescape(url.strip().rstrip(_URL_TRAILING)))
     if not match:
         return []
-    base = match.group(1).lower() + match.group(2).rstrip("/")
-    return [base, f"{base}?{match.group(3)}"] if match.group(3) else [base]
+
+    def normalize(component: str) -> str:
+        def normalize_escape(escape: re.Match[str]) -> str:
+            decoded = unquote(escape[0])
+            return decoded if decoded.isascii() and (decoded.isalnum() or decoded in "-._~") else escape[0].upper()
+        escaped = re.sub(r"%[a-f0-9]{2}", normalize_escape, component, flags=re.I)
+        return quote(escaped, safe=":/?@!$&'()*+,;=-._~%[]")
+
+    base = normalize(match[1]).lower() + normalize(match[2]).rstrip("/")
+    query, fragment = (normalize(value or "") for value in match.group(3, 4))
+    keys = [base]
+    if query:
+        keys.append(f"{base}?{query}")
+    if fragment:
+        keys.append(f"{base}#{fragment}")
+        if query:
+            keys.append(f"{base}?{query}#{fragment}")
+    return keys
 
 
 def _url_key(url: str) -> str:

@@ -35,15 +35,15 @@ RUN_LIST_TEMPLATE = """<!doctype html><html lang="ko"><head><meta charset="utf-8
 {% for run in runs %}<tr>
 <td><a href="/run/{{ run.run_id }}">{{ run.run_id }}</a></td>
 <td>{{ run.title }}</td><td>{{ run.site_type }}</td><td>{{ run.slugs|length }}</td><td>{{ run.iterations|length }}</td>
-<td>{{ run.best_iteration if run.best_iteration is not none else '-' }}</td>
-<td>{% if run.best_score is not none %}<span class="badge {{ score_band(run.best_score) }}">{{ '%.2f'|format(run.best_score) }}</span>{% else %}<span class="badge none">-</span>{% endif %}</td>
-<td>{% if run.complete %}<span class="pill">final</span>{% else %}<span class="muted">미완료</span>{% endif %}</td>
+<td>{{ run.site_iteration if run.site_iteration is not none else '-' }}</td>
+<td>{% if run.site_score is not none %}<span class="badge {{ score_band(run.site_score) }}">{{ '%.2f'|format(run.site_score) }}</span>{% if run.site_evaluation_stale %} <span class="muted">수정 전 평가</span>{% endif %}{% else %}<span class="badge none">-</span>{% endif %}</td>
+<td><span class="pill">{{ run.publication_status }}</span></td>
 </tr>{% endfor %}</table>{% endif %}
 </main></body></html>"""
 
 RUN_DETAIL_TEMPLATE = """<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>{{ run.run_id }}</title><style>{{ css }}</style></head>
 <body><header><h1><a href="/">WRA</a> / {{ run.run_id }}</h1>
-<span class="crumb">{{ run.title }} · {{ run.site_type }} · 최고 {{ '%.2f'|format(run.best_score) if run.best_score is not none else '-' }} (반복 {{ run.best_iteration if run.best_iteration is not none else '-' }})</span>
+<span class="crumb">{{ run.title }} · {{ run.site_type }} · 최고 {{ '%.2f'|format(run.best_score) if run.best_score is not none else '-' }} (반복 {{ run.best_iteration if run.best_iteration is not none else '-' }}){% if (run.page_result or {}).get('evaluation_stale') %} · 수정 전 평가{% endif %}</span>
 {% if run.features %}<span class="crumb"><a href="/run/{{ run.run_id }}/features?page={{ run.slug }}">features.json</a></span>{% endif %}</header><main>
 {% if run.slugs|length > 1 %}<p class="muted">페이지: {% for slug in run.slugs %}{% if slug == run.slug %}<strong>{{ slug }}</strong>{% else %}<a href="/run/{{ run.run_id }}?page={{ slug }}">{{ slug }}</a>{% endif %}{% if not loop.last %} · {% endif %}{% endfor %}</p>{% endif %}
 <section><h2>원본 / 최종</h2><div class="frames">

@@ -7,6 +7,7 @@ the same way it tails everything else.
 """
 
 import io
+import logging
 import os
 import signal
 import subprocess
@@ -15,8 +16,12 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from threading import Lock
+from uuid import uuid4
+
+from wra.core.publication import RUN_STATE_ENV, is_slug, recover_publication
 
 DEFAULT_COMMAND = (sys.executable, "-m", "wra.cli")
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -57,11 +62,27 @@ class RunProcess:
 class ProcessManager:
     """Owns the single pipeline child process the console may start."""
 
-    def __init__(self, log_dir: Path, command: list[str] | None = None) -> None:
+    def __init__(self, log_dir: Path, command: list[str] | None = None, *, output_root: Path | None = None) -> None:
         self._log_dir = Path(log_dir)
         self._command = list(command) if command else list(DEFAULT_COMMAND)
         self._lock = Lock()
         self._current: RunProcess | None = None
+        self._output_root = output_root.resolve() if output_root is not None else None
+
+    def _finish(self, current: RunProcess) -> None:
+        current.close_log()
+        marker = current.log_path.with_suffix(".run")
+        if self._output_root is None or not marker.is_file():
+            return
+        try:
+            run_dir = Path(marker.read_text(encoding="utf-8").strip())
+            trusted_roots = {self._output_root, Path("output").resolve()}
+            if run_dir.parent in trusted_roots and is_slug(run_dir.name) and run_dir.name.startswith("run_"):
+                if run_dir.resolve() == run_dir and run_dir.is_dir():
+                    recover_publication(run_dir)
+            marker.unlink()
+        except (OSError, ValueError, KeyError, RuntimeError, TypeError):
+            logger.warning("Could not restore the stopped run's publication exports", exc_info=True)
 
     @property
     def command(self) -> list[str]:
@@ -74,10 +95,11 @@ class ProcessManager:
         Nothing here waits on the child, so an exited process is noticed on the
         next look at it - which is what every console page does.
         """
-        current = self._current
-        if current is not None and not current.running:
-            current.close_log()
-        return current
+        with self._lock:
+            current = self._current
+            if current is not None and not current.running:
+                self._finish(current)
+            return current
 
     @property
     def running(self) -> bool:
@@ -88,16 +110,19 @@ class ProcessManager:
             if self.running:
                 raise RuntimeError("이미 실행 중인 프로세스가 있습니다.")
             if self._current is not None:
-                self._current.close_log()
+                self._finish(self._current)
             self._log_dir.mkdir(parents=True, exist_ok=True)
-            log_path = self._log_dir / f"console_{datetime.now():%Y%m%d_%H%M%S}.log"
-            handle = log_path.open("w", encoding="utf-8", buffering=1)
+            log_path = self._log_dir / f"console_{datetime.now():%Y%m%d_%H%M%S}_{uuid4().hex}.log"
+            handle = log_path.open("x", encoding="utf-8", buffering=1)
+            env = _child_env()
+            if self._output_root is not None:
+                env[RUN_STATE_ENV] = str(log_path.with_suffix(".run"))
             # A child started from the console inherits the server's working
             # directory, which is where the relative config/, input/ and output/
             # paths are resolved from.
             try:
                 popen = subprocess.Popen(self._command, stdout=handle, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                    text=True, encoding="utf-8", errors="replace", env=_child_env(), **_platform_flags())
+                    text=True, encoding="utf-8", errors="replace", env=env, **_platform_flags())
             except BaseException:
                 handle.close()
                 raise
@@ -125,6 +150,8 @@ class ProcessManager:
                     pass
             finally:
                 current.close_log()
+                if not current.running:
+                    self._finish(current)
             return True
 
 

@@ -6,6 +6,7 @@ import pytest
 
 from wra.core.models import InputConfig
 from wra.core.output import OutputManager, _Best, reroot_assets, select_site_iteration
+from wra.core.publication import published_html_path, recover_publication
 from wra.viewer.data import asset_folder
 
 
@@ -130,6 +131,12 @@ def test_reroot_handles_srcset_entries() -> None:
 def test_reroot_with_no_prefix_is_a_no_op() -> None:
     html = '<img src="assets/hero.png">'
     assert reroot_assets(html, "") == html
+
+
+def test_archived_asset_urls_keep_unquoted_and_data_srcset_values(tmp_path: Path) -> None:
+    html = '<img src=site%20media/logo.png srcset="data:image/png;base64,AA== 1x, site%20media/large.png 2x">'
+    path = OutputManager(tmp_path, "all", "site media").save_iteration(1, "index", html).html_path
+    assert path.read_text(encoding="utf-8") == html.replace("site%20media/", "../../site%20media/")
 
 
 @pytest.mark.parametrize("value", ["assets", "media", "static/img"])
@@ -459,6 +466,63 @@ def test_switching_the_site_iteration_writes_result_json_once_after_every_page(t
     manager.complete_iteration(1)
 
     assert seen == [("<html>index 1</html>", "<html>about 1</html>")]
+
+
+def test_site_never_selects_a_rejected_higher_scoring_candidate(tmp_path: Path) -> None:
+    manager = _site_manager(tmp_path)
+    _score_iteration(manager, 1, 7, 7)
+    manager.save_iteration(2, "index", "<html>regression</html>", score=9, adoptable=False)
+    manager.save_iteration(2, "about", "<html>improved</html>", score=9)
+    manager.complete_iteration(2)
+    assert _published(tmp_path) == ("<html>index 1</html>", "<html>improved</html>")
+    assert _floor_result(tmp_path)["pages"]["index"]["best_iteration"] == 1
+
+
+def test_site_snapshots_survive_interrupted_root_export(tmp_path: Path, monkeypatch) -> None:
+    manager = _site_manager(tmp_path, "best")
+    _score_iteration(manager, 1, 7, 7)
+    old = _floor_result(tmp_path)
+    import wra.core.output as output
+    export = output.export_page
+
+    def interrupt_after_one_page(run_dir, slug, publication):
+        if slug == "about":
+            raise KeyboardInterrupt
+        export(run_dir, slug, publication)
+
+    monkeypatch.setattr(output, "export_page", interrupt_after_one_page)
+    with pytest.raises(KeyboardInterrupt):
+        _score_iteration(manager, 2, 9, 9)
+    current = _floor_result(tmp_path)
+    for version, iteration in ((old, 1), (current, 2)):
+        assert version["best_iteration"] == iteration
+        for slug, page in version["pages"].items():
+            assert published_html_path(tmp_path, slug, page).read_text() == f"<html>{slug} {iteration}</html>"
+    recover_publication(tmp_path)
+    assert _published(tmp_path) == ("<html>index 2</html>", "<html>about 2</html>")
+
+
+def test_site_snapshot_failure_preserves_previous_manifest(tmp_path: Path, monkeypatch) -> None:
+    manager = _site_manager(tmp_path)
+    _score_iteration(manager, 1, 7, 7)
+    old = _floor_result(tmp_path)
+    monkeypatch.setattr("wra.core.output.snapshot_page", lambda *args: (_ for _ in ()).throw(OSError("full")))
+    with pytest.raises(OSError, match="full"):
+        _score_iteration(manager, 2, 8, 8)
+    assert _floor_result(tmp_path) == old
+    assert manager.site_iteration == 1
+    assert _published(tmp_path) == ("<html>index 1</html>", "<html>about 1</html>")
+
+
+def test_site_prefers_the_round_preserving_shared_source_facts(tmp_path: Path) -> None:
+    manager = _site_manager(tmp_path)
+    manager.shared_source_validator = lambda html: [] if "index 1" in html["index"] else ["dropped fact"]
+    _score_iteration(manager, 1, 7, 7)
+    _score_iteration(manager, 2, 9, 9)
+    assert manager.site_iteration == 1
+    assert _floor_result(tmp_path)["shared_source_findings"] == []
+    manager.replace_best_html("index", "<html>changed</html>", [])
+    assert _floor_result(tmp_path)["shared_source_findings"] == ["dropped fact"]
 
 
 def _browser_run(directory: Path) -> SimpleNamespace:

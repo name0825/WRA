@@ -34,7 +34,8 @@ from wra.validator.syntax import find_syntax_defects
 from wra.validator.tokens import find_corrupted_tokens
 from wra.validator.visual import find_visual_defects
 
-from reevaluate_bench import load_browser_result, read_json
+from reevaluate_bench import archived_screenshot, load_browser_result, read_json
+from wra.browser.models import BrowserEvaluationResult, BrowserViewportResult
 
 VIEWPORTS = ("desktop", "tablet", "mobile")
 STANDARD_WIDTHS = (1440, 768, 390)
@@ -59,6 +60,26 @@ def png_size(path: Path) -> tuple[int, int]:
     return struct.unpack(">II", header[16:24])
 
 
+def load_replay_browser(data_dir: Path) -> BrowserEvaluationResult:
+    try:
+        browser = load_browser_result(data_dir / "browser.json", data_dir)
+    except (OSError, ValueError):
+        browser = None
+    browser = browser or BrowserEvaluationResult(enabled=True)
+    viewports = {viewport.name: viewport for viewport in browser.viewports}
+    for name in VIEWPORTS:
+        viewport = viewports.get(name)
+        if viewport is not None and viewport.screenshot_path:
+            continue
+        path = archived_screenshot(data_dir, name)
+        if path is not None:
+            if viewport is None:
+                width, height = png_size(path)
+                viewport = BrowserViewportResult(name=name, width=width, height=height)
+            viewports[name] = viewport.model_copy(update={"screenshot_path": str(path)})
+    return browser.model_copy(update={"viewports": list(viewports.values())})
+
+
 def pixel_sum(paths) -> int:
     return sum(w * h for w, h in (png_size(Path(path)) for path in paths))
 
@@ -78,11 +99,15 @@ def discover_items(samples: tuple[str, ...] = ("reference-polished",)) -> list[d
                     iteration = int(iteration_dir.name[4:])
                     for data_dir in sorted((iteration_dir / "data").glob("*")):
                         page = data_dir.name
-                        pngs = [data_dir / "browser" / f"{name}.png" for name in VIEWPORTS]
-                        required = [iteration_dir / f"{page}.html", data_dir / "design.json", data_dir / "browser.json", run_dir / "data" / page / "features.json", *pngs]
+                        required = [iteration_dir / f"{page}.html", data_dir / "design.json", data_dir / "browser.json", run_dir / "data" / page / "features.json"]
                         if (run, iteration, page) in items or not all(path.exists() for path in required):
                             continue
-                        items[(run, iteration, page)] ={"sample": fields[0], "bench_dir": bench_log.parent.name, "run": run, "iter": iteration, "page": page, "iteration_dir": iteration_dir, "data_dir": data_dir, "features_path": run_dir / "data" / page / "features.json", "px": pixel_sum(pngs), "widths": tuple(png_size(path)[0] for path in pngs)}
+                        browser = load_replay_browser(data_dir)
+                        shots = {viewport.name: Path(viewport.screenshot_path) for viewport in browser.viewports if viewport.screenshot_path}
+                        if not all(name in shots for name in VIEWPORTS):
+                            continue
+                        pngs = [shots[name] for name in VIEWPORTS]
+                        items[(run, iteration, page)] = {"sample": fields[0], "bench_dir": bench_log.parent.name, "run": run, "iter": iteration, "page": page, "iteration_dir": iteration_dir, "data_dir": data_dir, "features_path": run_dir / "data" / page / "features.json", "screenshots": shots, "px": pixel_sum(pngs), "widths": tuple(png_size(path)[0] for path in pngs)}
     return sorted(items.values(), key=lambda item: item["px"])
 
 
@@ -118,7 +143,9 @@ class HalfSizer:
 
     def half(self, item: dict, name: str) -> Path:
         self._half_dir.mkdir(parents=True, exist_ok=True)
-        source = item["data_dir"] / "browser" / f"{name}.png"
+        source = item.get("screenshots", {}).get(name) or archived_screenshot(item["data_dir"], name)
+        if source is None:
+            raise FileNotFoundError(f"Archived screenshot missing for {name}")
         target = self._half_dir / f"{item['run']}_iter{item['iter']}_{item['page']}_{name}.png"
         width, height = png_size(source)
         want = (width // 2, height // 2)
@@ -248,7 +275,7 @@ def trial_limits(entry: dict) -> tuple[int, int | None]:
 
 def prepare_trial(entry: dict, sizer: HalfSizer):
     item = entry["item"]
-    browser_result = load_browser_result(item["data_dir"] / "browser.json", item["data_dir"])
+    browser_result = load_replay_browser(item["data_dir"])
     if entry["condition"] == "C":
         halves = {name: str(sizer.half(item, name)) for name in VIEWPORTS}
         browser_result = browser_result.model_copy(update={"viewports": [v.model_copy(update={"screenshot_path": halves.get(v.name, v.screenshot_path)}) for v in browser_result.viewports]})
@@ -418,7 +445,9 @@ def main() -> None:
             if first_c is not None:
                 browser_result, features, design_spec, html = prepare_trial(first_c, sizer)
                 for viewport in browser_result.viewports:
-                    original = first_c["item"]["data_dir"] / "browser" / f"{viewport.name}.png"
+                    if viewport.name not in VIEWPORTS:
+                        continue
+                    original = first_c["item"]["screenshots"][viewport.name]
                     print(f"trial {first_c['trial']} {viewport.name}: original {png_size(original)} -> half {png_size(Path(viewport.screenshot_path))}", flush=True)
             first = schedule[0]
             browser_result, features, design_spec, html = prepare_trial(first, sizer)

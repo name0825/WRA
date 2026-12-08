@@ -1,4 +1,4 @@
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 import logging
@@ -9,6 +9,7 @@ from wra.core.brief import BriefDirectives
 from wra.core.models import EVALUATION_DIMENSIONS, ContentFreedom, FACTUAL_ACCURACY_RULE, FrameworkConfig, SOURCE_LANGUAGE_RULE, STRUCTURAL_DIMENSIONS, EvaluationResult, FeatureModel, content_freedom_policy, coverage_is_enforced
 from wra.core.output import OutputManager, outranks
 from wra.core.preparation import PreparedPage
+from wra.core.publication import recover_publication
 from wra.generator.logo_insert import insert_missing_logo
 from wra.generator.record_sync import sync_brief_records
 from wra.designer.schema import DesignSpec
@@ -50,6 +51,7 @@ class IterationResult:
     visual_inspection_findings: list[str] = field(default_factory=list)
     regressions: list[str] = field(default_factory=list)
     floor_violations: list[str] = field(default_factory=list)
+    visual_check_failed: bool = False
 
 
 def _floor_violations(result) -> list[str]:
@@ -73,6 +75,7 @@ class _PageRun:
     done: bool = False
     design_system: dict | None = None
     results: dict[int, IterationResult] = field(default_factory=dict)
+    shared_findings: list[str] = field(default_factory=list)
 
     @property
     def best_score(self) -> float | None:
@@ -87,11 +90,12 @@ class _PageRun:
         """Take the result as the new base if it improved on the best so far and lost nothing the best had."""
         self.last = result
         score = result.evaluation.overall_score if result.evaluation else None
-        if score is not None:
+        publishable = not getattr(result, "visual_check_failed", False) and (getattr(result, "validation", None) is None or result.validation.valid)
+        if score is not None and publishable:
             self.results[result.iteration] = result
         violations = len(_floor_violations(result))
         best_violations = len(_floor_violations(self.best)) if self.best is not None else 0
-        improved = (self.best is None or outranks(score, violations, self.best_score, best_violations)) and self.adopts(violations, regressions)
+        improved = publishable and (self.best is None or outranks(score, violations, self.best_score, best_violations)) and self.adopts(violations, regressions)
         if improved:
             self.best = result
             self.stalled = 0
@@ -107,17 +111,38 @@ def _brief_fact_findings(page: PreparedPage, html: str) -> list[str]:
 
 
 def _dropped_date_findings(page: PreparedPage, html: str) -> list[str]:
-    return [] if page.created else find_dropped_dates(html, page.html)
+    return [] if page.created else find_dropped_dates(html, _fact_source(page))
+
+
+def _fact_source(page: PreparedPage) -> str:
+    effective = getattr(page, "fact_source_html", None)
+    return page.html if effective is None else effective
+
+
+def _shared_fact_findings(pages: Sequence[PreparedPage], candidates: Mapping[str, str]) -> list[str]:
+    groups: dict[str, tuple[str, FeatureModel, list[str]]] = {}
+    for page in pages:
+        for source_slug, source_html, features in page.shared_fact_sources:
+            _, _, slugs = groups.setdefault(source_slug, (source_html, features, []))
+            slugs.append(page.slug)
+    findings = []
+    for source_slug, (source_html, features, slugs) in groups.items():
+        html = "\n".join(candidates[slug] for slug in slugs if slug in candidates)
+        missing = find_dropped_dates(html, source_html) + find_dropped_quantities(html, source_html) + find_dropped_questions(html, source_html, reworded_ok=True)
+        missing += find_dropped_identity_name(html, source_html, features)
+        findings.extend(f"{source_slug}: {finding}" for finding in missing)
+    return findings
 
 
 def _dropped_quantity_findings(page: PreparedPage, html: str, freedom: ContentFreedom) -> list[str]:
     if page.created or not coverage_is_enforced(freedom):
         return []
-    return find_dropped_quantities(html, page.html) + find_dropped_questions(html, page.html)
+    source = _fact_source(page)
+    return find_dropped_quantities(html, source) + find_dropped_questions(html, source)
 
 
 def _misnamed_person_findings(page: PreparedPage, html: str) -> list[str]:
-    return [] if page.created else find_misnamed_people(html, page.html, page.features.model_dump_json())
+    return [] if page.created else find_misnamed_people(html, _fact_source(page), page.features.model_dump_json())
 
 
 def collect_content_findings(page: PreparedPage, html: str, freedom: ContentFreedom) -> list[str]:
@@ -130,7 +155,8 @@ def collect_fact_loss_findings(page: PreparedPage, html: str, freedom: ContentFr
         return []
     if page.created:
         return find_dropped_brief_facts(html, page.brief) if page.brief and page.is_entry else []
-    return find_dropped_quantities(html, page.html) + find_dropped_questions(html, page.html, reworded_ok=True) + find_dropped_identity_name(html, page.html, page.features)
+    source = _fact_source(page)
+    return find_dropped_quantities(html, source) + find_dropped_questions(html, source, reworded_ok=True) + find_dropped_identity_name(html, source, page.features)
 
 
 def _source_fact_loss_findings(page: PreparedPage, html: str, freedom: ContentFreedom) -> list[str]:
@@ -198,6 +224,13 @@ def _apply_user_design(design_spec: DesignSpec, directives: BriefDirectives) -> 
     if fonts:
         update["typography"] = design.typography.model_copy(update=fonts)
     return design_spec.model_copy(update={"design": design.model_copy(update=update)}) if update else design_spec
+
+
+def _apply_site_design(design_spec: DesignSpec, system: dict) -> DesignSpec:
+    values = design_spec.model_dump()
+    values["design"].update({key: system[key] for key in ("color_system", "typography", "framework", "motion")})
+    values["responsive"]["breakpoints"] = system["breakpoints"]
+    return DesignSpec.model_validate(values)
 
 
 def _invented_form_findings(page: PreparedPage, html: str) -> list[str]:
@@ -275,6 +308,8 @@ class IterationEngine:
         site_context = self._build_site_context(pages) if self._config.input.mode == "site" else None
         run_dir = pages[0].run_root
         output_manager = OutputManager(run_dir, self._config.pipeline.output.save_mode, self._config.input.asset_directory)
+        if any(page.shared_fact_sources for page in pages):
+            output_manager.shared_source_validator = lambda candidates: _shared_fact_findings(pages, candidates)
         browser_tmp = run_dir / ".browser_tmp"
         states = [self._start_page(page) for page in pages]
         output_manager.register_pages([page.slug for page in pages])
@@ -284,6 +319,7 @@ class IterationEngine:
             # to happen before the temporary directory holding them is removed.
             return self._finalize_pages(states, output_manager)
         finally:
+            recover_publication(run_dir)
             if browser_tmp.exists():
                 shutil.rmtree(browser_tmp, ignore_errors=True)
 
@@ -296,8 +332,12 @@ class IterationEngine:
                     logger.info("All %d page(s) finished after iteration %d", len(states), iteration - 1)
                     break
                 models = self._select_models()
+                ready_to_stop = set()
                 logger.info("Iteration %d started: pages=%d models: designer=%s generator=%s evaluator=%s", iteration, len(pending), models["designer"].name, models["generator"].name, models["evaluator"].name)
                 for index, state in enumerate(pending, start=1):
+                    lead = states[0]
+                    if state is not lead and lead.best is None and not lead.done and iteration < self._config.pipeline.max_iterations:
+                        continue
                     logger.info("Iteration %d, page %d/%d: slug=%s", iteration, index, len(pending), state.page.slug)
                     design_system = self._design_system(states, state)
                     try:
@@ -317,15 +357,20 @@ class IterationEngine:
                                     f"{result.evaluation.overall_score:.2f}" if result.evaluation else "invalid", f"{state.best_score:.2f}" if state.best_score is not None else "n/a",
                                     f", {len(regressions)} regression(s)" if regressions else "")
                     if self._should_terminate(iteration, state):
-                        state.done = True
+                        ready_to_stop.add(state.page.slug)
                 output_manager.complete_iteration(iteration)
+                shared_findings = output_manager.shared_findings(iteration)
+                for state in pending:
+                    scope = {slug for slug, _, _ in state.page.shared_fact_sources}
+                    state.shared_findings = [finding for finding in shared_findings if finding.partition(": ")[0] in scope]
+                    if state.page.slug in ready_to_stop and (not state.shared_findings or iteration >= self._config.pipeline.max_iterations):
+                        state.done = True
                 iteration += 1
             if failure is not None and all(state.last is None for state in states):
                 raise failure
         except KeyboardInterrupt:
             logger.warning("Pipeline interrupted by user")
-            if all(state.last is None for state in states):
-                raise
+            raise
         except Exception:
             logger.exception("Pipeline failed")
             raise
@@ -361,7 +406,12 @@ class IterationEngine:
                 logger.warning("Page '%s' produced no result to finalize", state.page.slug)
                 continue
             site_page_iteration = output_manager.page_iteration(state.page.slug) if output_manager.site_iteration is not None else None
-            chosen = state.results.get(site_page_iteration) or state.best or state.last
+            chosen = state.results.get(site_page_iteration) or state.best
+            if chosen is None or not chosen.validation.valid:
+                message = "No candidate passed visual inspection" if state.last.visual_check_failed else "No candidate passed HTML validation"
+                self.failed_pages[state.page.slug] = message
+                output_manager.record_failure(state.page.slug, message)
+                continue
             violations = _floor_violations(chosen)
             if violations:
                 logger.warning("floor not met: page=%s iteration=%d violations=%d: %s", chosen.slug, chosen.iteration, len(violations), violations[:5])
@@ -411,13 +461,17 @@ class IterationEngine:
         refiner_model = models["refiner"]
 
         design_constraints = self._build_design_constraints(iteration, site_context, state.page, design_system, state.setback)
+        generation_rules = self._build_generation_rules(state.page)
+        if state.shared_findings:
+            design_constraints["missing_shared_facts"] = state.shared_findings
+            generation_rules.append("Restore the shared-source facts that belong on this page: " + "; ".join(state.shared_findings))
         logger.debug("Design constraints: %s", design_constraints)
         html = None
         route = None
         refine_failed = False
         design_spec = previous_result.design_spec if previous_result is not None else None
 
-        if self._refines(state):
+        if not state.shared_findings and self._refines(state):
             logger.info("Current task: refining the best page (score=%.2f)", previous_result.evaluation.overall_score)
             try:
                 html = self._refiner.refine(features, previous_result.html, previous_result.evaluation, design_spec=previous_result.design_spec, content_findings=collect_content_findings(state.page, previous_result.html, self._config.content.freedom) + _source_fact_loss_findings(state.page, previous_result.html, self._config.content.freedom),ux_findings=find_broken_anchors(previous_result.html) + find_browser_errors(previous_result.browser) + find_syntax_defects(previous_result.html) + _brief_fact_findings(state.page, previous_result.html) + _invented_form_findings(state.page, previous_result.html) +find_refinable_craft_defects(previous_result.html, features) + find_refinable_browser_defects(previous_result.browser), visual_findings=find_visual_defects(previous_result.html, features, previous_result.browser) + previous_result.visual_inspection_findings + _adherence_findings(state.page, previous_result.html, previous_result.design_spec, self._config.frameworks), model=refiner_model.name, think=refiner_model.think, timeout=refiner_model.timeout, asset_root=output_manager.run_dir, regressions=(state.setback or {}).get("regressions"), **_missing_facts_kwargs(state.page, previous_result.html, self._config.content.freedom), **_language_kwargs(state.page))
@@ -441,8 +495,10 @@ class IterationEngine:
 
             if state.page.directives is not None:
                 design_spec = _apply_user_design(design_spec, state.page.directives)
+            if design_system is not None:
+                design_spec = _apply_site_design(design_spec, design_system)
             logger.info("Current task: HTML generation")
-            html = self._generator.generate(features, design_spec, generation_rules=self._build_generation_rules(state.page), model=generator_model.name, think=generator_model.think, timeout=generator_model.timeout, asset_root=output_manager.run_dir, preserve_facts=iteration > 1, **(_missing_facts_kwargs(state.page, previous_result.html, self._config.content.freedom) if previous_result is not None else {}))
+            html = self._generator.generate(features, design_spec, generation_rules=generation_rules, model=generator_model.name, think=generator_model.think, timeout=generator_model.timeout, asset_root=output_manager.run_dir, preserve_facts=iteration > 1, **(_missing_facts_kwargs(state.page, previous_result.html, self._config.content.freedom) if previous_result is not None else {}))
         brief_logo = state.page.directives.logo if state.page.directives is not None else None
         if brief_logo:
             html, logo_repairs = insert_missing_logo(html, brief_logo, (features.business.company_name if features.business else None) or features.metadata.title or "")
@@ -476,13 +532,13 @@ class IterationEngine:
         logger.info("Current task: saving iteration %d for page '%s'", iteration, slug)
         regressions = self._regressions(state, iteration, html, browser_result, evaluation)
         floor_violations = collect_floor_violations(state.page, html, self._config.content.freedom)
-        saved = output_manager.save_iteration(iteration=iteration, slug=slug, html=html, design_spec=design_spec, validation=validation, evaluation=evaluation, browser=browser_result, score=evaluation.overall_score if evaluation else None, path=route, refine_failed=refine_failed, adoptable=state.adopts(len(floor_violations), regressions), floor_violations=floor_violations)
+        saved = output_manager.save_iteration(iteration=iteration, slug=slug, html=html, design_spec=design_spec, validation=validation, evaluation=evaluation, browser=browser_result, score=evaluation.overall_score if evaluation and not visual_check_failed else None, path=route, refine_failed=refine_failed, adoptable=state.adopts(len(floor_violations), regressions), floor_violations=floor_violations)
         logger.info("Iteration %d completed for page '%s': validation=%s score=%s", iteration, slug, validation.valid, f"{evaluation.overall_score:.2f}" if evaluation else "n/a")
         if evaluation_error is not None:
             # The page was saved above; re-raise so an evaluator failure still
             # surfaces instead of silently looping unscored pages forever.
             raise evaluation_error
-        return IterationResult(slug=slug, iteration=iteration, features=features, design_spec=design_spec, html=html, validation=validation, browser=browser_result, evaluation=evaluation, html_path=saved.html_path, validation_path=saved.validation_path, final_path=output_manager.run_dir / f"{slug}.html", visual_inspection_findings=inspection_findings, regressions=regressions, floor_violations=floor_violations)
+        return IterationResult(slug=slug, iteration=iteration, features=features, design_spec=design_spec, html=html, validation=validation, browser=browser_result, evaluation=evaluation, html_path=saved.html_path, validation_path=saved.validation_path, final_path=output_manager.run_dir / f"{slug}.html", visual_inspection_findings=inspection_findings, regressions=regressions, floor_violations=floor_violations, visual_check_failed=visual_check_failed)
 
     def _select_models(self) -> dict:
         """One model choice per iteration.
@@ -520,7 +576,7 @@ class IterationEngine:
         # The entry page publishes its *best* attempt, not its latest one. A
         # sibling that follows `last` after the lead has just regressed locks
         # onto a design system the finished site never shows.
-        source = lead.best or lead.last
+        source = lead.best
         if source is None:
             return None
         spec = source.design_spec
@@ -659,7 +715,7 @@ class IterationEngine:
         if best is not None and best >= self._config.pipeline.evaluation_threshold and not _floor_violations(state.best):
             logger.info("Page '%s': evaluation threshold reached: %.2f >= %.2f", slug, best, self._config.pipeline.evaluation_threshold)
             return True
-        if termination.patience and state.stalled >= termination.patience:
+        if best is not None and termination.patience and state.stalled >= termination.patience:
             logger.info("Page '%s': no improvement in %d iteration(s); stopping at best %.2f", slug, state.stalled, best if best is not None else float("nan"))
             return True
         return False

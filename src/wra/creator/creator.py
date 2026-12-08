@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from wra.analyzer.extractor import EMAIL_RE, PHONE_RE
 from wra.core.models import AssetInfo, BusinessInfo, Button, Content, FeatureModel, Heading, Image, Media, Requirements, Site, Structure
+from wra.core.publication import is_slug
 from wra.llm.client import LLMClient
 from wra.llm.context import COMPACT_JSON, estimate_num_ctx
 from wra.llm.response import normalize_json_response
@@ -41,7 +42,7 @@ class CreatedPage(BaseModel):
         slug = _SLUG_RE.sub("-", value.strip().lower()).strip("-")
         if not slug:
             raise ValueError("Created page slug must contain a letter or digit")
-        return slug
+        return f"page-{slug}" if not is_slug(slug) else slug
 
 
 class SiteDraft(BaseModel):

@@ -75,6 +75,7 @@ def test_roles_are_collected_by_use() -> None:
     names = configured_model_names(_config(), creates=False)
     assert names == ["analyzer-model", "designer-model", "generator-model", "evaluator-model", "refiner-model"]
     assert "creator-model" in configured_model_names(_config(), creates=True)
+    assert _config().models.analyzer[0].name not in configured_model_names(_config(), creates=True)
     assert "vision-model" in configured_model_names(_config(vision=True), creates=False)
     assert "refiner-model" not in configured_model_names(_config(refine=False), creates=False)
 

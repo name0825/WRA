@@ -53,17 +53,7 @@ def merge_rendered_dom(static: FeatureModel, dom: FeatureModel, known_assets: se
             new_labels.append(label)
     added += len(new_headings) + len(new_paragraphs) + len(new_list_items) + len(new_labels)
 
-    seen_tables: set[str] = set()
-    for table in dom.content.tables:
-        first_row = next((row for row in table if any(cell.strip() for cell in row)), None)
-        if first_row is None:
-            continue
-        key = _key(" ".join(first_row))
-        if key in corpus or key in seen_tables:
-            continue
-        seen_tables.add(key)
-        static.content.tables.append([list(row) for row in table])
-        added += 1
+    added += _merge_tables(static.content.tables, dom.content.tables)
 
     new_buttons: list[str] = []
     button_pairs = {(_key(button.text), button.href) for button in static.content.buttons}
@@ -83,7 +73,17 @@ def merge_rendered_dom(static: FeatureModel, dom: FeatureModel, known_assets: se
             added += 1
 
     new_texts = new_headings + new_paragraphs + new_list_items + new_labels
-    if new_texts:
+    body_keys = {_key(text) for text in static.content.text}
+    rendered_texts = []
+    for text in dom.content.text:
+        key = _key(text)
+        if len(key) >= 2 and not _NUMERIC_RE.fullmatch(key) and key not in body_keys:
+            rendered_texts.append(text)
+            body_keys.add(key)
+    if rendered_texts:
+        static.content.text.extend(rendered_texts)
+        added += len(rendered_texts)
+    elif new_texts:
         static.content.text.append(" ".join(new_texts))
 
     known_units = sorted({_key(text) for text in static_strings + new_texts if _is_unit(_key(text))}, key=len, reverse=True)
@@ -134,6 +134,28 @@ def merge_rendered_dom(static: FeatureModel, dom: FeatureModel, known_assets: se
     for text in new_headings + new_buttons + new_alts:
         if text not in must_preserve:
             must_preserve.append(text)
+    return added
+
+
+def _merge_tables(static: list[list[list[str]]], rendered: list[list[list[str]]]) -> int:
+    def row_keys(table):
+        return tuple(tuple(_key(cell) for cell in row) for row in table)
+
+    existing = [row_keys(table) for table in static]
+    rendered_keys = [row_keys(table) for table in rendered]
+    added = 0
+    for table, key in zip(rendered, rendered_keys):
+        if key in existing or not any(any(row) for row in key):
+            continue
+        for index, previous in enumerate(existing):
+            if previous and previous not in rendered_keys and key[:len(previous)] == previous:
+                static[index].extend(list(row) for row in table[len(previous):])
+                existing[index] = key
+                break
+        else:
+            static.append([list(row) for row in table])
+            existing.append(key)
+        added += 1
     return added
 
 
