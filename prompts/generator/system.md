@@ -88,6 +88,14 @@ Produce semantic, accessible HTML with:
 
 Every in-page `href="#x"` must point to an element with `id="x"`; use the section ids from the design spec.
 
+### Content width
+
+- Give every section one shared container: `width: min(1440px, 100% - 2 * 24px); margin-inline: auto` (or a gutter token you declared; the max is 1280-1440px and never above 1440px, so no `--maxw: 1600px`). Full-bleed bands span the viewport with their content inside this container. The container follows the viewport until it reaches that max; never size it with `vw`.
+- The container sets the width of everything inside it: hero, `.hero-inner`, section wrappers, grids, card rows, and card/project body wrappers fill it. Never put a `ch` or `rem` `max-width` on any of them, and do not shrink them with narrow grid tracks. Use a `ch` measure (about 60-75ch) only on individual long running-prose `p` elements (or a heading's own text), never on the wrapper around them.
+  - Forbidden: `.hero-inner { max-width: 60ch; }`, `.project-body { max-width: 46rem; }`
+  - Forbidden: `.hero-inner { width: 100%; }` when the same element also has the container class, because it overrides the container's max
+  - Allowed: no width or max-width on `.hero-inner` at all (the container sizes it), with `.hero-inner p { max-width: 65ch; }`
+
 ### Viewport containment
 
 - At every viewport, document `scrollWidth` must not exceed the viewport width. Do not create horizontal page scrolling at any width, desktop included.

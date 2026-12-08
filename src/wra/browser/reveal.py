@@ -11,6 +11,7 @@ _SCROLL_TO = "(top) => window.scrollTo({ top, left: 0, behavior: 'instant' })"
 _REVEAL_REMAINING = """
 () => {
   const freeze = document.createElement('style');
+  freeze.setAttribute('data-wra-repair', 'reveal-freeze');
   freeze.textContent = '*,*::before,*::after{transition:none!important;animation:none!important}';
   document.head.appendChild(freeze);
   void document.body.offsetHeight;

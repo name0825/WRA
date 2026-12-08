@@ -732,10 +732,96 @@ TEXT_WIDTH_SCRIPT = """() => {
     exCache.set(el, v);
     return v;
   };
-  const widths = [];
+  const sel = (el) => el.tagName.toLowerCase() + (el.id ? "#" + el.id : "") + Array.from(el.classList).slice(0, 2).map(c => "." + c).join("");
+  const blockOf = (el, sec) => {
+    let b = el;
+    while (b && b !== sec) {
+      const d = getComputedStyle(b).display;
+      if (!d.startsWith("inline") && d !== "contents") break;
+      b = b.parentElement;
+    }
+    return b || sec;
+  };
+  const contentWidth = (el, cs, rect) => {
+    if (cs.boxSizing === "border-box") return rect.width;
+    const f = (v) => parseFloat(v) || 0;
+    return rect.width - f(cs.paddingLeft) - f(cs.paddingRight) - f(cs.borderLeftWidth) - f(cs.borderRightWidth);
+  };
+  const innerWidth = (cs, rect) => {
+    const f = (v) => parseFloat(v) || 0;
+    return rect.width - f(cs.paddingLeft) - f(cs.paddingRight) - f(cs.borderLeftWidth) - f(cs.borderRightWidth);
+  };
+  const contentBox = (el) => {
+    const cs = getComputedStyle(el);
+    const rect = el.getBoundingClientRect();
+    const f = (v) => parseFloat(v) || 0;
+    const left = rect.left + f(cs.paddingLeft) + f(cs.borderLeftWidth);
+    return { left, right: left + Math.max(0, innerWidth(cs, rect)), height: rect.height, width: Math.max(0, innerWidth(cs, rect)) };
+  };
+  const authored = (el, prop) => {
+    if (el.style && el.style.getPropertyValue(prop)) return sel(el) + "[style] {" + prop + ": " + el.style.getPropertyValue(prop) + "}";
+    let found = null;
+    const walk = (rules) => {
+      for (const r of rules) {
+        if (r.selectorText !== undefined) {
+          if (r.style && r.style.getPropertyValue(prop)) { try { if (el.matches(r.selectorText)) found = r.selectorText + " {" + prop + ": " + r.style.getPropertyValue(prop) + "}"; } catch (e) {} }
+        } else if (r.cssRules) {
+          if (r.media && !window.matchMedia(r.media.mediaText).matches) continue;
+          walk(r.cssRules);
+        }
+      }
+    };
+    for (const s of document.styleSheets) { try { walk(s.cssRules); } catch (e) {} }
+    return found;
+  };
+  const authoredAll = (el, prop) => {
+    const out = [];
+    const walk = (rules) => {
+      for (const r of rules) {
+        if (r.selectorText !== undefined) {
+          if (r.style && r.style.getPropertyValue(prop)) { try { if (el.matches(r.selectorText)) out.push(r.selectorText + " {" + prop + ": " + r.style.getPropertyValue(prop) + "}"); } catch (e) {} }
+        } else if (r.cssRules) {
+          if (r.media && !window.matchMedia(r.media.mediaText).matches) continue;
+          walk(r.cssRules);
+        }
+      }
+    };
+    for (const s of document.styleSheets) { try { walk(s.cssRules); } catch (e) {} }
+    if (el.style && el.style.getPropertyValue(prop)) out.push(sel(el) + "[style] {" + prop + ": " + el.style.getPropertyValue(prop) + "}");
+    return out;
+  };
+  const OVERWIDE_CAP = 1472;
+  const overwideCause = (widest) => {
+    let first = null;
+    for (let el = widest; el && el !== document.body && el !== document.documentElement; el = el.parentElement) {
+      if (el.getBoundingClientRect().width > OVERWIDE_CAP - 32) {
+        if (!first) first = el;
+        for (const prop of ["width", "max-width"]) {
+          const all = authoredAll(el, prop);
+          if (all.length) return all[all.length - 1] + (all.length > 1 ? " overriding " + all[all.length - 2] : "") + " = " + Math.round(el.getBoundingClientRect().width) + "px";
+        }
+      }
+    }
+    return first ? sel(first) + " = " + Math.round(first.getBoundingClientRect().width) + "px" : null;
+  };
+  const groups = [];
   for (const sec of secs) {
     if (excluded(sec)) continue;
+    const rc = sec.getBoundingClientRect();
+    const g = groups[groups.length - 1];
+    if (g && g.parent === sec.parentElement && Math.min(g.bottom, rc.bottom) - Math.max(g.top, rc.top) > 0.5 * Math.min(g.bottom - g.top, rc.height)) {
+      g.members.push(sec);
+      g.top = Math.min(g.top, rc.top);
+      g.bottom = Math.max(g.bottom, rc.bottom);
+    } else groups.push({ parent: sec.parentElement, members: [sec], top: rc.top, bottom: rc.bottom });
+  }
+  const limiterCounts = new Map();
+  const overCounts = new Map();
+  let overwide = 0;
+  const widths = [];
+  for (const g of groups) {
     let l = Infinity, r = -Infinity, n = 0;
+    const blocks = new Set();
     const take = (x0, x1, h) => {
       const a = Math.max(0, x0), b = Math.min(vw, x1);
       if (b - a < 1 || h < 1) return;
@@ -743,6 +829,8 @@ TEXT_WIDTH_SCRIPT = """() => {
       if (b > r) r = b;
       n++;
     };
+    for (const sec of g.members) {
+    const secRect = sec.getBoundingClientRect();
     const tw = document.createTreeWalker(sec, NodeFilter.SHOW_TEXT);
     let node;
     while ((node = tw.nextNode())) {
@@ -753,7 +841,14 @@ TEXT_WIDTH_SCRIPT = """() => {
       if (getComputedStyle(p).visibility === "hidden") continue;
       const range = document.createRange();
       range.selectNodeContents(node);
-      for (const rc of range.getClientRects()) take(rc.left, rc.right, rc.height);
+      let visible = false;
+      for (const rc of range.getClientRects()) if (rc.width >= 1 && rc.height >= 1) { visible = true; break; }
+      if (!visible) continue;
+      const b = blockOf(p, sec);
+      if (blocks.has(b)) continue;
+      blocks.add(b);
+      const rc = contentBox(b);
+      take(Math.max(rc.left, secRect.left), Math.min(rc.right, secRect.right), rc.height);
     }
     for (const im of sec.querySelectorAll("img,svg,video,canvas,iframe")) {
       if (im.parentElement && im.parentElement.closest("svg")) continue;
@@ -763,12 +858,43 @@ TEXT_WIDTH_SCRIPT = """() => {
       if (rc.width < 1 || rc.width >= 0.95 * vw) continue;
       take(rc.left, rc.right, rc.height);
     }
-    const h = Math.round(sec.getBoundingClientRect().height);
-    if (n > 0 && h >= 150) widths.push(Math.round(r) - Math.round(l));
+    }
+    const h = Math.round(g.bottom - g.top);
+    if (n > 0 && h >= 150) {
+      const width = Math.round(r) - Math.round(l);
+      widths.push(width);
+      let widest = null, ww = -1;
+      for (const b of blocks) { const w = contentBox(b).width; if (w > ww) { ww = w; widest = b; } }
+      if (width > OVERWIDE_CAP) {
+        overwide++;
+        const cause = overwideCause(widest);
+        if (cause) overCounts.set(cause, (overCounts.get(cause) || 0) + 1);
+      }
+      if (width >= 0.5 * vw) continue;
+      for (let el = widest; el && el !== document.body && el !== document.documentElement; el = el.parentElement) {
+        if (el.tagName === "P" || el.tagName === "LI") continue;
+        const cs = getComputedStyle(el);
+        const rect = el.getBoundingClientRect();
+        const mw = parseFloat(cs.maxWidth);
+        let key = null;
+        if (cs.maxWidth.endsWith("px") && mw > 0 && Math.abs(contentWidth(el, cs, rect) - mw) <= 1) key = (authored(el, "max-width") || sel(el) + " {max-width: " + Math.round(mw) + "px}") + " = " + Math.round(rect.width) + "px";
+        else if (el.parentElement) {
+          const pcs = getComputedStyle(el.parentElement);
+          const pInner = innerWidth(pcs, el.parentElement.getBoundingClientRect());
+          if ((pcs.display === "block" || pcs.display === "flow-root") && ["block", "flow-root", "flex", "grid"].includes(cs.display) && rect.width < pInner - 1) key = (authored(el, "max-width") || authored(el, "width") || sel(el) + " {width}") + " = " + Math.round(rect.width) + "px";
+          else if (pcs.display === "grid" && pcs.gridTemplateColumns.trim().split(/\\s+/).length > 1 && rect.width < pInner - 1) key = (authored(el.parentElement, "grid-template-columns") || sel(el.parentElement) + " {grid-template-columns: " + pcs.gridTemplateColumns + "}") + " column track = " + Math.round(rect.width) + "px";
+        }
+        if (!key && rect.width - innerWidth(cs, rect) > 0.25 * vw) key = (authored(el, "padding-inline") || authored(el, "padding") || sel(el) + " {padding}") + " = " + Math.round(innerWidth(cs, rect)) + "px";
+        if (key) { limiterCounts.set(key, (limiterCounts.get(key) || 0) + 1); break; }
+      }
+    }
   }
   widths.sort((a, b) => a - b);
-  if (!widths.length) return null;
-  return widths.length % 2 ? widths[(widths.length - 1) / 2] : (widths[widths.length / 2 - 1] + widths[widths.length / 2]) / 2;
+  const limiters = Array.from(limiterCounts.entries()).sort((x, y) => y[1] - x[1]).slice(0, 3).map(e => e[0]);
+  const overwide_limiters = Array.from(overCounts.entries()).sort((x, y) => y[1] - x[1]).slice(0, 3).map(e => e[0]);
+  if (!widths.length) return { median: null, limiters: [], overwide: 0, overwide_limiters: [] };
+  const median = widths.length < 3 ? widths[widths.length - 1] : widths.length % 2 ? widths[(widths.length - 1) / 2] : (widths[widths.length / 2 - 1] + widths[widths.length / 2]) / 2;
+  return { median, limiters, overwide, overwide_limiters };
 }"""
 # Bounds on a single page's font fan-out: an LLM page can otherwise emit
 # thousands of distinct family URLs, each triggering its own HTTPS fetch and
@@ -1063,6 +1189,9 @@ class BrowserEvaluator:
         results: list[BrowserViewportResult] = []
         failed_viewports: list[str] = []
         wide_text_width_median: int | None = None
+        wide_text_width_limiters: list[str] = []
+        wide_text_width_overwide: int | None = None
+        wide_text_width_overwide_limiters: list[str] = []
         text_width_measured = False
         craft = None
         last_error: Exception | None = None
@@ -1113,7 +1242,7 @@ class BrowserEvaluator:
                                         logger.warning("Browser viewport reveal pass failed: name=%s error=%s", viewport.name, exc)
                                     page.screenshot(path=str(path), full_page=True)
                                     screenshot_path = str(path)
-                                metrics = page.evaluate("""() => { let cssRuleCount = 0; for (const sheet of document.styleSheets) { try { cssRuleCount += sheet.cssRules.length; } catch (e) { cssRuleCount = null; break; } } return { scrollWidth: Math.max(document.documentElement.scrollWidth, document.body?.scrollWidth || 0), viewportWidth: window.innerWidth, pageHeight: Math.max(document.documentElement.scrollHeight, document.body?.scrollHeight || 0), cssRuleCount }; }""")
+                                metrics = page.evaluate("""(fontHosts) => { let cssRuleCount = 0; for (const sheet of document.styleSheets) { if (sheet.ownerNode && sheet.ownerNode.hasAttribute && sheet.ownerNode.hasAttribute('data-wra-repair')) continue; try { for (const rule of sheet.cssRules) { if (rule instanceof CSSFontFaceRule || rule instanceof CSSImportRule) continue; cssRuleCount += 1; } } catch (e) { if (fontHosts.some((host) => (sheet.href || '').includes(host))) continue; cssRuleCount = null; break; } } return { scrollWidth: Math.max(document.documentElement.scrollWidth, document.body?.scrollWidth || 0), viewportWidth: window.innerWidth, pageHeight: Math.max(document.documentElement.scrollHeight, document.body?.scrollHeight || 0), cssRuleCount }; }""", list(_LOCALIZED_FONT_HOSTS))
                                 try:
                                     failures = contrast_failures(page.evaluate(CONTRAST_CANDIDATES_SCRIPT))
                                 except Exception as exc:
@@ -1178,8 +1307,11 @@ class BrowserEvaluator:
                                     try:
                                         page.set_viewport_size(TEXT_WIDTH_VIEWPORT)
                                         page.wait_for_timeout(250)
-                                        median = page.evaluate(TEXT_WIDTH_SCRIPT)
-                                        wide_text_width_median = None if median is None else round(median)
+                                        measured = page.evaluate(TEXT_WIDTH_SCRIPT)
+                                        wide_text_width_median = None if measured["median"] is None else round(measured["median"])
+                                        wide_text_width_limiters = list(measured["limiters"])
+                                        wide_text_width_overwide = measured["overwide"]
+                                        wide_text_width_overwide_limiters = list(measured["overwide_limiters"])
                                     except Exception as exc:
                                         logger.warning("Browser wide text width check failed: error=%s", exc)
                             except Exception as exc:
@@ -1202,4 +1334,4 @@ class BrowserEvaluator:
         if not results and last_error is not None:
             raise last_error
         logger.info("Browser evaluation completed: iteration=%d wide_text_width_median=%s", iteration, wide_text_width_median)
-        return BrowserEvaluationResult(enabled=True, viewports=results, failed_viewports=failed_viewports, blocked_external_resources=blocked_external_resources, wide_text_width_median=wide_text_width_median, craft=craft)
+        return BrowserEvaluationResult(enabled=True, viewports=results, failed_viewports=failed_viewports, blocked_external_resources=blocked_external_resources, wide_text_width_median=wide_text_width_median, wide_text_width_limiters=wide_text_width_limiters, wide_text_width_overwide=wide_text_width_overwide, wide_text_width_overwide_limiters=wide_text_width_overwide_limiters, craft=craft)

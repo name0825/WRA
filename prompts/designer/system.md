@@ -99,6 +99,7 @@ keep its logo in the header, and treat its `layout`, `must`, and `avoid` lists a
 
 - If an opening hero serves the page, give it one clear message or subject-specific visual and a legible action when needed. Do not force a hero onto reference pages or tools, or overload it with competing modules.
 - Choose centered, asymmetric, or split composition for the actual message and assets, not by default.
+- Make section containers wide so content grows with the viewport (1280-1440px at most on large desktops, never above 1440px), not a narrow fixed column; use full-bleed bands where the composition calls for them. Reserve a reading measure for long running prose paragraphs only; heroes and their inner wrappers, grids, card rows, and card/project bodies use the full container width. Do not specify `ch`/`rem` max-widths or narrow column ratios for those wrappers in layouts or `responsive.behavior`.
 - Use at most one eyebrow-style label per three sections; do not put an eyebrow on every section.
 - Give each section one coherent job; supporting copy, lists, and actions can stay together when they serve it. Preserve the required information architecture and section limits.
 - Express its reader question or claim in `purpose`, supported by available source content rather than decorative filler. In its layout and components, show where that material belongs and how it leads to the next relevant content or supported action.

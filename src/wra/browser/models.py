@@ -131,5 +131,8 @@ class BrowserEvaluationResult(BaseModel):
     failed_viewports: list[str] = Field(default_factory=list)
     blocked_external_resources: list[str] = Field(default_factory=list)
     wide_text_width_median: int | None = None
+    wide_text_width_limiters: list[str] = Field(default_factory=list)
+    wide_text_width_overwide: int | None = None
+    wide_text_width_overwide_limiters: list[str] = Field(default_factory=list)
     craft: BrowserCraftMeasurements | None = None
 
