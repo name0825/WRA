@@ -542,6 +542,18 @@ def test_stopping_on_windows_kills_the_process_tree(monkeypatch, tmp_path: Path)
     assert calls and calls[0][0] == "taskkill"
 
 
+def test_stopping_twice_reports_that_the_stop_is_in_progress(console, monkeypatch) -> None:
+    client, _ = console(allow_run=True)
+    stopping =SimpleNamespace(running=True, stopped=True)
+    monkeypatch.setattr(ProcessManager, "stop", lambda self: False)
+    monkeypatch.setattr(ProcessManager, "current", property(lambda self: stopping))
+    response = client.post("/admin/process/stop", environ_overrides=LOOPBACK, headers=SAME_ORIGIN)
+    assert response.status_code == 302
+    location = response.headers["Location"]
+    assert "message=" in location and "error=" not in location
+    assert "중지 중입니다." in location or quote("중지 중입니다.") in location
+
+
 def test_a_failed_publication_recovery_still_removes_the_run_marker(tmp_path: Path, monkeypatch) -> None:
     from wra.viewer import process as processmod
     output_root = tmp_path / "output"

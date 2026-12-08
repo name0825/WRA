@@ -133,6 +133,8 @@ class VisualInspector:
                         and isinstance(defect.get("description"), str)
                         and defect["description"].strip()
                     ]
+                    if received and not defects:
+                        raise ValueError("Visual inspection defects were all invalid")
                     if len(defects) < received:
                         logger.warning("Visual inspection dropped %d of %d defects with an invalid kind, severity, viewport, or description", received - len(defects), received)
                     break
