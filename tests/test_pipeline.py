@@ -394,6 +394,43 @@ def test_siblings_follow_the_entry_pages_best_design_not_its_latest(tmp_path: Pa
     assert by_page[(2, "about")]["color_system"]["primary"] == "#000001"
 
 
+def test_siblings_stop_waiting_for_a_lead_that_keeps_failing(tmp_path: Path) -> None:
+    pages, _ = _prepare(tmp_path, "site")
+
+    class LeadNeverValid(RecordingEngine):
+        def _run_one_iteration(self, state, *args, **kwargs):
+            result = super()._run_one_iteration(state, *args, **kwargs)
+            if state.page.slug == "index":
+                result.validation, result.visual_check_failed = SimpleNamespace(valid=False), False
+            return result
+
+    recorded: list = []
+    LeadNeverValid(_capped(_config(mode="site"), 6), recorded).run_pages(pages)
+
+    assert [iteration for iteration, slug, _ in recorded if slug == "about"] == [2, 3, 4, 5, 6]
+    assert [iteration for iteration, slug, _ in recorded if slug == "index"] == [1, 2, 3, 4, 5, 6]
+
+
+def test_an_interrupted_run_still_finalizes_the_pages_completed_so_far(tmp_path: Path) -> None:
+    pages, run_dir = _prepare(tmp_path, "pages")
+
+    class InterruptedAtThree(RecordingEngine):
+        def _run_one_iteration(self, state, iteration, *args, **kwargs):
+            if iteration == 3:
+                raise KeyboardInterrupt
+            result = super()._run_one_iteration(state, iteration, *args, **kwargs)
+            result.validation, result.visual_check_failed = SimpleNamespace(valid=False), False
+            return result
+
+    engine = InterruptedAtThree(_capped(_config(mode="pages"), 3), [])
+    with pytest.raises(KeyboardInterrupt):
+        engine.run_pages(pages)
+
+    assert engine.failed_pages == {"index": "No candidate passed HTML validation", "about": "No candidate passed HTML validation"}
+    result = json.loads((run_dir / "result.json").read_text(encoding="utf-8"))
+    assert result["failed_pages"] == engine.failed_pages
+
+
 def test_a_single_page_run_locks_nothing(tmp_path: Path) -> None:
     pages, _ = _prepare(tmp_path, "entry")
     engine = SpecRecordingEngine(_capped(_config(mode="entry"), 2), [])
