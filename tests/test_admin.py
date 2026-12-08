@@ -542,6 +542,89 @@ def test_stopping_on_windows_kills_the_process_tree(monkeypatch, tmp_path: Path)
     assert calls and calls[0][0] == "taskkill"
 
 
+def test_a_failed_publication_recovery_still_removes_the_run_marker(tmp_path: Path, monkeypatch) -> None:
+    from wra.viewer import process as processmod
+    output_root = tmp_path / "output"
+    run_dir = output_root / "run_1"
+    run_dir.mkdir(parents=True)
+    calls = []
+    def broken(path):
+        calls.append(path)
+        raise AttributeError("'list' object has no attribute 'get'")
+    monkeypatch.setattr(processmod, "recover_publication", broken)
+    manager = ProcessManager(tmp_path / "log", [sys.executable, "-c", "pass"], output_root=output_root)
+    process = manager.start()
+    process.popen.wait(timeout=30)
+    marker = process.log_path.with_suffix(".run")
+    marker.write_text(str(run_dir), encoding="utf-8")
+    assert manager.current is process
+    assert len(calls) == 1
+    assert not marker.exists()
+    assert manager.current is process
+    assert len(calls) == 1
+
+
+def test_current_is_not_blocked_while_stop_waits_for_the_child(tmp_path: Path, monkeypatch) -> None:
+    import threading
+    from wra.viewer import process as processmod
+    monkeypatch.setattr(processmod, "_interrupt", lambda popen: None)
+    manager = ProcessManager(tmp_path / "log", [sys.executable, "-c", "import time; time.sleep(30)"])
+    process = manager.start()
+    waiting = threading.Event()
+    release = threading.Event()
+    real_wait = process.popen.wait
+    def slow_wait(timeout=None):
+        waiting.set()
+        release.wait(timeout=20)
+        return real_wait(timeout=0.01)
+    monkeypatch.setattr(process.popen, "wait", slow_wait)
+    stopper = threading.Thread(target=manager.stop)
+    stopper.start()
+    try:
+        assert waiting.wait(timeout=10)
+        seen = []
+        reader = threading.Thread(target=lambda: seen.append(manager.current))
+        reader.start()
+        reader.join(timeout=5)
+        assert not reader.is_alive()
+        assert seen == [process]
+    finally:
+        release.set()
+        stopper.join(timeout=30)
+        process.popen.kill()
+        process.popen.wait(timeout=10)
+        process.close_log()
+
+
+def test_a_second_stop_while_the_first_waits_does_not_signal_again(tmp_path: Path, monkeypatch) -> None:
+    import threading
+    from wra.viewer import process as processmod
+    interrupts = []
+    monkeypatch.setattr(processmod, "_interrupt", lambda popen: interrupts.append(popen))
+    manager = ProcessManager(tmp_path / "log", [sys.executable, "-c", "import time; time.sleep(30)"])
+    process = manager.start()
+    waiting = threading.Event()
+    release = threading.Event()
+    real_wait = process.popen.wait
+    def slow_wait(timeout=None):
+        waiting.set()
+        release.wait(timeout=20)
+        return real_wait(timeout=0.01)
+    monkeypatch.setattr(process.popen, "wait", slow_wait)
+    stopper = threading.Thread(target=manager.stop)
+    stopper.start()
+    try:
+        assert waiting.wait(timeout=10)
+        assert manager.stop() is False
+        assert len(interrupts) == 1
+    finally:
+        release.set()
+        stopper.join(timeout=30)
+        process.popen.kill()
+        process.popen.wait(timeout=10)
+        process.close_log()
+
+
 def test_posix_kill_signals_the_whole_process_group(monkeypatch) -> None:
     from wra.viewer import process as processmod
     monkeypatch.setattr(processmod.sys, "platform", "linux")

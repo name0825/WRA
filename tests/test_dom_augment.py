@@ -89,6 +89,18 @@ def test_merge_only_appends_and_never_changes_static_values() -> None:
     assert added == 4
 
 
+def test_rendered_body_text_adds_only_units_missing_from_the_static_body() -> None:
+    static = FeatureModel()
+    static.content.text = ["Home About Contact Copyright 2026 Acme Inc"]
+    dom = FeatureModel()
+    dom.content.text = ["Home About Contact Open on 2026-12-20 at noon Copyright 2026 Acme Inc"]
+
+    added = merge_rendered_dom(static, dom, set())
+
+    assert static.content.text == ["Home About Contact Copyright 2026 Acme Inc", "Open on 2026-12-20 at noon"]
+    assert added == 1
+
+
 def test_merge_skips_duplicates_counters_and_present_text() -> None:
     static = _static()
     dom = FeatureModel()

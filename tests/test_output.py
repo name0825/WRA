@@ -6,7 +6,7 @@ import pytest
 
 from wra.core.models import InputConfig
 from wra.core.output import OutputManager, _Best, reroot_assets, select_site_iteration
-from wra.core.publication import published_html_path, recover_publication
+from wra.core.publication import published_html_path, recover_publication, replace_text
 from wra.viewer.data import asset_folder
 
 
@@ -512,6 +512,30 @@ def test_site_snapshot_failure_preserves_previous_manifest(tmp_path: Path, monke
     assert _floor_result(tmp_path) == old
     assert manager.site_iteration == 1
     assert _published(tmp_path) == ("<html>index 1</html>", "<html>about 1</html>")
+
+
+def test_superseded_site_snapshots_are_deleted_and_never_a_referenced_one(tmp_path: Path) -> None:
+    manager = _site_manager(tmp_path, "best")
+    _score_iteration(manager, 1, 7, 7)
+    first = {page["publication"] for page in _floor_result(tmp_path)["pages"].values()}
+    _score_iteration(manager, 2, 9, 9)
+    current = {page["publication"] for page in _floor_result(tmp_path)["pages"].values()}
+    on_disk = {path.name for path in (tmp_path / "data" / ".published").iterdir() if path.is_dir()}
+    assert first.isdisjoint(current)
+    assert on_disk == current
+    assert all(entry.publication is None for entry in manager._history[1].values())
+    assert _published(tmp_path) == ("<html>index 2</html>", "<html>about 2</html>")
+
+
+def test_replace_text_does_not_retry_a_directory_target(tmp_path: Path, monkeypatch) -> None:
+    sleeps = []
+    monkeypatch.setattr("wra.core.publication.time.sleep", sleeps.append)
+    target = tmp_path / "index.html"
+    target.mkdir()
+    with pytest.raises(OSError):
+        replace_text(target, "<html></html>")
+    assert sleeps == []
+    assert not list(tmp_path.glob(".*.tmp"))
 
 
 def test_site_prefers_the_round_preserving_shared_source_facts(tmp_path: Path) -> None:

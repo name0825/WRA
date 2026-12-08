@@ -34,6 +34,8 @@ from wra.llm.model_selector import ModelSelector
 
 logger = logging.getLogger(__name__)
 
+LEAD_GATE_ATTEMPTS = 2
+
 
 @dataclass(frozen=True)
 class IterationResult:
@@ -314,7 +316,14 @@ class IterationEngine:
         states = [self._start_page(page) for page in pages]
         output_manager.register_pages([page.slug for page in pages])
         try:
-            self._iterate(states, iteration, site_context, output_manager, browser_tmp)
+            try:
+                self._iterate(states, iteration, site_context, output_manager, browser_tmp)
+            except KeyboardInterrupt:
+                try:
+                    self._finalize_pages(states, output_manager)
+                except Exception:
+                    logger.exception("Finalizing the pages completed before the interrupt failed")
+                raise
             # Finalizing reads the best iteration's browser artifacts, so it has
             # to happen before the temporary directory holding them is removed.
             return self._finalize_pages(states, output_manager)
@@ -336,7 +345,7 @@ class IterationEngine:
                 logger.info("Iteration %d started: pages=%d models: designer=%s generator=%s evaluator=%s", iteration, len(pending), models["designer"].name, models["generator"].name, models["evaluator"].name)
                 for index, state in enumerate(pending, start=1):
                     lead = states[0]
-                    if state is not lead and lead.best is None and not lead.done and iteration < self._config.pipeline.max_iterations:
+                    if state is not lead and lead.best is None and not lead.done and lead.stalled < LEAD_GATE_ATTEMPTS and iteration < self._config.pipeline.max_iterations:
                         continue
                     logger.info("Iteration %d, page %d/%d: slug=%s", iteration, index, len(pending), state.page.slug)
                     design_system = self._design_system(states, state)

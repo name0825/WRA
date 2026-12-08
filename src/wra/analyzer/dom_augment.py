@@ -1,9 +1,11 @@
 import re
+from difflib import SequenceMatcher
 
 from wra.core.models import BusinessInfo, Button, Content, FeatureModel, Form, Heading, Image, Link, Section, Video
 
 _SCRIPT_RE = re.compile(r"<script\b(?![^>]*type\s*=\s*[\"']?(application/(ld\+)?json|importmap))", re.IGNORECASE)
 _NUMERIC_RE = re.compile(r"^[\d\s.,:%+\-/]+$")
+_MIN_SHARED_WORDS = 3
 _REMOTE_PREFIXES = ("data:", "file:", "http:", "https:", "//")
 
 
@@ -74,12 +76,14 @@ def merge_rendered_dom(static: FeatureModel, dom: FeatureModel, known_assets: se
 
     new_texts = new_headings + new_paragraphs + new_list_items + new_labels
     body_keys = {_key(text) for text in static.content.text}
+    static_words = _key(" ".join(static.content.text)).split()
     rendered_texts = []
     for text in dom.content.text:
-        key = _key(text)
-        if len(key) >= 2 and not _NUMERIC_RE.fullmatch(key) and key not in body_keys:
-            rendered_texts.append(text)
-            body_keys.add(key)
+        for segment in _unseen_segments(text, static_words):
+            key = _key(segment)
+            if len(key) >= 2 and not _NUMERIC_RE.fullmatch(key) and key not in body_keys:
+                rendered_texts.append(segment)
+                body_keys.add(key)
     if rendered_texts:
         static.content.text.extend(rendered_texts)
         added += len(rendered_texts)
@@ -157,6 +161,21 @@ def _merge_tables(static: list[list[list[str]]], rendered: list[list[list[str]]]
             existing.append(key)
         added += 1
     return added
+
+
+def _unseen_segments(text: str, static_words: list[str]) -> list[str]:
+    words = text.split()
+    keys = [word.casefold() for word in words]
+    blocks = [block for block in SequenceMatcher(None, static_words, keys, autojunk=False).get_matching_blocks() if block.size >= _MIN_SHARED_WORDS]
+    segments = []
+    start = 0
+    for block in blocks + [None]:
+        end = block.b if block else len(words)
+        if end > start:
+            segments.append(" ".join(words[start:end]))
+        if block:
+            start = block.b + block.size
+    return segments
 
 
 def _is_unit(key: str) -> bool:

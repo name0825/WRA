@@ -25,7 +25,7 @@ def replace_text(path: Path, text: str) -> None:
                 staged.replace(path)
                 break
             except PermissionError:
-                if attempt == 9:
+                if attempt == 9 or path.is_dir():
                     raise
                 time.sleep(0.05 * (attempt + 1))
     finally:
@@ -40,6 +40,16 @@ def snapshot_page(run_dir: Path, slug: str, html: str, screenshots: Path | None)
     if screenshots is not None:
         shutil.copytree(screenshots, snapshot / "browser")
     return publication
+
+
+def prune_snapshots(run_dir: Path, keep: set[str]) -> None:
+    try:
+        entries = list((run_dir / PUBLICATIONS).iterdir())
+    except OSError:
+        return
+    for entry in entries:
+        if entry.name not in keep and re.fullmatch(r"[0-9a-f]{32}", entry.name) and entry.is_dir() and not entry.is_symlink():
+            shutil.rmtree(entry, ignore_errors=True)
 
 
 def _checked(root: Path, path: Path) -> Path:

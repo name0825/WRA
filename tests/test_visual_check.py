@@ -91,6 +91,44 @@ class SequenceClient(FakeClient):
 REFUSAL = "I cannot fulfill this request because no images were provided for analysis. Please provide the screenshots for the `desktop`, `tablet`, and `mobile` viewports so that I can perform the visual inspection."
 
 
+def test_one_defect_with_unknown_kind_or_severity_is_dropped_without_failing_the_reply(tmp_path) -> None:
+    reply = json.dumps({"defects": [
+        {"viewport": "mobile", "kind": "made_up_kind", "description": "Something odd.", "severity": "high"},
+        {"viewport": "mobile", "kind": "raw_markup", "description": "Odd severity.", "severity": "medium"},
+        {"viewport": "mobile", "kind": "raw_markup", "description": "Literal tags are visible.", "severity": "high"},
+    ]})
+    client = FakeClient(reply)
+    inspector = _inspector(tmp_path, client)
+
+    findings = inspector.inspect(_browser(), "<html></html>", model="vision-model")
+
+    assert findings == [f"{VISUAL_INSPECTION_PREFIX} [mobile] raw_markup: Literal tags are visible."]
+    assert not inspector.last_check_failed
+    assert len(client.calls) == 1
+
+
+def test_kind_and_severity_casing_is_normalized_and_drops_are_logged(tmp_path, caplog) -> None:
+    reply = json.dumps({"defects": [
+        {"viewport": "mobile", "kind": " Raw_Markup ", "description": "Literal tags are visible.", "severity": "High"},
+        {"viewport": "mobile", "kind": "made_up_kind", "description": "Something odd.", "severity": "high"},
+    ]})
+
+    with caplog.at_level(logging.WARNING):
+        findings = _inspector(tmp_path, FakeClient(reply)).inspect(_browser(), "<html></html>", model="vision-model")
+
+    assert findings == [f"{VISUAL_INSPECTION_PREFIX} [mobile] raw_markup: Literal tags are visible."]
+    assert "dropped 1 of 2 defects" in caplog.text
+
+
+def test_a_defect_that_is_not_an_object_still_fails_the_reply(tmp_path) -> None:
+    client = FakeClient(json.dumps({"defects": ["overlap", {"viewport": "mobile", "kind": "raw_markup", "description": "Tags.", "severity": "high"}]}))
+    inspector = _inspector(tmp_path, client)
+
+    assert inspector.inspect(_browser(), "", model="vision-model") == []
+    assert inspector.last_check_failed
+    assert len(client.calls) == 2
+
+
 def test_a_prose_refusal_is_retried_once_and_the_second_reply_is_used(tmp_path) -> None:
     reply = json.dumps({"defects": [{"viewport": "mobile", "kind": "raw_markup", "description": "Literal tags are visible.", "severity": "high"}]})
     client = SequenceClient([REFUSAL, f"```json\n{reply}\n```"])

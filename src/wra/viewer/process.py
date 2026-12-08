@@ -80,9 +80,13 @@ class ProcessManager:
             if run_dir.parent in trusted_roots and is_slug(run_dir.name) and run_dir.name.startswith("run_"):
                 if run_dir.resolve() == run_dir and run_dir.is_dir():
                     recover_publication(run_dir)
-            marker.unlink()
-        except (OSError, ValueError, KeyError, RuntimeError, TypeError):
+        except Exception:
             logger.warning("Could not restore the stopped run's publication exports", exc_info=True)
+        finally:
+            try:
+                marker.unlink()
+            except OSError:
+                logger.warning("Could not remove the run marker %s", marker, exc_info=True)
 
     @property
     def command(self) -> list[str]:
@@ -133,26 +137,27 @@ class ProcessManager:
         """Ask the running child to exit. False when nothing was running."""
         with self._lock:
             current = self._current
-            if current is None or not current.running:
+            if current is None or not current.running or current.stopped:
                 return False
             current.stopped = True
             # Ask first: a run holds the output directory, and killing it
             # outright leaves a half-written run behind.
             _interrupt(current.popen)
+        try:
+            current.popen.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            _kill(current.popen)
             try:
-                current.popen.wait(timeout=10)
+                current.popen.wait(timeout=5)
             except subprocess.TimeoutExpired:
-                _kill(current.popen)
-                try:
-                    current.popen.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    # Unkillable child; the handle still has to go back.
-                    pass
-            finally:
+                # Unkillable child; the handle still has to go back.
+                pass
+        finally:
+            with self._lock:
                 current.close_log()
                 if not current.running:
                     self._finish(current)
-            return True
+        return True
 
 
 def _kill(popen: subprocess.Popen) -> None:

@@ -9,7 +9,7 @@ from typing import Any
 from urllib.parse import quote
 
 from wra.core.asset_urls import rewrite_asset_urls
-from wra.core.publication import PUBLICATIONS, export_page, recover_publication, replace_text, snapshot_page
+from wra.core.publication import PUBLICATIONS, export_page, prune_snapshots, recover_publication, replace_text, snapshot_page
 
 logger = logging.getLogger(__name__)
 
@@ -279,6 +279,11 @@ class OutputManager:
             for slug, entry in changed.items():
                 export_page(self.run_dir, slug, entry.publication)
             pending.unlink()
+            referenced = {entry.publication for entry in pages.values() if entry.publication is not None}
+            prune_snapshots(self.run_dir, referenced)
+            for entry in [*self._best.values(), *(entry for pages_ in self._history.values() for entry in pages_.values())]:
+                if entry.publication not in referenced:
+                    entry.publication = None
 
     def replace_best_html(self, slug: str, html: str, floor_violations: Sequence[str]) -> None:
         best = self._current(slug)

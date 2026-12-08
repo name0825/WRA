@@ -47,6 +47,10 @@ _OCCLUSION_WORDING = re.compile(r"\b(?:covered|obscured|overlapped|hidden) by\b|
 _BOTTOM_EDGE_WORDING = re.compile(r"\b(?:cut(?:s)? off|cut|clipped|truncated|cropped)\b(?:\s+\w+){0,2}?\s+(?:at|by|below|beyond|past)\s+(?:the\s+)?(?:bottom(?: edge)? of the (?:viewport|screen|window)\b|viewport(?:'s)? bottom(?: edge)?\b|fold\b)", re.IGNORECASE)
 
 
+def _normalized(value):
+    return value.strip().lower() if isinstance(value, str) else value
+
+
 def _matching_viewports(viewport_hint: str, viewports: list[BrowserViewportResult]) -> list[BrowserViewportResult]:
     """Viewports the claim's free-text `viewport` field (e.g. `mobile`, `390px`, `tablet (768px)`) refers to, or all of them if none match."""
     text = viewport_hint.lower()
@@ -114,16 +118,23 @@ class VisualInspector:
                 response = self._llm_client.generate(prompt=prompt, model=model, options={"num_ctx": self._num_ctx}, images=[viewport.screenshot_path for viewport in shots], think=think, format=VISUAL_CHECK_SCHEMA, timeout=timeout)
                 try:
                     defects = json.loads(normalize_json_response(response))["defects"]
-                    if not isinstance(defects, list) or any(
-                        not isinstance(defect, dict)
-                        or not isinstance(defect.get("viewport"), str)
-                        or defect.get("kind") not in DEFECT_KINDS
-                        or defect.get("severity") not in ("high", "low")
-                        or not isinstance(defect.get("description"), str)
-                        or not defect["description"].strip()
-                        for defect in defects
-                    ):
+                    if not isinstance(defects, list) or not all(isinstance(defect, dict) for defect in defects):
                         raise ValueError("Visual inspection defects did not match their schema")
+                    received = len(defects)
+                    defects = [
+                        {**defect, "kind": _normalized(defect.get("kind")), "severity": _normalized(defect.get("severity"))}
+                        for defect in defects
+                    ]
+                    defects = [
+                        defect for defect in defects
+                        if isinstance(defect.get("viewport"), str)
+                        and defect["kind"] in DEFECT_KINDS
+                        and defect["severity"] in ("high", "low")
+                        and isinstance(defect.get("description"), str)
+                        and defect["description"].strip()
+                    ]
+                    if len(defects) < received:
+                        logger.warning("Visual inspection dropped %d of %d defects with an invalid kind, severity, viewport, or description", received - len(defects), received)
                     break
                 except (ValueError, KeyError, TypeError) as exc:
                     if attempt == 2:
