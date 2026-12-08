@@ -133,6 +133,9 @@ def create_admin_blueprint(config: ViewerConfig, output_root: Path) -> Blueprint
         if not config.admin.allow_run:
             return redirect("/admin/process?error=실행이 잠겨 있습니다 (viewer.admin.allow_run).")
         stopped = manager.stop()
+        current = manager.current
+        if not stopped and current is not None and current.running and current.stopped:
+            return redirect("/admin/process?message=중지 중입니다.")
         return redirect("/admin/process?" + ("message=프로세스를 중지했습니다." if stopped else "error=실행 중인 프로세스가 없습니다."))
 
     @blueprint.route("/process/tail")

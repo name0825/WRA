@@ -120,6 +120,15 @@ def test_kind_and_severity_casing_is_normalized_and_drops_are_logged(tmp_path, c
     assert "dropped 1 of 2 defects" in caplog.text
 
 
+def test_a_reply_whose_defects_are_all_invalid_fails_instead_of_passing_clean(tmp_path) -> None:
+    client = FakeClient(json.dumps({"defects": [{"viewport": "mobile", "kind": "made_up_kind", "description": "Something odd.", "severity": "high"}]}))
+    inspector = _inspector(tmp_path, client)
+
+    assert inspector.inspect(_browser(), "", model="vision-model") == []
+    assert inspector.last_check_failed
+    assert len(client.calls) == 2
+
+
 def test_a_defect_that_is_not_an_object_still_fails_the_reply(tmp_path) -> None:
     client = FakeClient(json.dumps({"defects": ["overlap", {"viewport": "mobile", "kind": "raw_markup", "description": "Tags.", "severity": "high"}]}))
     inspector = _inspector(tmp_path, client)
