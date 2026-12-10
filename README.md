@@ -22,7 +22,7 @@ input/  (HTML + assets/  또는  브리프 .md/.txt/.yaml)
 평가기 (LLM) ............. 항목별 점수와 요약
   ▼
 회차 반복 ................ pipeline.max_iterations, pipeline.termination
-  │    refine 활성 시 2회차부터 최고 결과를 국소 수정 (pipeline.refine.enabled)
+  │    2회차부터 직전 채택본을 refine/edit/redesign 중 한 경로로 수정 (pipeline.revision.mode)
   ▼
 output/run_<timestamp>/<slug>.html
 ```
@@ -143,10 +143,10 @@ show-pages        # http://localhost:5002 (viewer.port 기본값)
 | `input.vision` | `enabled`, `min_bytes`, `min_dimension`, `max_images`, `screenshot`, `reveal_animations`, `concurrency`, `cache_directory` | 이미지 판독과 원본 스크린샷. 캐시는 파일 내용 기준 (`.cache/vision`) |
 | `creator` | `max_pages` | 브리프 모드에서 만들 최대 페이지 수 (`4`) |
 | `design` | `mode` | 디자인 모드 (`"auto"`) |
-| `browser` | `enabled`, `timeout_ms`, `screenshot`, `viewports` | Playwright 평가. 샘플 뷰포트는 desktop 1440×900, tablet 768×1024, mobile 390×844 |
-| `browser` | `evaluation_max_pixels` | 평가 스크린샷의 최대 픽셀 수 (`src/wra/browser/models.py`에서 읽음) |
+| `browser` | `enabled`, `timeout_ms`, `screenshot`, `viewports` | Playwright 평가. 샘플 뷰포트는 desktop 1440×900, tablet 768×1024, mobile 390×844, wide 1920×1080 |
+| `browser` | `evaluation_max_pixels` | 평가 스크린샷의 최대 픽셀 수 (`src/wra/browser/models.py`에서 읽음). 기본값 `30000000`, 엔드포인트가 413으로 용량 초과를 응답하면 이미지를 절반으로 줄여 재시도함 |
 | `pipeline` | `max_iterations`, `evaluation_threshold`, `termination.enabled`, `termination.patience` | 회차 상한(`4`), 목표 점수(`8.0`), 최고점이 `patience`(`3`)회 갱신되지 않으면 페이지 종료 |
-| `pipeline.refine` | `enabled`(`false`), `redesign_after_stalls`, `weakest_dimensions` | 활성 시 2회차부터 최고 결과를 국소 수정. 연속 실패하면 전체 재설계로 복귀. 한 번에 고칠 최저점 항목 수 |
+| `pipeline.revision` | `mode`(`auto`), `redesign_after_stalls`, `weakest_dimensions` | 2회차부터 직전 채택본을 수정하는 경로. `refine`은 HTML 국소 수정, `edit`은 설계 수정 후 이전 HTML 부분 수정, `redesign`은 설계·HTML 재생성, `auto`는 약점·정체·후퇴에 따라 고름. 고정 모드의 예외는 refine 실패 시 redesign, edit 컨텍스트 초과 시 redesign(`route.json`의 `fallback`). 옛 `pipeline.refine`은 오류로 거부됨: `enabled: true` → `mode: auto`(또는 `refine`), `enabled: false` → `mode: redesign` |
 | `pipeline.output` | `save_mode` | 저장 범위 (`"all"` 또는 `"best"`) |
 | `recovery` | `max_retries`, `initial_num_ctx`, `initial_ceiling_num_ctx`, `max_num_ctx`, `growth_power`, `*_output_headroom_tokens` | 응답이 잘리거나 형식이 틀릴 때의 재시도와 컨텍스트 창 확장 정책 |
 | `logging` | `level`, `console_level`, `directory` | 로그 수준과 저장 폴더 (`log`) |
@@ -198,7 +198,7 @@ output/run_YYYYMMDD_HHMMSS/
             ├── validation.json  # HTML 검증 결과
             ├── evaluation.json  # LLM 평가 점수
             ├── browser.json     # 브라우저 평가 결과
-            ├── route.json       # 회차 경로와 refine 실패 여부
+            ├── route.json       # 회차 경로, 기준 회차, 선택 이유, fallback
             └── floor.json       # 입력 품질 하한 판정
 ```
 

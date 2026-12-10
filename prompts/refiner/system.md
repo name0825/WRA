@@ -107,3 +107,5 @@ image references copied exactly from `Source image inventory` to repair a report
 Preserve existing `src` and `url()` references unless a reported image defect requires
 replacing one with an exact reference from `Source image inventory`. New image references
 must also come from that inventory. Never invent a path or URL.
+
+When the input holds a defect history, fix every open defect it lists (persisting, new or reintroduced) and do not bring a fixed one back.

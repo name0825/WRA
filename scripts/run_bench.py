@@ -1,7 +1,7 @@
 """Run the quality benchmark: every sample through `redesign` with benchmark config.
 
 config/config.yaml is swapped per sample and always restored from a backup.
-Usage: python scripts/run_bench.py <log_dir> [sample ...] [--mode rewrite|refine] [--check]
+Usage: python scripts/run_bench.py <log_dir> [sample ...] [--mode auto|refine|edit|redesign] [--check]
 """
 import argparse
 import json
@@ -30,8 +30,8 @@ SAMPLES = {
     "brief": None,
 }
 COPIED_INPUTS = {
-    "portfolio": ("input.html", "Logo.png"),
-    "brief": ("input.txt", "Logo.png"),
+    "portfolio": ("input.html",),
+    "brief": ("input.txt",),
 }
 OVERRIDES = [
     (r'(\n  directory: )"[^"]*"', None),
@@ -42,14 +42,17 @@ OVERRIDES = [
 ]
 
 
-def bench_config(text: str, input_dir: Path, mode: str = "rewrite", iterations: int = 3) -> str:
+def bench_config(text: str, input_dir: Path, mode: str = "redesign", iterations: int = 3) -> str:
     for pattern, value in [(r"(\n  max_iterations: )\S+", str(iterations)), *OVERRIDES]:
         value = value or f'"{input_dir.as_posix()}"'
         text, count = re.subn(pattern, lambda m: m.group(1) + value, text, count=1)
         if count != 1:
             raise SystemExit(f"config key not found: {pattern}")
-    refine = "true" if mode == "refine" else "false"
-    return re.sub(r"(\n  refine:\n    enabled: )\S+", lambda m: m.group(1) + refine, text, count=1)
+    pattern = r"(\n  revision:\n    mode: )\S+"
+    text, count = re.subn(pattern, lambda m: m.group(1) + mode, text, count=1)
+    if count != 1:
+        raise SystemExit(f"config key not found: {pattern}")
+    return text
 
 
 def copied_sources(sample: str) -> list[tuple[str, Path]]:
@@ -100,15 +103,15 @@ def check(names: list[str], modes: list[str], log_dir: Path, iterations: int = 3
                 errors.append(f"{name}/{mode}: max_iterations={pipeline.max_iterations}")
             if config.content.freedom != "madmax":
                 errors.append(f"{name}/{mode}: freedom={config.content.freedom}")
-            if pipeline.refine.enabled != (mode == "refine"):
-                errors.append(f"{name}/{mode}: refine.enabled={pipeline.refine.enabled}")
+            if pipeline.revision.mode != mode:
+                errors.append(f"{name}/{mode}: revision.mode={pipeline.revision.mode}")
             if termination.enabled and not (pipeline.evaluation_threshold > 10 and termination.patience == 0):
                 errors.append(f"{name}/{mode}: early termination is effective")
             if Path(config.input.directory) != input_dir:
                 errors.append(f"{name}/{mode}: input.directory={config.input.directory}")
             asset_directory = (input_dir / config.input.asset_directory).is_dir()
             single = config.models.single
-            print(f"{name}\t{mode}\tfreedom={config.content.freedom}\tmax_iterations={pipeline.max_iterations}\trefine={pipeline.refine.enabled}\tredesign_after_stalls={pipeline.refine.redesign_after_stalls}\ttermination={termination.enabled}/{pipeline.evaluation_threshold}/{termination.patience}\ttemperature={config.ollama.temperature}\tseed={config.ollama.seed}\tviewports={','.join(v.name for v in config.browser.viewports)}\tsingle={single.enabled}:{single.name}\tinput={input_dir}\tasset_directory_exists={asset_directory}")
+            print(f"{name}\t{mode}\tfreedom={config.content.freedom}\tmax_iterations={pipeline.max_iterations}\trevision={pipeline.revision.mode}\tredesign_after_stalls={pipeline.revision.redesign_after_stalls}\ttermination={termination.enabled}/{pipeline.evaluation_threshold}/{termination.patience}\ttemperature={config.ollama.temperature}\tseed={config.ollama.seed}\tviewports={','.join(v.name for v in config.browser.viewports)}\tsingle={single.enabled}:{single.name}\tinput={input_dir}\tasset_directory_exists={asset_directory}")
     if errors:
         raise SystemExit("check failed:\n" + "\n".join(errors))
     print("check ok")
@@ -177,14 +180,14 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("log_dir", type=Path)
     parser.add_argument("samples", nargs="*")
-    parser.add_argument("--mode", choices=("rewrite", "refine"), default="rewrite")
+    parser.add_argument("--mode", choices=("auto", "refine", "edit", "redesign"), default="redesign")
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--iterations", type=int, default=3)
     args = parser.parse_args(argv)
     log_dir = args.log_dir.resolve()
     names = args.samples or list(SAMPLES)
     if args.check:
-        check(names, ["rewrite", "refine"], log_dir, args.iterations)
+        check(names, ["auto", "refine", "edit", "redesign"], log_dir, args.iterations)
         return
     log_dir.mkdir(parents=True, exist_ok=True)
     write_bench_meta(log_dir, args.mode, names)

@@ -109,6 +109,27 @@ def _brand_forms(features) -> set[str]:
     return forms
 
 
+def masthead_hangul_names(source_html: str, features) -> dict[str, str]:
+    brands = _brand_forms(features)
+    names: dict[str, str] = {}
+    masthead: list[str] = []
+    length = 0
+    for node in extract_visible_text(source_html, "\n").split("\n"):
+        node = " ".join(node.split())
+        if node:
+            masthead.append(node)
+            length += len(node)
+        if length >= _MASTHEAD_CHARS:
+            break
+    for node in masthead:
+        for pattern in (_HANGUL_THEN_LATIN, _LATIN_THEN_HANGUL):
+            for match in pattern.finditer(node):
+                latin = re.sub(r"[\W_]+", "", match.group("latin")).casefold()
+                if len(latin) >= _MIN_BRAND_CHARS and any(latin in brand or brand in latin for brand in brands):
+                    names.setdefault(normalize_for_match(match.group("hangul")), " ".join(match.group("hangul").split()))
+    return names
+
+
 def find_dropped_identity_name(html: str, source_html: str, features) -> list[str]:
     """The subject's source-script (Hangul) name that the page no longer carries anywhere.
 
@@ -126,22 +147,8 @@ def find_dropped_identity_name(html: str, source_html: str, features) -> list[st
     company = features.business.company_name if features.business else None
     if company and _HANGUL.search(company) and normalize_for_match(company) in normalize_for_match(source_text):
         names.setdefault(normalize_for_match(company), " ".join(company.split()))
-    brands = _brand_forms(features)
-    masthead: list[str] = []
-    length = 0
-    for node in extract_visible_text(source_html, "\n").split("\n"):
-        node = " ".join(node.split())
-        if node:
-            masthead.append(node)
-            length += len(node)
-        if length >= _MASTHEAD_CHARS:
-            break
-    for node in masthead:
-        for pattern in (_HANGUL_THEN_LATIN, _LATIN_THEN_HANGUL):
-            for match in pattern.finditer(node):
-                latin = re.sub(r"[\W_]+", "", match.group("latin")).casefold()
-                if len(latin) >= _MIN_BRAND_CHARS and any(latin in brand or brand in latin for brand in brands):
-                    names.setdefault(normalize_for_match(match.group("hangul")), " ".join(match.group("hangul").split()))
+    for key, spelling in masthead_hangul_names(source_html, features).items():
+        names.setdefault(key, spelling)
     if not names:
         return []
     page_text = normalize_for_match(extract_visible_text(html))

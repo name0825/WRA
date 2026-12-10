@@ -87,7 +87,7 @@ def test_a_first_result_that_cannot_be_scored_is_still_something_to_build_on() -
 def test_the_rejected_attempt_is_described_for_the_next_one() -> None:
     state = _state()
     state.record(_result(1, _evaluation(9.0)))
-    state.record(_result(2, _evaluation(9.0, ux=4.0, readability=5.0)))
+    state.record(_result(2, _evaluation(9.0, ux=4.0, readability=5.0)), regressions=["lost a section"])
 
     setback = state.setback
     assert setback is not None
@@ -199,7 +199,7 @@ class _Generator:
     def __init__(self) -> None:
         self.calls = 0
 
-    def generate(self, features, design_spec, generation_rules, model, think=None, timeout=None, asset_root=None, preserve_facts=False):
+    def generate(self, features, design_spec, generation_rules, model, think=None, timeout=None, asset_root=None, preserve_facts=False, previous_html=None, spec_changes=None, defect_history=None):
         self.calls += 1
         return f"<html>v{self.calls}</html>"
 
@@ -311,7 +311,7 @@ def test_the_engine_revises_the_best_page_not_the_last(tmp_path: Path, monkeypat
     designer, generator = _Designer(), _Generator()
     config = _config(patience=0)
     # save_mode "best" keeps the run from serialising the stub DesignSpec.
-    pipeline = config.pipeline.model_copy(update={"max_iterations": 3, "output": config.pipeline.output.model_copy(update={"save_mode": "best"})})
+    pipeline = config.pipeline.model_copy(update={"max_iterations": 3, "revision": config.pipeline.revision.model_copy(update={"mode": "redesign"}), "output": config.pipeline.output.model_copy(update={"save_mode": "best"})})
     config = config.model_copy(update={"pipeline": pipeline})
     engine = IterationEngine(config=config, designer=designer, generator=generator, evaluator=_Evaluator([8.5, 4.0, 5.0]))
 
@@ -373,7 +373,7 @@ class _HtmlGenerator:
         self.pages = list(pages)
         self.calls = 0
 
-    def generate(self, features, design_spec, generation_rules, model, think=None, timeout=None, asset_root=None, preserve_facts=False):
+    def generate(self, features, design_spec, generation_rules, model, think=None, timeout=None, asset_root=None, preserve_facts=False, previous_html=None, spec_changes=None, defect_history=None):
         page = self.pages[min(self.calls, len(self.pages) - 1)]
         self.calls += 1
         return page
@@ -406,7 +406,7 @@ class _NoteRefiner:
         self.pages = list(pages)
         self.regressions: list = []
 
-    def refine(self, features, html, evaluation, design_spec=None, content_findings=None, ux_findings=None, visual_findings=None, model=None, think=None, timeout=None, asset_root=None, regressions=None):
+    def refine(self, features, html, evaluation, design_spec=None, content_findings=None, ux_findings=None, visual_findings=None, model=None, think=None, timeout=None, asset_root=None, regressions=None, defect_history=None):
         self.regressions.append(regressions)
         return self.pages[min(len(self.regressions) - 1, len(self.pages) - 1)]
 
@@ -417,7 +417,7 @@ def _run_engine(tmp_path: Path, monkeypatch, pages, evaluations, max_iterations=
     config = _config(patience=0)
     pipeline = config.pipeline.model_copy(update={
         "max_iterations": max_iterations, "evaluation_threshold": 99.0,
-        "refine": config.pipeline.refine.model_copy(update={"enabled": refiner is not None, "redesign_after_stalls": 0}),
+        "revision": config.pipeline.revision.model_copy(update={"mode": "refine" if refiner is not None else "redesign", "redesign_after_stalls": 0}),
         "output": config.pipeline.output.model_copy(update={"save_mode": "best"}),
     })
     config = config.model_copy(update={"pipeline": pipeline, "browser": config.browser.model_copy(update={"enabled": browsers is not None})})
@@ -486,7 +486,7 @@ def test_a_higher_scoring_page_with_a_new_broken_image_is_not_adopted(tmp_path: 
 
 def _refining_engine(**refine) -> IterationEngine:
     data = sample_config_data()
-    data["pipeline"] = {**data["pipeline"], "refine": {"enabled": True, **refine}}
+    data["pipeline"] = {**data["pipeline"], "revision": {"mode": "auto", **refine}}
     return IterationEngine(config=WRAConfig.model_validate(data), designer=None, generator=None, evaluator=None, refiner=object())
 
 
@@ -495,28 +495,28 @@ def _stuck_state(forced_visible: int, stalled: int = 0) -> _PageRun:
     state = _state()
     state.stalled = stalled
     evaluation = _evaluation(9.0, visual_hierarchy=6.0, readability=6.0)
-    state.best = SimpleNamespace(evaluation=evaluation, browser=browser, html="<html></html>", design_spec=None, iteration=1)
+    state.best = state.base = SimpleNamespace(evaluation=evaluation, browser=browser, html="<html></html>", design_spec=None, iteration=1)
     return state
 
 
 def test_a_stuck_reveal_is_refined_even_when_a_structural_dimension_is_weakest() -> None:
-    assert _refining_engine()._refines(_stuck_state(forced_visible=28))
+    assert _refining_engine()._choose_route(_stuck_state(forced_visible=28))[0] == "refine"
 
 
-def test_a_stuck_reveal_is_not_refined_when_refining_is_disabled() -> None:
-    assert not _refining_engine(enabled=False)._refines(_stuck_state(forced_visible=28))
+def test_a_stuck_reveal_is_redesigned_when_the_mode_is_redesign() -> None:
+    assert _refining_engine(mode="redesign")._choose_route(_stuck_state(forced_visible=28))[0] == "redesign"
 
 
 def test_a_stuck_reveal_is_redesigned_once_the_page_has_stalled() -> None:
-    assert not _refining_engine(redesign_after_stalls=2)._refines(_stuck_state(forced_visible=28, stalled=2))
+    assert _refining_engine(redesign_after_stalls=2)._choose_route(_stuck_state(forced_visible=28, stalled=2))[0] == "redesign"
 
 
-def test_a_stuck_reveal_is_redesigned_after_a_failed_attempt_even_when_stall_redesign_is_disabled() -> None:
-    assert not _refining_engine(redesign_after_stalls=0)._refines(_stuck_state(forced_visible=28, stalled=1))
+def test_a_stuck_reveal_is_not_refined_after_a_failed_attempt_even_when_stall_redesign_is_disabled() -> None:
+    assert _refining_engine(redesign_after_stalls=0)._choose_route(_stuck_state(forced_visible=28, stalled=1))[0] == "edit"
 
 
-def test_a_structural_weakness_without_a_stuck_reveal_is_still_redesigned() -> None:
-    assert not _refining_engine()._refines(_stuck_state(forced_visible=0))
+def test_a_structural_weakness_without_a_stuck_reveal_is_edited_not_refined() -> None:
+    assert _refining_engine()._choose_route(_stuck_state(forced_visible=0))[0] == "edit"
 
 
 # --- the floor gate -----------------------------------------------------------
@@ -624,7 +624,7 @@ def _run_floor_engine(tmp_path: Path, monkeypatch, pages, evaluations, created=T
     config = _config(patience=0)
     pipeline = config.pipeline.model_copy(update={
         "max_iterations": len(pages), "evaluation_threshold": 99.0,
-        "refine": config.pipeline.refine.model_copy(update={"enabled": False}),
+        "revision": config.pipeline.revision.model_copy(update={"mode": "redesign"}),
         "output": config.pipeline.output.model_copy(update={"save_mode": "best"}),
     })
     config = config.model_copy(update={"pipeline": pipeline, "content": config.content.model_copy(update={"freedom": "high"}), "browser": config.browser.model_copy(update={"enabled": False})})
@@ -691,7 +691,7 @@ def test_a_multi_page_run_publishes_every_page_from_one_iteration(tmp_path: Path
     config = _config(patience=0)
     pipeline = config.pipeline.model_copy(update={
         "max_iterations": 3, "evaluation_threshold": 99.0,
-        "refine": config.pipeline.refine.model_copy(update={"enabled": False}),
+        "revision": config.pipeline.revision.model_copy(update={"mode": "redesign"}),
         "output": config.pipeline.output.model_copy(update={"save_mode": "best"}),
     })
     config = config.model_copy(update={"pipeline": pipeline})

@@ -1,9 +1,15 @@
+import io
 import json
 import logging
 
+import pytest
+from PIL import Image
+
 from wra.browser.models import BrowserEvaluationResult, BrowserViewportResult, ContrastFailure, EdgeHuggingTextElement, HeaderOverlapPair, OccludedTextElement, OverflowElement, VerticalGapBand, WrappedTextElement
+from wra.evaluator.screenshots import PIXELS_PER_IMAGE_TOKEN
 from wra.evaluator.visual_check import VISUAL_CHECK_SCHEMA, VISUAL_INSPECTION_PREFIX, VisualInspector
 from wra.llm.client import LLMClient
+from wra.llm.context import OUTPUT_HEADROOM_TOKENS
 from wra.validator.visual import find_vertical_gap_defects
 
 
@@ -20,10 +26,10 @@ class FakeClient(LLMClient):
         return self.response
 
 
-def _inspector(tmp_path, client: FakeClient) -> VisualInspector:
+def _inspector(tmp_path, client: FakeClient, **options) -> VisualInspector:
     prompt_path = tmp_path / "visual.md"
     prompt_path.write_text("Inspect the screenshots.", encoding="utf-8")
-    return VisualInspector(client, prompt_path=prompt_path)
+    return VisualInspector(client, prompt_path=prompt_path, **options)
 
 
 def _browser(with_screenshots: bool = True) -> BrowserEvaluationResult:
@@ -585,5 +591,75 @@ def test_broken_layout_overflow_claim_kept_with_measured_horizontal_overflow(tmp
     response = _single_defect("broken_layout", "The hero content runs past the screen edge.", viewport="mobile")
 
     findings = _inspector(tmp_path, FakeClient(response)).inspect(browser_result, "<html></html>", model="vision-model")
+
+    assert len(findings) == 1
+
+
+def _png(path, width: int, height: int) -> str:
+    Image.new("RGB", (width, height), "white").save(path)
+    return str(path)
+
+
+def _png_browser(tmp_path, desktop: tuple[int, int], mobile: tuple[int, int]) -> BrowserEvaluationResult:
+    return BrowserEvaluationResult(enabled=True, viewports=[
+        BrowserViewportResult(name="desktop", width=desktop[0], height=desktop[1], screenshot_path=_png(tmp_path / "desktop.png", *desktop)),
+        BrowserViewportResult(name="mobile", width=mobile[0], height=mobile[1], screenshot_path=_png(tmp_path / "mobile.png", *mobile)),
+    ])
+
+
+def _pixels(image: bytes) -> int:
+    width, height = Image.open(io.BytesIO(image)).size
+    return width * height
+
+
+def test_screenshots_over_the_context_budget_are_scaled_to_fit(tmp_path) -> None:
+    client = FakeClient('{"defects": []}')
+
+    _inspector(tmp_path, client, num_ctx=8192).inspect(_png_browser(tmp_path, (1440, 6000), (390, 8000)), "<html></html>", model="vision-model")
+
+    images = client.calls[0]["images"]
+    assert all(isinstance(image, bytes) for image in images)
+    assert sum(_pixels(image) for image in images) <= (8192 - OUTPUT_HEADROOM_TOKENS) * PIXELS_PER_IMAGE_TOKEN
+
+
+def test_screenshots_within_the_context_budget_are_sent_as_paths(tmp_path) -> None:
+    client = FakeClient('{"defects": []}')
+
+    _inspector(tmp_path, client, num_ctx=8192).inspect(_png_browser(tmp_path, (1440, 900), (390, 844)), "<html></html>", model="vision-model")
+
+    assert client.calls[0]["images"] == [str(tmp_path / "desktop.png"), str(tmp_path / "mobile.png")]
+
+
+def test_screenshot_max_pixels_caps_the_budget(tmp_path) -> None:
+    client = FakeClient('{"defects": []}')
+
+    _inspector(tmp_path, client, num_ctx=8192, screenshot_max_pixels=1_000_000).inspect(_png_browser(tmp_path, (1440, 900), (390, 844)), "<html></html>", model="vision-model")
+
+    images = client.calls[0]["images"]
+    assert all(isinstance(image, bytes) for image in images)
+    assert sum(_pixels(image) for image in images) <= 1_000_000
+
+
+def _wide_overflow_browser() -> BrowserEvaluationResult:
+    return BrowserEvaluationResult(enabled=True, viewports=[
+        BrowserViewportResult(name="desktop", width=1440, height=900, screenshot_path="desktop.png"),
+        BrowserViewportResult(name="wide", width=1920, height=1080, screenshot_path="wide.png", horizontal_overflow=True, scroll_width=2100),
+    ])
+
+
+@pytest.mark.parametrize("viewport", ["desktop, widescreen", "desktop, content too wide", "desktop, overly wide", "desktop, wide-screen"])
+def test_a_word_mentioning_a_viewport_name_does_not_claim_that_viewport(tmp_path, viewport) -> None:
+    response = _single_defect("broken_layout", "The hero content runs past the screen edge.", viewport=viewport)
+
+    findings = _inspector(tmp_path, FakeClient(response)).inspect(_wide_overflow_browser(), "<html></html>", model="vision-model")
+
+    assert findings == []
+
+
+@pytest.mark.parametrize("viewport", ["wide", "wide (1920px)", "1920px"])
+def test_a_claim_naming_the_wide_viewport_by_name_or_width_keeps_its_overflow(tmp_path, viewport) -> None:
+    response = _single_defect("broken_layout", "The hero content runs past the screen edge.", viewport=viewport)
+
+    findings = _inspector(tmp_path, FakeClient(response)).inspect(_wide_overflow_browser(), "<html></html>", model="vision-model")
 
     assert len(findings) == 1

@@ -67,8 +67,8 @@ def build_vision_analyzer(config: WRAConfig, llm_client) -> VisionAnalyzer | Non
 
 def build_visual_inspector(config: WRAConfig, llm_client) -> VisualInspector:
     if config.models.single.enabled and config.models.single.num_ctx is not None:
-        return VisualInspector(llm_client, num_ctx=config.models.single.num_ctx)
-    return VisualInspector(llm_client)
+        return VisualInspector(llm_client, num_ctx=config.models.single.num_ctx, screenshot_max_pixels=config.browser.evaluation_max_pixels)
+    return VisualInspector(llm_client, screenshot_max_pixels=config.browser.evaluation_max_pixels)
 
 
 def build_site_planner(config: WRAConfig, llm_client) -> SitePlanner | None:
@@ -90,11 +90,11 @@ def build_creator(config: WRAConfig, llm_client) -> Creator:
 
 def build_refiner(config: WRAConfig, llm_client) -> HTMLRefiner | None:
     """Build the stage that edits the best page toward its weakest dimensions."""
-    if not config.pipeline.refine.enabled:
+    if config.pipeline.revision.mode not in ("auto", "refine"):
         return None
     spec = ModelSelector.select(config.models.refiner or config.models.generator, "refiner")
-    logger.info("Refiner model selected: %s weakest=%d", spec.name, config.pipeline.refine.weakest_dimensions)
-    return HTMLRefiner(llm_client=llm_client, model=spec.name, max_retries=config.recovery.max_retries, weakest=config.pipeline.refine.weakest_dimensions, think=spec.think, timeout=spec.timeout, min_num_ctx=config.recovery.initial_num_ctx, max_num_ctx=config.recovery.max_num_ctx, ceiling_num_ctx=config.recovery.initial_ceiling_num_ctx, output_headroom_tokens=config.recovery.generator_output_headroom_tokens, content_freedom=config.content.freedom)
+    logger.info("Refiner model selected: %s weakest=%d", spec.name, config.pipeline.revision.weakest_dimensions)
+    return HTMLRefiner(llm_client=llm_client, model=spec.name, max_retries=config.recovery.max_retries, weakest=config.pipeline.revision.weakest_dimensions, think=spec.think, timeout=spec.timeout, min_num_ctx=config.recovery.initial_num_ctx, max_num_ctx=config.recovery.max_num_ctx, ceiling_num_ctx=config.recovery.initial_ceiling_num_ctx, output_headroom_tokens=config.recovery.generator_output_headroom_tokens, content_freedom=config.content.freedom)
 
 
 def creating_config(config: WRAConfig) -> WRAConfig:

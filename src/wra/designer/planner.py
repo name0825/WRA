@@ -127,7 +127,10 @@ class DesignPlanner:
             allow_forms=allow_forms,
         )
 
+    last_prompt: str | None = None
+
     def _generate_and_validate(self, original_prompt, features, recovery_context, model, think=None, timeout=None, allow_forms=True):
+        self.last_prompt = original_prompt
         base_num_ctx = estimate_num_ctx(original_prompt, self._recovery_policy.initial_num_ctx, self._recovery_policy.max_num_ctx, ceiling=self._recovery_policy.ceiling_num_ctx, headroom_tokens=self._recovery_policy.output_headroom_tokens)
         current_num_ctx = base_num_ctx
         previous_response = None

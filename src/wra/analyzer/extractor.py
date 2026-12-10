@@ -90,7 +90,7 @@ def extract_content(root: HTMLNode) -> Content:
         entries: list[str] = []
         term: str | None = None
         definitions: list[str] = []
-        for child in node.children:
+        for child in [grandchild for child in node.children for grandchild in (child.children if child.tag == "div" else [child])]:
             if child.tag == "dt":
                 if term is not None:
                     entries.append(f"{term} — {', '.join(definitions)}" if definitions else term)

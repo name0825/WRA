@@ -8,7 +8,8 @@ from wra.core.models import ContentFreedom, FeatureModel, FrameworkConfig
 from wra.designer.schema import DesignSpec
 from wra.llm.client import LLMClient
 from wra.llm.context import COMPACT_JSON, estimate_num_ctx, estimate_tokens
-from wra.utils.placeholders import protect_features, restore
+from wra.core.defects import defect_history_block
+from wra.utils.placeholders import protect_features, protect_text, restore
 from wra.validator.anchors import repair_broken_anchors, repair_doubled_url_schemes
 from wra.validator.facts import business_facts
 from wra.validator.html import validate_html
@@ -55,6 +56,10 @@ class GeneratorError(ValueError):
     """Raised when a DesignSpec cannot be converted into valid HTML."""
 
 
+class GeneratorContextError(GeneratorError):
+    """Raised when the generation prompt and its output headroom exceed the maximum context window."""
+
+
 class HTMLGenerator:
     """Generate and recover a complete HTML document from a FeatureModel and DesignSpec."""
 
@@ -69,7 +74,9 @@ class HTMLGenerator:
         self._recovery_prompt_path = Path(recovery_prompt_path)
         self._recovery_policy = recovery_policy or RecoveryPolicy()
 
-    def generate(self, features: FeatureModel, design_spec: DesignSpec, generation_rules: list[str] | None = None, model: str | None = None, think: bool | None = None, timeout: float | None = None, asset_root: str | Path | None = None, preserve_facts: bool = False, missing_brief_facts: list[dict] | None = None) -> str:
+    last_prompt: str | None = None
+
+    def generate(self, features: FeatureModel, design_spec: DesignSpec, generation_rules: list[str] | None = None, model: str | None = None, think: bool | None = None, timeout: float | None = None, asset_root: str | Path | None = None, preserve_facts: bool = False, missing_brief_facts: list[dict] | None = None, source_fact_findings: list[str] | None = None, previous_html: str | None = None, spec_changes: dict | None = None, defect_history: list[dict] | None = None) -> str:
         selected_model = model or self._generator_model
         selected_think = self._generator_think if think is None else think
         selected_timeout = self._generator_timeout if timeout is None else timeout
@@ -79,7 +86,9 @@ class HTMLGenerator:
         prompt_template = self._prompt_path.read_text(encoding="utf-8")
         revision_template = self._recovery_prompt_path.read_text(encoding="utf-8")
         protected_features, placeholder_map = protect_features(features)
-        original_prompt = self._build_prompt(prompt_template, protected_features, design_spec, generation_rules, cdn_tags, self._frameworks, preserve_facts, missing_brief_facts)
+        protected_previous = protect_text(previous_html, placeholder_map) if previous_html is not None else None
+        original_prompt = self._build_prompt(prompt_template, protected_features, design_spec, generation_rules, cdn_tags, self._frameworks, preserve_facts, missing_brief_facts, source_fact_findings, protected_previous, spec_changes, defect_history)
+        self.last_prompt = original_prompt
         prompt = original_prompt
         previous_response = None
         base_num_ctx = estimate_num_ctx(original_prompt, self._recovery_policy.initial_num_ctx, self._recovery_policy.max_num_ctx, ceiling=self._recovery_policy.ceiling_num_ctx, headroom_tokens=self._recovery_policy.output_headroom_tokens)
@@ -97,7 +106,7 @@ class HTMLGenerator:
                 )
                 num_ctx = estimate_num_ctx(prompt, num_ctx, self._recovery_policy.max_num_ctx, ceiling=None, headroom_tokens=self._recovery_policy.output_headroom_tokens)
             if estimate_tokens(prompt) + self._recovery_policy.output_headroom_tokens > num_ctx:
-                raise GeneratorError("Authoritative generation input and output headroom exceed the maximum context window")
+                raise GeneratorContextError("Authoritative generation input and output headroom exceed the maximum context window")
             logger.info("HTML Generator attempt %d/%d: model=%s num_ctx=%d think=%s timeout=%s", attempt + 1, self._recovery_policy.max_retries + 1, selected_model, num_ctx, selected_think, selected_timeout)
             try:
                 # The generator returns HTML, not JSON. Ollama's structured-output
@@ -275,7 +284,24 @@ class HTMLGenerator:
         )
 
     @staticmethod
-    def _build_prompt(prompt_template, features, design_spec, generation_rules, cdn_tags, frameworks=None, preserve_facts=False, missing_brief_facts=None):
+    def _source_fact_findings_block(findings: list[str] | None) -> str:
+        if not findings:
+            return ""
+        lines = "\n".join(f"- {finding}" for finding in findings)
+        return f"Source facts the previous page dropped, restore every one in the section it belongs to, using the source wording:\n{lines}\n\n"
+
+    @staticmethod
+    def _edit_block(previous_html, spec_changes):
+        if previous_html is None:
+            return ""
+        return (
+            "Previous page to edit, the accepted base. Output the complete edited document: keep its markup, classes, copy, images and scripts "
+            f"exactly as they are and change only what the DesignSpec changes below or the defect history require:\n{previous_html}\n\n"
+            f"DesignSpec changes since that page:\n{json.dumps(spec_changes or {}, ensure_ascii=False, separators=COMPACT_JSON)}\n\n"
+        )
+
+    @staticmethod
+    def _build_prompt(prompt_template, features, design_spec, generation_rules, cdn_tags, frameworks=None, preserve_facts=False, missing_brief_facts=None, source_fact_findings=None, previous_html=None, spec_changes=None, defect_history=None):
         """Assemble the generator prompt with input data first and instructions last.
 
         Ollama discards the front of an over-long prompt, so the role, quality
@@ -298,6 +324,9 @@ class HTMLGenerator:
             f"{tokens_block}"
             f"{HTMLGenerator._required_facts_block(features) if preserve_facts else ''}"
             f"{HTMLGenerator._missing_brief_facts_block(missing_brief_facts)}"
+            f"{HTMLGenerator._source_fact_findings_block(source_fact_findings)}"
+            f"{defect_history_block(defect_history)}"
+            f"{HTMLGenerator._edit_block(previous_html, spec_changes)}"
             f"{prompt_template}"
         )
 

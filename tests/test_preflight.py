@@ -67,7 +67,7 @@ def _config(**overrides) -> WRAConfig:
     data = sample_config_data()
     data["models"] = {role: [role + "-model"] for role in ("analyzer", "designer", "generator", "evaluator", "vision", "creator", "refiner")}
     data["input"]["vision"]["enabled"] = overrides.get("vision", False)
-    data["pipeline"]["refine"]["enabled"] = overrides.get("refine", True)
+    data["pipeline"]["revision"]["mode"] = "auto" if overrides.get("refine", True) else "redesign"
     return WRAConfig.model_validate(data)
 
 

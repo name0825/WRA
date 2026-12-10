@@ -6,10 +6,12 @@ import shutil
 
 from wra.browser.models import BrowserEvaluationResult
 from wra.core.brief import BriefDirectives
+from wra.core.defects import defect_history as ledger_history, spec_diff, update_ledger
 from wra.core.models import EVALUATION_DIMENSIONS, ContentFreedom, FACTUAL_ACCURACY_RULE, FrameworkConfig, SOURCE_LANGUAGE_RULE, STRUCTURAL_DIMENSIONS, EvaluationResult, FeatureModel, content_freedom_policy, coverage_is_enforced
 from wra.core.output import OutputManager, outranks
 from wra.core.preparation import PreparedPage
 from wra.core.publication import recover_publication
+from wra.generator.generator import GeneratorContextError
 from wra.generator.logo_insert import insert_missing_logo
 from wra.generator.record_sync import sync_brief_records
 from wra.designer.schema import DesignSpec
@@ -35,6 +37,8 @@ from wra.llm.model_selector import ModelSelector
 logger = logging.getLogger(__name__)
 
 LEAD_GATE_ATTEMPTS = 2
+NOISE_DROP = 1.0
+REDESIGN_GAP = 2.0
 
 
 @dataclass(frozen=True)
@@ -54,6 +58,9 @@ class IterationResult:
     regressions: list[str] = field(default_factory=list)
     floor_violations: list[str] = field(default_factory=list)
     visual_check_failed: bool = False
+    findings: list[str] = field(default_factory=list)
+    base_iteration: int | None = None
+    base_regressions: list[str] | None = None
 
 
 def _floor_violations(result) -> list[str]:
@@ -64,16 +71,21 @@ def _floor_violations(result) -> list[str]:
 class _PageRun:
     """One page's standing in the shared iteration loop.
 
-    `best` is what the next revision starts from. Revising the most recent
-    attempt instead lets one bad iteration become the foundation of every
-    iteration after it, and the page never climbs back.
+    `best` drives publishing, termination and patience. `base` is what the
+    next revision starts from: the latest attempt, unless it was a hard
+    regression. Revising a hard regression instead lets one bad iteration
+    become the foundation of every iteration after it, and the page never
+    climbs back.
     """
 
     page: PreparedPage
     last: IterationResult | None = None
     best: IterationResult | None = None
+    base: IterationResult | None = None
     stalled: int = 0
     setback: dict | None = None
+    hard_regression: str | None = None
+    ledger: dict[str, dict] = field(default_factory=dict)
     done: bool = False
     design_system: dict | None = None
     results: dict[int, IterationResult] = field(default_factory=dict)
@@ -88,8 +100,25 @@ class _PageRun:
             return True
         return self.best is not None and bool(_floor_violations(self.best)) and violations == 0
 
-    def record(self, result: IterationResult, regressions: Sequence[str] = ()) -> bool:
-        """Take the result as the new base if it improved on the best so far and lost nothing the best had."""
+    def hard_regression_of(self, result: IterationResult, regressions: Sequence[str]) -> str | None:
+        """Why this result cannot be the base of the next revision, or None when it can."""
+        publishable = not getattr(result, "visual_check_failed", False) and (getattr(result, "validation", None) is None or result.validation.valid)
+        if not publishable:
+            return "unpublishable"
+        if result.evaluation is None:
+            return "unscored"
+        if self.base is None or self.base.evaluation is None:
+            return None
+        if regressions:
+            return "regressions"
+        if len(_floor_violations(result)) > len(_floor_violations(self.base)):
+            return "floor_violations"
+        if len(_floor_violations(result)) == len(_floor_violations(self.base)) and result.evaluation.overall_score < self.base.evaluation.overall_score - NOISE_DROP:
+            return "score_drop"
+        return None
+
+    def record(self, result: IterationResult, regressions: Sequence[str] = (), base_regressions: Sequence[str] | None = None) -> bool:
+        """Take the result as the new best if it improved on the best so far and lost nothing the best had; it becomes the base unless it is a hard regression."""
         self.last = result
         score = result.evaluation.overall_score if result.evaluation else None
         publishable = not getattr(result, "visual_check_failed", False) and (getattr(result, "validation", None) is None or result.validation.valid)
@@ -101,10 +130,15 @@ class _PageRun:
         if improved:
             self.best = result
             self.stalled = 0
-            self.setback = None
         else:
             self.stalled += 1
-            self.setback = _describe_setback(result, self.best, regressions)
+        self.hard_regression = self.hard_regression_of(result, regressions if base_regressions is None else base_regressions)
+        if self.hard_regression is None:
+            self.base = result
+            self.setback = None
+            self.ledger = update_ledger(self.ledger, getattr(result, "findings", None) or [], result.iteration, getattr(result, "visual_inspection_findings", None))
+        else:
+            self.setback = _describe_setback(result, self.base, regressions)
         return improved
 
 
@@ -175,6 +209,11 @@ def collect_missing_brief_facts(page: PreparedPage, html: str, freedom: ContentF
 def _missing_facts_kwargs(page: PreparedPage, html: str, freedom: ContentFreedom) -> dict:
     facts = collect_missing_brief_facts(page, html, freedom)
     return {"missing_brief_facts": facts} if facts else {}
+
+
+def _source_fact_kwargs(page: PreparedPage, html: str, freedom: ContentFreedom) -> dict:
+    findings = _source_fact_loss_findings(page, html, freedom)[:_MAX_MISSING_BRIEF_FACTS]
+    return {"source_fact_findings": findings} if findings else {}
 
 
 def _locked_language(page: PreparedPage | None) -> str | None:
@@ -359,12 +398,13 @@ class IterationEngine:
                         state.done = True
                         continue
                     regressions = getattr(result, "regressions", [])
-                    if state.record(result, regressions):
+                    if state.record(result, regressions, getattr(result, "base_regressions", None)):
                         logger.info("Page '%s' improved at iteration %d: best=%s", state.page.slug, iteration, f"{state.best_score:.2f}" if state.best_score is not None else "n/a")
                     else:
-                        logger.info("Page '%s' did not improve at iteration %d (%s vs best %s%s); reverting to the best result as the base", state.page.slug, iteration,
+                        logger.info("Page '%s' did not improve at iteration %d (%s vs best %s%s); %s", state.page.slug, iteration,
                                     f"{result.evaluation.overall_score:.2f}" if result.evaluation else "invalid", f"{state.best_score:.2f}" if state.best_score is not None else "n/a",
-                                    f", {len(regressions)} regression(s)" if regressions else "")
+                                    f", {len(regressions)} regression(s)" if regressions else "",
+                                    f"hard regression ({state.hard_regression}): the base stays iteration {state.base.iteration if state.base else 'none'}" if state.hard_regression else "the page stays the base for the next revision")
                     if self._should_terminate(iteration, state):
                         ready_to_stop.add(state.page.slug)
                 output_manager.complete_iteration(iteration)
@@ -385,13 +425,23 @@ class IterationEngine:
             raise
 
     @staticmethod
-    def _regressions(state: _PageRun, iteration: int, html: str, browser: BrowserEvaluationResult | None, evaluation: EvaluationResult | None) -> list[str]:
-        if state.best is None or state.best.evaluation is None or evaluation is None:
+    def _regressions(state: _PageRun, iteration: int, html: str, browser: BrowserEvaluationResult | None, evaluation: EvaluationResult | None, anchor: IterationResult | None = None, label: str = "best") -> list[str]:
+        anchor = state.best if anchor is None else anchor
+        if anchor is None or anchor.evaluation is None or evaluation is None:
             return []
-        regressions = find_regressions(state.best.html, getattr(state.best, "browser", None), html, browser, state.page.features, check_brief_facts=state.page.is_entry and state.page.created)
+        regressions = find_regressions(anchor.html, getattr(anchor, "browser", None), html, browser, state.page.features, check_brief_facts=state.page.is_entry and state.page.created)
         if regressions:
-            logger.warning("Page '%s' iteration %d regressed against the best: %s", state.page.slug, iteration, regressions)
+            logger.warning("Page '%s' iteration %d regressed against the %s: %s", state.page.slug, iteration, label, regressions)
         return regressions
+
+    def _findings(self, page: PreparedPage, html: str, design_spec: DesignSpec, browser: BrowserEvaluationResult) -> list[str]:
+        freedom = self._config.content.freedom
+        return (
+            collect_content_findings(page, html, freedom) + _source_fact_loss_findings(page, html, freedom)
+            + find_broken_anchors(html) + find_browser_errors(browser) + find_syntax_defects(html) + _brief_fact_findings(page, html) + _invented_form_findings(page, html)
+            + find_refinable_craft_defects(html, page.features) + find_refinable_browser_defects(browser)
+            + find_visual_defects(html, page.features, browser) + _adherence_findings(page, html, design_spec, self._config.frameworks)
+        )
 
     def _start_page(self, page: PreparedPage) -> _PageRun:
         data_dir = Path(page.data_dir)
@@ -464,50 +514,78 @@ class IterationEngine:
     def _run_one_iteration(self, state: _PageRun, iteration: int, site_context: dict | None, output_manager: OutputManager, browser_tmp: Path, models: dict | None = None, design_system: dict | None = None) -> IterationResult:
         features = state.page.features
         slug = state.page.slug
-        previous_result = state.best
+        previous_result = state.base
         models = models or self._select_models()
         designer_model, generator_model, evaluator_model = models["designer"], models["generator"], models["evaluator"]
         refiner_model = models["refiner"]
 
-        design_constraints = self._build_design_constraints(iteration, site_context, state.page, design_system, state.setback)
+        route, reason = self._choose_route(state)
+        history = ledger_history(state.ledger, previous_result.iteration) if previous_result is not None else []
+        logger.info("Page '%s' iteration %d route=%s: %s", slug, iteration, route, reason)
+
+        def constraints_for(kind: str) -> dict:
+            constraints = self._build_design_constraints(iteration, site_context, state.page, design_system, state.setback, route=kind, defect_history=history)
+            if state.shared_findings:
+                constraints["missing_shared_facts"] = state.shared_findings
+            logger.debug("Design constraints: %s", constraints)
+            return constraints
+
         generation_rules = self._build_generation_rules(state.page)
         if state.shared_findings:
-            design_constraints["missing_shared_facts"] = state.shared_findings
             generation_rules.append("Restore the shared-source facts that belong on this page: " + "; ".join(state.shared_findings))
-        logger.debug("Design constraints: %s", design_constraints)
         html = None
-        route = None
         refine_failed = False
+        fallback = None
+        spec_changes = None
+        used_roles = {"designer", "generator"}
         design_spec = previous_result.design_spec if previous_result is not None else None
 
-        if not state.shared_findings and self._refines(state):
-            logger.info("Current task: refining the best page (score=%.2f)", previous_result.evaluation.overall_score)
+        if route == "refine":
+            used_roles = {"refiner"}
+            logger.info("Current task: refining the base page (score=%.2f)", previous_result.evaluation.overall_score)
             try:
-                html = self._refiner.refine(features, previous_result.html, previous_result.evaluation, design_spec=previous_result.design_spec, content_findings=collect_content_findings(state.page, previous_result.html, self._config.content.freedom) + _source_fact_loss_findings(state.page, previous_result.html, self._config.content.freedom),ux_findings=find_broken_anchors(previous_result.html) + find_browser_errors(previous_result.browser) + find_syntax_defects(previous_result.html) + _brief_fact_findings(state.page, previous_result.html) + _invented_form_findings(state.page, previous_result.html) +find_refinable_craft_defects(previous_result.html, features) + find_refinable_browser_defects(previous_result.browser), visual_findings=find_visual_defects(previous_result.html, features, previous_result.browser) + previous_result.visual_inspection_findings + _adherence_findings(state.page, previous_result.html, previous_result.design_spec, self._config.frameworks), model=refiner_model.name, think=refiner_model.think, timeout=refiner_model.timeout, asset_root=output_manager.run_dir, regressions=(state.setback or {}).get("regressions"), **_missing_facts_kwargs(state.page, previous_result.html, self._config.content.freedom), **_language_kwargs(state.page))
-                route = "refine"
+                html = self._refiner.refine(features, previous_result.html, previous_result.evaluation, design_spec=previous_result.design_spec, content_findings=collect_content_findings(state.page, previous_result.html, self._config.content.freedom) + _source_fact_loss_findings(state.page, previous_result.html, self._config.content.freedom),ux_findings=list(state.shared_findings) + find_broken_anchors(previous_result.html) + find_browser_errors(previous_result.browser) + find_syntax_defects(previous_result.html) + _brief_fact_findings(state.page, previous_result.html) + _invented_form_findings(state.page, previous_result.html) +find_refinable_craft_defects(previous_result.html, features) + find_refinable_browser_defects(previous_result.browser), visual_findings=find_visual_defects(previous_result.html, features, previous_result.browser) + previous_result.visual_inspection_findings + _adherence_findings(state.page, previous_result.html, previous_result.design_spec, self._config.frameworks), model=refiner_model.name, think=refiner_model.think, timeout=refiner_model.timeout, asset_root=output_manager.run_dir, regressions=(state.setback or {}).get("regressions"), **_missing_facts_kwargs(state.page, previous_result.html, self._config.content.freedom), **_language_kwargs(state.page), **({"defect_history": history} if history else {}))
             except Exception as exc:
                 # A refinement that will not come out valid is not worth an
                 # iteration; fall through and rebuild the page properly.
                 logger.warning("Refinement failed, falling back to a full redesign: %s", exc)
                 html = None
                 refine_failed = True
+                fallback = "refine_failed"
+                route = "redesign"
+                used_roles = {"designer", "generator"}
 
         if html is None:
-            if previous_result is None or previous_result.evaluation is None:
-                logger.info("Current task: design planning")
-                route = "initial"
-                design_spec = self._designer.plan(features, design_constraints=design_constraints, model=designer_model.name, think=designer_model.think, timeout=designer_model.timeout, allow_forms=state.page.created)
-            else:
-                logger.info("Current task: design revision based on score=%.2f", previous_result.evaluation.overall_score)
-                route = "redesign"
-                design_spec = self._designer.revise(features=features, previous_design_spec=previous_result.design_spec, previous_html=previous_result.html, evaluation=previous_result.evaluation, design_constraints=design_constraints, model=designer_model.name, think=designer_model.think, timeout=designer_model.timeout, allow_forms=state.page.created)
+            while True:
+                design_constraints = constraints_for(route)
+                if route == "initial":
+                    logger.info("Current task: design planning")
+                    design_spec = self._designer.plan(features, design_constraints=design_constraints, model=designer_model.name, think=designer_model.think, timeout=designer_model.timeout, allow_forms=state.page.created)
+                else:
+                    logger.info("Current task: design revision (%s) based on score=%.2f", route, previous_result.evaluation.overall_score)
+                    design_spec = self._designer.revise(features=features, previous_design_spec=previous_result.design_spec, previous_html=previous_result.html, evaluation=previous_result.evaluation, design_constraints=design_constraints, model=designer_model.name, think=designer_model.think, timeout=designer_model.timeout, allow_forms=state.page.created)
 
-            if state.page.directives is not None:
-                design_spec = _apply_user_design(design_spec, state.page.directives)
-            if design_system is not None:
-                design_spec = _apply_site_design(design_spec, design_system)
-            logger.info("Current task: HTML generation")
-            html = self._generator.generate(features, design_spec, generation_rules=generation_rules, model=generator_model.name, think=generator_model.think, timeout=generator_model.timeout, asset_root=output_manager.run_dir, preserve_facts=iteration > 1, **(_missing_facts_kwargs(state.page, previous_result.html, self._config.content.freedom) if previous_result is not None else {}))
+                if state.page.directives is not None:
+                    design_spec = _apply_user_design(design_spec, state.page.directives)
+                if design_system is not None:
+                    design_spec = _apply_site_design(design_spec, design_system)
+                logger.info("Current task: HTML generation")
+                edit_kwargs = {}
+                if route == "edit":
+                    spec_changes = spec_diff(previous_result.design_spec, design_spec)
+                    edit_kwargs = {"previous_html": previous_result.html, "spec_changes": spec_changes}
+                if route != "initial" and history:
+                    edit_kwargs["defect_history"] = history
+                try:
+                    html = self._generator.generate(features, design_spec, generation_rules=generation_rules, model=generator_model.name, think=generator_model.think, timeout=generator_model.timeout, asset_root=output_manager.run_dir, preserve_facts=iteration > 1, **({**_missing_facts_kwargs(state.page, previous_result.html, self._config.content.freedom), **_source_fact_kwargs(state.page, previous_result.html, self._config.content.freedom)} if previous_result is not None else {}), **edit_kwargs)
+                    break
+                except GeneratorContextError as exc:
+                    if route != "edit":
+                        raise
+                    logger.warning("Edit prompt exceeds the context budget, falling back to a full redesign: %s", exc)
+                    route = "redesign"
+                    fallback = "context_overflow"
+                    spec_changes = None
         brief_logo = state.page.directives.logo if state.page.directives is not None else None
         if brief_logo:
             html, logo_repairs = insert_missing_logo(html, brief_logo, (features.business.company_name if features.business else None) or features.metadata.title or "")
@@ -540,14 +618,26 @@ class IterationEngine:
 
         logger.info("Current task: saving iteration %d for page '%s'", iteration, slug)
         regressions = self._regressions(state, iteration, html, browser_result, evaluation)
+        if state.base is None:
+            base_regressions = []
+        elif state.base is state.best:
+            base_regressions = regressions
+        else:
+            base_regressions = self._regressions(state, iteration, html, browser_result, evaluation, anchor=state.base, label="base")
+        findings = self._findings(state.page, html, design_spec, browser_result) if evaluation is not None else []
+        ledger_after = ledger_history(update_ledger(state.ledger, findings, iteration, inspection_findings), iteration, limit=None) if evaluation is not None else None
         floor_violations = collect_floor_violations(state.page, html, self._config.content.freedom)
-        saved = output_manager.save_iteration(iteration=iteration, slug=slug, html=html, design_spec=design_spec, validation=validation, evaluation=evaluation, browser=browser_result, score=evaluation.overall_score if evaluation and not visual_check_failed else None, path=route, refine_failed=refine_failed, adoptable=state.adopts(len(floor_violations), regressions), floor_violations=floor_violations)
+        saved = output_manager.save_iteration(iteration=iteration, slug=slug, html=html, design_spec=design_spec, validation=validation, evaluation=evaluation, browser=browser_result, score=evaluation.overall_score if evaluation and not visual_check_failed else None, path=route, refine_failed=refine_failed, adoptable=state.adopts(len(floor_violations), regressions), floor_violations=floor_violations, base_iteration=previous_result.iteration if previous_result is not None else None, reason=reason, hard_regression=state.hard_regression, fallback=fallback, feedback={"defect_history": history, "setback": state.setback, "spec_changes": spec_changes, "ledger_after": ledger_after} if route != "initial" else {"ledger_after": ledger_after})
+        for role, source in (("designer", self._designer), ("generator", self._generator), ("refiner", self._refiner)):
+            prompt = getattr(source, "last_prompt", None)
+            if role in used_roles and isinstance(prompt, str):
+                output_manager.save_prompt(iteration, slug, role, prompt)
         logger.info("Iteration %d completed for page '%s': validation=%s score=%s", iteration, slug, validation.valid, f"{evaluation.overall_score:.2f}" if evaluation else "n/a")
         if evaluation_error is not None:
             # The page was saved above; re-raise so an evaluator failure still
             # surfaces instead of silently looping unscored pages forever.
             raise evaluation_error
-        return IterationResult(slug=slug, iteration=iteration, features=features, design_spec=design_spec, html=html, validation=validation, browser=browser_result, evaluation=evaluation, html_path=saved.html_path, validation_path=saved.validation_path, final_path=output_manager.run_dir / f"{slug}.html", visual_inspection_findings=inspection_findings, regressions=regressions, floor_violations=floor_violations, visual_check_failed=visual_check_failed)
+        return IterationResult(slug=slug, iteration=iteration, features=features, design_spec=design_spec, html=html, validation=validation, browser=browser_result, evaluation=evaluation, html_path=saved.html_path, validation_path=saved.validation_path, final_path=output_manager.run_dir / f"{slug}.html", visual_inspection_findings=inspection_findings, regressions=regressions, floor_violations=floor_violations, visual_check_failed=visual_check_failed, findings=findings, base_iteration=previous_result.iteration if previous_result is not None else None, base_regressions=base_regressions)
 
     def _select_models(self) -> dict:
         """One model choice per iteration.
@@ -606,40 +696,46 @@ class IterationEngine:
         }
         return lead.design_system
 
-    def _refines(self, state: _PageRun) -> bool:
-        """Whether this iteration edits the best page instead of rebuilding it.
+    def _choose_route(self, state: _PageRun) -> tuple[str, str]:
+        """How this iteration revises the base page: initial, refine, edit or redesign, and why.
 
-        There must be a scored page to improve; refinement must not have
-        stalled, because a page that several small edits failed to move needs a
-        different design rather than another edit; and the page's worst
-        dimension must be one a local edit can reach. A page held back by its
-        composition or its design system cannot be edited into a better score,
-        only redesigned. The exception is a freshly improved page with content stuck
-        invisible to real visitors, where the low structural score comes from a
-        reveal script that a local edit can fix.
+        A fixed mode always takes its own route. In auto mode a hard regression, a
+        poor first page or stalled iterations call for a redesign, and otherwise
+        the page is refined when its worst dimension is one a local edit can
+        reach, or edited through the designer and generator when it is not.
         """
-        refine = self._config.pipeline.refine
-        if not refine.enabled or self._refiner is None:
-            return False
-        if state.best is None or state.best.evaluation is None:
-            return False
-        if refine.redesign_after_stalls and state.stalled >= refine.redesign_after_stalls:
-            logger.info("Page '%s' stalled %d time(s): redesigning instead of refining", state.page.slug, state.stalled)
-            return False
-        if state.stalled == 0 and find_stuck_reveal_defects(state.best.browser):
-            logger.info("Page '%s' has content stuck invisible: refining to fix the reveal script", state.page.slug)
-            return True
-        worst = min(EVALUATION_DIMENSIONS, key=lambda name: getattr(state.best.evaluation, name).score)
-        if worst in STRUCTURAL_DIMENSIONS:
-            logger.info("Page '%s' is weakest at '%s', which a local edit cannot move: redesigning instead of refining", state.page.slug, worst)
-            return False
-        return True
+        base = state.base
+        if base is None or base.evaluation is None:
+            return "initial", "no scored base page"
+        revision = self._config.pipeline.revision
+        if revision.mode != "auto":
+            return revision.mode, f"fixed mode {revision.mode}"
+        if state.shared_findings:
+            return "redesign", "shared-source facts are missing"
+        if state.hard_regression:
+            return "redesign", f"hard regression ({state.hard_regression})"
+        first = state.results[min(state.results)] if state.results else None
+        floor = self._config.pipeline.evaluation_threshold - REDESIGN_GAP
+        if first is not None and base is first and first.evaluation.overall_score < floor:
+            return "redesign", f"first page scored {first.evaluation.overall_score:.2f}, below {floor:.2f}"
+        if revision.redesign_after_stalls and state.stalled >= revision.redesign_after_stalls:
+            return "redesign", f"stalled {state.stalled} time(s)"
+        if self._refiner is not None:
+            if state.stalled == 0 and find_stuck_reveal_defects(base.browser):
+                return "refine", "content stuck invisible: a reveal-script fix"
+            worst = min(EVALUATION_DIMENSIONS, key=lambda name: getattr(base.evaluation, name).score)
+            if worst not in STRUCTURAL_DIMENSIONS:
+                return "refine", f"weakest dimension '{worst}' is reachable by a local edit"
+            return "edit", f"weakest dimension '{worst}' is structural"
+        return "edit", "no refiner configured"
 
-    def _build_design_constraints(self, iteration: int, site_context: dict | None = None, page: PreparedPage | None = None, design_system: dict | None = None, setback: dict | None = None) -> dict:
+    def _build_design_constraints(self, iteration: int, site_context: dict | None = None, page: PreparedPage | None = None, design_system: dict | None = None, setback: dict | None = None, route: str = "initial", defect_history: list[dict] | None = None) -> dict:
         mode = self._config.design.mode
         constraints = {"mode": mode}
         if setback:
             constraints["rejected_attempt"] = setback
+        if defect_history:
+            constraints["defect_history"] = defect_history
         if site_context:
             constraints["site"] = site_context
         if design_system:
@@ -685,7 +781,8 @@ class IterationEngine:
             "Explore color relationships, surfaces, contrast, and visual texture; do not assume a dark corporate palette.",
             "Explore interaction and motion as appropriate; consider different interaction models without sacrificing clarity or accessibility.",
         )
-        constraints["variation_policy"] = {"type": "soft_guidance", "instruction": exploration_axes[(iteration - 1) % len(exploration_axes)], "do_not_force": True}
+        if route in ("initial", "redesign"):
+            constraints["variation_policy"] = {"type": "soft_guidance", "instruction": exploration_axes[(iteration - 1) % len(exploration_axes)], "do_not_force": True}
         freedom = self._config.content.freedom
         policy = content_freedom_policy(freedom)
         constraints["content_freedom"] = {"level": freedom, "instruction": policy["planning"], "coverage_required": coverage_is_enforced(freedom), "factual_accuracy": FACTUAL_ACCURACY_RULE, "source_language": SOURCE_LANGUAGE_RULE}

@@ -18,8 +18,8 @@ from wra.llm.ollama import LLMTransportError
 from wra.llm.recovery import is_token_limit_message
 from wra.llm.response import normalize_json_response
 from wra.llm.schema import bound_strings
-from wra.evaluator.screenshots import MIN_SCREENSHOT_PIXELS, PIXELS_PER_IMAGE_TOKEN, fit_screenshots, screenshot_pixels
-from wra.evaluator.visual_check import CAPPED_DEFECT_KINDS, VISUAL_INSPECTION_PREFIX
+from wra.evaluator.screenshots import MIN_SCREENSHOT_PIXELS, PIXELS_PER_IMAGE_TOKEN, fit_screenshots, generate_with_image_shrink, screenshot_pixels
+from wra.evaluator.visual_check import CAPPED_DEFECT_KINDS, VISUAL_INSPECTION_PREFIX, viewport_named
 from wra.validator.dates import DROPPED_DATE_PREFIX, date_is_present, date_keys, without_dates
 from wra.validator.quantities import DROPPED_QUANTITY_PREFIX, FAQ_QUESTION_PREFIX
 from wra.validator.names import FULL_NAME as _FULL_NAME, MISNAMED_PERSON_PREFIX
@@ -511,10 +511,9 @@ def _drop_refuted_claims(parsed: dict, html: str, browser_result: BrowserEvaluat
     def measured(sentence: str) -> bool:
         if not browser_result.failed_viewports:
             return True
-        lowered = sentence.lower()
-        if any(name.lower() in lowered for name in browser_result.failed_viewports):
+        if any(viewport_named(name, sentence) for name in browser_result.failed_viewports):
             return False
-        return any(viewport.name.lower() in lowered for viewport in browser_result.viewports)
+        return any(viewport_named(viewport.name, sentence) for viewport in browser_result.viewports)
 
     def refuted(sentence: str) -> bool:
         if _PRAISE_LABEL.match(sentence) or _CLAIM_NEGATION.search(sentence):
@@ -671,7 +670,13 @@ class LLMEvaluator:
         for attempt in range(self._max_retries + 1):
             logger.info("Evaluation attempt %d/%d: model=%s num_ctx=%d", attempt + 1, self._max_retries + 1, selected_model, current_num_ctx)
             try:
-                response = self._llm_client.generate(prompt=prompt, model=selected_model, options={"num_ctx": current_num_ctx}, images=images or None, think=selected_think, format=EVALUATION_SCHEMA, timeout=selected_timeout)
+                def generate(current_images, prompt=prompt, current_num_ctx=current_num_ctx):
+                    return self._llm_client.generate(prompt=prompt, model=selected_model, options={"num_ctx": current_num_ctx}, images=current_images or None, think=selected_think, format=EVALUATION_SCHEMA, timeout=selected_timeout)
+
+                if images:
+                    response, images = generate_with_image_shrink(generate, screenshot_paths, images, max_pixels, "Evaluation")
+                else:
+                    response = generate(images)
                 normalized_response = normalize_json_response(response)
                 if normalized_response != response.strip():
                     logger.debug("Normalized evaluator JSON response: raw_chars=%d normalized_chars=%d", len(response), len(normalized_response))

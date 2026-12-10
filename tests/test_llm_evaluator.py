@@ -1619,6 +1619,18 @@ def test_desktop_overflow_claim_is_still_dropped_when_only_mobile_failed(tmp_pat
     assert _OVERFLOW_SENTENCE not in result.responsive_design.feedback
 
 
+@pytest.mark.parametrize("wording", ["widescreen layouts", "content too wide"])
+def test_a_word_mentioning_a_failed_viewport_name_does_not_keep_the_claim(tmp_path, wording):
+    sentence = f"Weak: The deterministic findings indicate a horizontal overflow on the mobile viewport (390px), hurting {wording}."
+    payload = _payload_with(responsive_design={"score": 7, "feedback": f"Layout adapts well. {sentence}"})
+    evaluator = _evaluator_with_payload(tmp_path, payload)
+    browser = BrowserEvaluationResult(enabled=True, viewports=[BrowserViewportResult(name="mobile", width=390, height=844)], failed_viewports=["wide"])
+
+    result = evaluator.evaluate(FeatureModel(), make_spec(), _CLEAN_HTML, browser_result=browser)
+
+    assert result.responsive_design.feedback == "Layout adapts well."
+
+
 def test_failed_visual_check_is_noted_in_the_summary(tmp_path):
     evaluator = _evaluator_with_payload(tmp_path, _payload_with(summary="Good page."))
 

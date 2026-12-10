@@ -4,7 +4,9 @@ import re
 from pathlib import Path
 
 from wra.browser.models import BrowserEvaluationResult, BrowserViewportResult
+from wra.evaluator.screenshots import MIN_SCREENSHOT_PIXELS, PIXELS_PER_IMAGE_TOKEN, fit_screenshots, generate_with_image_shrink
 from wra.llm.client import LLMClient
+from wra.llm.context import OUTPUT_HEADROOM_TOKENS
 from wra.llm.ollama import LLMTransportError
 from wra.llm.response import normalize_json_response
 from wra.llm.schema import bound_strings
@@ -17,6 +19,8 @@ DEFECT_KINDS = ("unreadable_text", "overlapping_elements", "clipped_text", "empt
 CAPPED_DEFECT_KINDS = ("unreadable_text", "overlapping_elements", "broken_image", "raw_markup")
 MAX_FINDINGS = 8
 _DESCRIPTION_CHARS = 200
+_CHARS_PER_TOKEN = 3.0
+_NOT_AFTER_DEGREE_WORD = "".join(rf"(?<!\b{word} )" for word in ("too", "so", "very", "overly", "quite", "rather", "extremely", "excessively", "more", "less"))
 
 VISUAL_CHECK_SCHEMA = bound_strings({
     "type": "object",
@@ -51,10 +55,14 @@ def _normalized(value):
     return value.strip().lower() if isinstance(value, str) else value
 
 
+def viewport_named(name: str, text: str) -> bool:
+    return re.search(rf"(?<!-){_NOT_AFTER_DEGREE_WORD}\b{re.escape(name.lower())}\b(?!-)", text.lower()) is not None
+
+
 def _matching_viewports(viewport_hint: str, viewports: list[BrowserViewportResult]) -> list[BrowserViewportResult]:
     """Viewports the claim's free-text `viewport` field (e.g. `mobile`, `390px`, `tablet (768px)`) refers to, or all of them if none match."""
     text = viewport_hint.lower()
-    matched = [viewport for viewport in viewports if viewport.name.lower() in text or f"{viewport.width}px" in text]
+    matched = [viewport for viewport in viewports if viewport_named(viewport.name, text) or re.search(rf"\b{viewport.width}px\b", text)]
     return matched or list(viewports)
 
 
@@ -89,11 +97,22 @@ class VisualInspector:
     it is shown. This call sees only the screenshots and a narrow defect list.
     """
 
-    def __init__(self, llm_client: LLMClient, prompt_path: str | Path = "prompts/evaluator/visual_check.md", num_ctx: int = 32768) -> None:
+    def __init__(self, llm_client: LLMClient, prompt_path: str | Path = "prompts/evaluator/visual_check.md", num_ctx: int = 32768, screenshot_max_pixels: int | None = None) -> None:
         self._llm_client = llm_client
         self._num_ctx = num_ctx
+        self._screenshot_max_pixels = screenshot_max_pixels
         self._system_prompt = Path(prompt_path).read_text(encoding="utf-8")
         self.last_check_failed = False
+
+    def _fitted_images(self, paths: list[str], prompt: str) -> tuple[list[str | bytes], int]:
+        reserved_tokens = int(len(prompt) / _CHARS_PER_TOKEN) + OUTPUT_HEADROOM_TOKENS
+        pixel_budget = max(MIN_SCREENSHOT_PIXELS, (self._num_ctx - reserved_tokens) * PIXELS_PER_IMAGE_TOKEN)
+        max_pixels = pixel_budget if self._screenshot_max_pixels is None else min(self._screenshot_max_pixels, pixel_budget)
+        try:
+            return fit_screenshots(paths, max_pixels), max_pixels
+        except OSError as exc:
+            logger.warning("Visual inspection screenshots could not be measured, sending them unscaled: %s", exc)
+            return list(paths), max_pixels
 
     def inspect(self, browser_result: BrowserEvaluationResult | None, html: str, model: str, think: bool | None = False, timeout: float | None = None) -> list[str]:
         """High-severity defects seen in the screenshots; [] when there are none or the call fails.
@@ -114,8 +133,13 @@ class VisualInspector:
         prompt = f"{self._system_prompt}\n\n## Screenshots\n\n{listing}"
         logger.info("Visual inspection started: model=%s screenshots=%d", model, len(shots))
         try:
+            paths = [viewport.screenshot_path for viewport in shots]
+            images, max_pixels = self._fitted_images(paths, prompt)
             for attempt in (1, 2):
-                response = self._llm_client.generate(prompt=prompt, model=model, options={"num_ctx": self._num_ctx}, images=[viewport.screenshot_path for viewport in shots], think=think, format=VISUAL_CHECK_SCHEMA, timeout=timeout)
+                response, images = generate_with_image_shrink(
+                    lambda current: self._llm_client.generate(prompt=prompt, model=model, options={"num_ctx": self._num_ctx}, images=current, think=think, format=VISUAL_CHECK_SCHEMA, timeout=timeout),
+                    paths, images, max_pixels, "Visual inspection",
+                )
                 try:
                     defects = json.loads(normalize_json_response(response))["defects"]
                     if not isinstance(defects, list) or not all(isinstance(defect, dict) for defect in defects):

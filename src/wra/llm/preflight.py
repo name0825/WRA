@@ -78,7 +78,7 @@ def active_model_pools(config: WRAConfig, *, creates: bool) -> dict[str, list[Mo
     models = config.models
     pools = {} if creates else {"analyzer": models.analyzer}
     pools.update(designer=models.designer, generator=models.generator, evaluator=models.evaluator)
-    if config.pipeline.refine.enabled:
+    if config.pipeline.revision.mode in ("auto", "refine"):
         pools["refiner"] = models.refiner or models.generator
     if creates:
         pools["creator"] = models.creator or models.designer
