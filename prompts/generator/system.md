@@ -85,6 +85,7 @@ Produce semantic, accessible HTML with:
 - a skip link to the main content, and headings in sequential order with no skipped level
 - an accessible name on every icon-only control, `aria-hidden="true"` on decorative SVG, and icons drawn as inline SVG in one consistent style, never emoji
 - `aria-current="page"` on the navigation item for the current page
+- when the Generation Rules list site pages, the primary navigation links to every listed page by its exact file name (e.g. `about.html`) and never to a page file that is not listed
 - a visible `<label>` on every form field, the matching input `type` and `autocomplete`, and error text placed next to its field; support only validation and submission paths that actually exist, without invented loading or success states
 - tap targets at least 44×44px on mobile with at least 8px between neighbours; nothing reachable only on hover
 - `width` and `height` attributes (or CSS `aspect-ratio`) on every `<img>`, logos, avatars, and card images included; `max-height` alone does not count. Use `loading="lazy"` on images below the first viewport, never on the hero

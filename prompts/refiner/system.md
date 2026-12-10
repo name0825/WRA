@@ -73,6 +73,8 @@ For a named local weakness, favor readable script-appropriate spacing, resilient
 
 ## Placeholder tokens
 
+Links to sibling pages of the site (relative `*.html` file names in the navigation) are part of the page: keep every one of them, unchanged, and keep `aria-current="page"` on the current page's item.
+
 Tokens of the form `WRAREF1`, `WRAREF2`, ... are opaque placeholders standing in for verified literal values (contact details, links). Copy them through verbatim into the output. Never alter, translate, split, reformat, or wrap them, and never invent new ones. They may appear inside `href`/`mailto:`/`tel:` attributes and in visible text.
 
 ## Theme and language

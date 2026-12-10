@@ -10,6 +10,7 @@ from wra.core.defects import defect_history as ledger_history, spec_diff, update
 from wra.core.models import EVALUATION_DIMENSIONS, ContentFreedom, FACTUAL_ACCURACY_RULE, FrameworkConfig, SOURCE_LANGUAGE_RULE, STRUCTURAL_DIMENSIONS, EvaluationResult, FeatureModel, content_freedom_policy, coverage_is_enforced
 from wra.core.output import OutputManager, outranks
 from wra.core.preparation import PreparedPage
+from wra.core.site_nav import ensure_site_navigation
 from wra.core.publication import recover_publication
 from wra.generator.generator import GeneratorContextError
 from wra.generator.logo_insert import insert_missing_logo
@@ -591,6 +592,9 @@ class IterationEngine:
             html, logo_repairs = insert_missing_logo(html, brief_logo, (features.business.company_name if features.business else None) or features.metadata.title or "")
             if logo_repairs:
                 logger.info("Repaired missing brief logo: %s", logo_repairs)
+        html, nav_repairs = ensure_site_navigation(html, state.page.site_pages, slug)
+        if nav_repairs:
+            logger.info("Repaired missing site navigation: page=%s %s", slug, nav_repairs)
         logger.info("Current task: HTML validation")
         validation = validate_html(html, features, content_freedom=self._config.content.freedom)
         browser_result = BrowserEvaluationResult(enabled=False)
@@ -800,6 +804,9 @@ class IterationEngine:
             rules.append(output_language_rule(language))
         if page is not None and page.directives is not None and page.directives.logo:
             rules.append(f"Use the logo asset `{page.directives.logo}` in the header via <img>.")
+        if page is not None and page.site_pages:
+            listing = "; ".join(f"{site_page.file} ({site_page.title}{', entry' if site_page.is_entry else ''})" for site_page in page.site_pages)
+            rules.append(f"Site pages: {listing}. This page is {page.slug}.html. The primary navigation must link to every listed page by its exact file name, mark this page with aria-current=\"page\", and never link to any other page file.")
         return rules
 
     def _finalize(self, result, output_manager):

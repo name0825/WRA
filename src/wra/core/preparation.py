@@ -55,6 +55,19 @@ class SourcePage:
 
 
 @dataclass(frozen=True)
+class SitePage:
+    """One page of the output site, as its siblings see it."""
+
+    slug: str
+    title: str
+    is_entry: bool
+
+    @property
+    def file(self) -> str:
+        return f"{self.slug}.html"
+
+
+@dataclass(frozen=True)
 class PreparedPage:
     """One page of the redesigned site, ready for the iteration loop."""
 
@@ -77,10 +90,19 @@ class PreparedPage:
     directives: BriefDirectives | None = None
     fact_source_html: str | None = None
     shared_fact_sources: tuple[tuple[str, str, FeatureModel], ...] = ()
+    # Every page of a multi-page site, this one included; empty for a single page.
+    site_pages: tuple[SitePage, ...] = ()
 
     @property
     def site_path(self) -> Path:
         return self.run_root / f"{self.slug}.html"
+
+
+def _with_site_pages(pages: list[PreparedPage]) -> list[PreparedPage]:
+    if len(pages) < 2:
+        return pages
+    site_pages = tuple(SitePage(page.slug, page.features.metadata.title or page.slug, page.is_entry) for page in pages)
+    return [replace(page, site_pages=site_pages) for page in pages]
 
 
 def _with_output_logo(directives: BriefDirectives | None, asset_map: dict[str, str]) -> BriefDirectives | None:
@@ -285,12 +307,12 @@ class InputPreparer:
         self._apply_asset_vision(asset_infos, source_paths)
 
         if bundle.creates:
-            return self._create_pages(bundle, asset_infos, root)
+            return _with_site_pages(self._create_pages(bundle, asset_infos, root))
 
         staging = root / STAGING_DIRECTORY
         sources = [self._analyze_source(bundle, page, page_map, asset_infos, staging, root) for page in pages]
         plan = self._plan_site(sources)
-        prepared = self._materialize(plan, sources, root)
+        prepared = _with_site_pages(self._materialize(plan, sources, root))
         shutil.rmtree(staging, ignore_errors=True)
         logger.info("Input prepared: mode=%s sources=%d pages=%d", mode, len(sources), len(prepared))
         return prepared
