@@ -70,7 +70,7 @@ def test_the_engine_inserts_the_brief_logo_into_the_generated_page(tmp_path: Pat
     monkeypatch.setattr("wra.core.iteration.validate_html", lambda html, features, content_freedom="low": SimpleNamespace(valid=True, errors=[], warnings=[]))
     monkeypatch.setattr("wra.core.iteration.find_corrupted_tokens", lambda html, features, content_freedom="low": [])
     config = _config(patience=0)
-    config = config.model_copy(update={"pipeline": config.pipeline.model_copy(update={"max_iterations": 1, "evaluation_threshold": 99.0, "refine": config.pipeline.refine.model_copy(update={"enabled": False}), "output": config.pipeline.output.model_copy(update={"save_mode": "best"})})})
+    config = config.model_copy(update={"pipeline": config.pipeline.model_copy(update={"max_iterations": 1, "evaluation_threshold": 99.0, "revision": config.pipeline.revision.model_copy(update={"mode": "redesign"}), "output": config.pipeline.output.model_copy(update={"save_mode": "best"})})})
     evaluator = _RecordingEvaluator([_evaluation(7.0)])
     generator = _HtmlGenerator(["<html><body><header><h1>Site</h1></header><main><p>x</p></main></body></html>"])
     engine = IterationEngine(config=config, designer=_SpecDesigner(), generator=generator, evaluator=evaluator)

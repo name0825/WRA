@@ -14,11 +14,12 @@ class BrowserConfig(BaseModel):
         BrowserViewport(name="desktop", width=1440, height=900),
         BrowserViewport(name="tablet", width=768, height=1024),
         BrowserViewport(name="mobile", width=390, height=844),
+        BrowserViewport(name="wide", width=1920, height=1080),
     ])
     screenshot: bool = True
     localize_web_fonts: bool = True
     visual_inspection: bool = True
-    evaluation_max_pixels: int | None = Field(default=None, gt=0)
+    evaluation_max_pixels: int | None = Field(default=30_000_000, gt=0)
 
     @field_validator("viewports")
     @classmethod

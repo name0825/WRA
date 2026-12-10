@@ -22,6 +22,7 @@ from wra.generator.theme_repair import repair_overridden_root_theme
 from wra.generator.theme_tokens import ensure_theme_skeleton
 from wra.llm.client import LLMClient
 from wra.llm.context import COMPACT_JSON, estimate_num_ctx
+from wra.core.defects import defect_history_block
 from wra.utils.placeholders import protect_features, protect_text, restore
 from wra.validator.anchors import repair_broken_anchors, repair_doubled_url_schemes
 from wra.validator.tokens import repair_corrupted_tokens, repair_dropped_numerals, repair_translated_proper_nouns
@@ -57,6 +58,8 @@ class HTMLRefiner:
     specific defects addressed.
     """
 
+    last_prompt: str | None = None
+
     def __init__(self, llm_client: LLMClient, model: str, prompt_path: str | Path = "prompts/refiner/system.md", max_retries: int = 2, weakest: int = 3, think: bool | None = None, timeout: float | None = None, min_num_ctx: int = 8192, max_num_ctx: int = 32768, ceiling_num_ctx: int = 32768, output_headroom_tokens: int = 16384, content_freedom: ContentFreedom = "low") -> None:
         self._content_freedom = content_freedom
         self._llm_client = llm_client
@@ -71,7 +74,7 @@ class HTMLRefiner:
         self._ceiling_num_ctx = ceiling_num_ctx
         self._output_headroom_tokens = output_headroom_tokens
 
-    def refine(self, features: FeatureModel, html: str, evaluation: EvaluationResult, design_spec: DesignSpec | None = None, content_findings: list[str] | None = None, ux_findings: list[str] | None = None, visual_findings: list[str] | None = None, model: str | None = None, think: bool | None = None, timeout: float | None = None, asset_root: str | Path | None = None, regressions: list[str] | None = None, missing_brief_facts: list[dict] | None = None, language: str | None = None) -> str:
+    def refine(self, features: FeatureModel, html: str, evaluation: EvaluationResult, design_spec: DesignSpec | None = None, content_findings: list[str] | None = None, ux_findings: list[str] | None = None, visual_findings: list[str] | None = None, model: str | None = None, think: bool | None = None, timeout: float | None = None, asset_root: str | Path | None = None, regressions: list[str] | None = None, missing_brief_facts: list[dict] | None = None, language: str | None = None, defect_history: list[dict] | None = None) -> str:
         selected_model = model or self._model
         selected_think = self._think if think is None else think
         selected_timeout = self._timeout if timeout is None else timeout
@@ -99,8 +102,10 @@ class HTMLRefiner:
             f"ux_findings:\n{json.dumps(ux_findings or [], ensure_ascii=False, separators=COMPACT_JSON)}\n\n"
             f"visual_findings:\n{json.dumps(ordered_findings, ensure_ascii=False, separators=COMPACT_JSON)}\n\n"
             f"regressions_to_avoid:\n{json.dumps(regressions or [], ensure_ascii=False, separators=COMPACT_JSON)}\n\n"
+            f"{defect_history_block(defect_history)}"
             f"{self._prompt_path.read_text(encoding='utf-8')}"
         )
+        self.last_prompt = base_prompt
         prompt = base_prompt
         num_ctx = estimate_num_ctx(base_prompt, self._min_num_ctx, self._max_num_ctx, ceiling=self._ceiling_num_ctx, headroom_tokens=self._output_headroom_tokens)
         last_error = ""

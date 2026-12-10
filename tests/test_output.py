@@ -30,7 +30,7 @@ def test_route_json_is_written_only_when_a_path_is_given(tmp_path: Path) -> None
     manager.save_iteration(iteration=2, slug="index", html="<html>b</html>", score=8.0)
 
     route = json.loads((tmp_path / "iterations" / "iter1" / "data" / "index" / "route.json").read_text(encoding="utf-8"))
-    assert route == {"path": "redesign", "refine_failed": True}
+    assert route == {"path": "redesign", "refine_failed": True, "base_iteration": None, "reason": None, "hard_regression": None, "fallback": None}
     assert not (tmp_path / "iterations" / "iter2" / "data" / "index" / "route.json").exists()
 
 

@@ -729,7 +729,7 @@ def test_an_overwide_content_column_is_reported_with_its_binding_rule() -> None:
 
     assert len(findings) == 1
     assert findings[0].startswith(OVERWIDE_CONTENT_PREFIX)
-    assert "2 section content column(s) exceed the 1440px container cap" in findings[0]
+    assert "2 section content column(s) exceed the 1760px container cap" in findings[0]
     assert f"The binding rule(s): {limiter}." in findings[0]
     assert find_overwide_content_defects(BrowserEvaluationResult(enabled=True, wide_text_width_overwide=0)) == []
     assert find_overwide_content_defects(BrowserEvaluationResult(enabled=True)) == []

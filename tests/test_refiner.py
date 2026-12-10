@@ -168,8 +168,12 @@ def test_a_retry_recovers_from_a_bad_first_response() -> None:
 
 def _config(**refine) -> WRAConfig:
     data = sample_config_data()
-    data["pipeline"] = {**data["pipeline"], "refine": {"enabled": True, **refine}}
+    data["pipeline"] = {**data["pipeline"], "revision": {"mode": "auto", **refine}}
     return WRAConfig.model_validate(data)
+
+
+def _refines(engine: IterationEngine, state: _PageRun) -> bool:
+    return engine._choose_route(state)[0] == "refine"
 
 
 def _state(best_score: float | None = 8.0, stalled: int = 0) -> _PageRun:
@@ -177,7 +181,7 @@ def _state(best_score: float | None = 8.0, stalled: int = 0) -> _PageRun:
                         run_root=Path("."), data_dir=Path("."), is_entry=True)
     state = _PageRun(page=page, stalled=stalled)
     if best_score is not None:
-        state.best = SimpleNamespace(evaluation=_evaluation(readability=7.0), html=PAGE, browser=None, design_spec=SPEC, iteration=1)
+        state.best = state.base = SimpleNamespace(evaluation=_evaluation(readability=7.0), html=PAGE, browser=None, design_spec=SPEC, iteration=1)
     return state
 
 
@@ -187,33 +191,31 @@ def _engine(config: WRAConfig, refiner=object()) -> IterationEngine:
 
 def test_the_first_iteration_cannot_refine() -> None:
     """There is nothing to improve until something has been scored."""
-    assert not _engine(_config())._refines(_state(best_score=None))
+    assert not _refines(_engine(_config()), _state(best_score=None))
 
 
 def test_a_scored_page_is_refined() -> None:
-    assert _engine(_config())._refines(_state())
+    assert _refines(_engine(_config()), _state())
 
 
-def test_refining_can_be_disabled() -> None:
-    data = sample_config_data()
-    data["pipeline"]["refine"]["enabled"] = False
-    assert not _engine(WRAConfig.model_validate(data))._refines(_state())
+def test_refining_is_off_when_the_mode_is_redesign() -> None:
+    assert not _refines(_engine(_config(mode="redesign")), _state())
 
 
 def test_no_refiner_means_no_refining() -> None:
-    assert not _engine(_config(), refiner=None)._refines(_state())
+    assert not _refines(_engine(_config(), refiner=None), _state())
 
 
 def test_a_stalled_page_is_redesigned_instead() -> None:
     """Several small edits that moved nothing mean the design is the problem."""
     engine = _engine(_config(redesign_after_stalls=2))
-    assert engine._refines(_state(stalled=1))
-    assert not engine._refines(_state(stalled=2))
+    assert _refines(engine, _state(stalled=1))
+    assert not _refines(engine, _state(stalled=2))
 
 
 def test_zero_stalls_never_falls_back() -> None:
     engine = _engine(_config(redesign_after_stalls=0))
-    assert engine._refines(_state(stalled=9))
+    assert _refines(engine, _state(stalled=9))
 
 
 # --- the engine actually uses the refiner instead of rebuilding --------------
@@ -236,7 +238,7 @@ class _Generator:
     def __init__(self) -> None:
         self.calls = 0
 
-    def generate(self, features, design_spec, generation_rules, model, think=None, timeout=None, asset_root=None, preserve_facts=False):
+    def generate(self, features, design_spec, generation_rules, model, think=None, timeout=None, asset_root=None, preserve_facts=False, defect_history=None):
         self.calls += 1
         return PAGE.replace("본문", f"생성 {self.calls}")
 
@@ -262,7 +264,7 @@ class _Refiner:
         self.models: list[str | None] = []
         self.fail = fail
 
-    def refine(self, features, html, evaluation, design_spec=None, content_findings=None, ux_findings=None, visual_findings=None, model=None, think=None, timeout=None, asset_root=None, regressions=None):
+    def refine(self, features, html, evaluation, design_spec=None, content_findings=None, ux_findings=None, visual_findings=None, model=None, think=None, timeout=None, asset_root=None, regressions=None, defect_history=None):
         self.calls += 1
         self.received.append(html)
         self.specs.append(design_spec)
@@ -275,7 +277,7 @@ class _Refiner:
 def _run(engine_refiner, monkeypatch, tmp_path, scores, **refine):
     monkeypatch.setattr("wra.core.iteration.validate_html", lambda html, features, content_freedom="low":SimpleNamespace(valid=True, errors=[], warnings=[]))
     monkeypatch.setattr("wra.core.iteration.find_corrupted_tokens", lambda html, features, content_freedom="low": [])
-    config = _config(**refine)
+    config = _config(**{"mode": "refine", **refine})
     pipeline = config.pipeline.model_copy(update={
         "max_iterations": 3, "evaluation_threshold": 99.0,
         "termination": config.pipeline.termination.model_copy(update={"enabled": True, "patience": 0}),
@@ -336,13 +338,13 @@ def test_a_failed_refinement_is_recorded_as_a_redesign(tmp_path: Path, monkeypat
     assert routes == [(1, "initial", False), (2, "redesign", True), (3, "redesign", True)]
 
 
-def test_refining_stops_after_it_stops_helping(tmp_path: Path, monkeypatch) -> None:
-    """Scores 8.0 then 7.0 then 7.0: the second refinement gives way to a redesign."""
+def test_a_fixed_refine_mode_keeps_refining_after_it_stops_helping(tmp_path: Path, monkeypatch) -> None:
+    """Scores 8.0 then 7.0 then 7.0: a fixed mode has no hand-off to a redesign."""
     refiner = _Refiner()
     designer, generator, _ = _run(refiner, monkeypatch, tmp_path, [8.0, 7.0, 7.0], redesign_after_stalls=1)
 
-    assert refiner.calls == 1, "the first refinement did not improve, so the next iteration redesigns"
-    assert designer.revisions == 1
+    assert refiner.calls == 2
+    assert designer.revisions == 0
 
 
 # --- the DesignSpec reaches the refiner -------------------------------------
@@ -402,7 +404,7 @@ def test_a_structurally_weak_page_is_redesigned_instead_of_refined() -> None:
     state = _state()
     state.best.evaluation = _evaluation(originality=4.0)
 
-    assert not engine._refines(state), "the composition is the problem, not the markup"
+    assert not _refines(engine, state), "the composition is the problem, not the markup"
 
 
 def test_a_locally_weak_page_is_still_refined() -> None:
@@ -410,7 +412,7 @@ def test_a_locally_weak_page_is_still_refined() -> None:
     state = _state()
     state.best.evaluation = _evaluation(html_quality=4.0)
 
-    assert engine._refines(state)
+    assert _refines(engine, state)
 
 
 def test_refining_uses_the_refiner_pool_not_the_generator_pool(tmp_path: Path, monkeypatch) -> None:

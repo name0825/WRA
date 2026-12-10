@@ -146,7 +146,14 @@ class OutputManager:
     def page_data_dir(self, slug: str) -> Path:
         return self.run_dir / DATA_DIRECTORY / slug
 
-    def save_iteration(self, iteration: int, slug: str, html: str, design_spec: Any | None = None, validation: Any | None = None, evaluation: Any | None = None, browser: Any | None = None, score: float | None = None, path: str | None = None, refine_failed: bool = False, adoptable: bool = True, floor_violations: Sequence[str] | None = None) -> IterationOutput:
+    def save_prompt(self, iteration: int, slug: str, role: str, prompt: str) -> None:
+        if self.save_mode != "all":
+            return
+        prompt_dir = self.iteration_dir(iteration) / DATA_DIRECTORY / slug / "prompts"
+        prompt_dir.mkdir(parents=True, exist_ok=True)
+        (prompt_dir / f"{role}.md").write_text(prompt, encoding="utf-8")
+
+    def save_iteration(self, iteration: int, slug: str, html: str, design_spec: Any | None = None, validation: Any | None = None, evaluation: Any | None = None, browser: Any | None = None, score: float | None = None, path: str | None = None, refine_failed: bool = False, adoptable: bool = True, floor_violations: Sequence[str] | None = None, base_iteration: int | None = None, reason: str | None = None, hard_regression: str | None = None, fallback: str | None = None, feedback: dict | None = None) -> IterationOutput:
         logger.info("Saving iteration artifacts: iteration=%d page=%s mode=%s score=%s", iteration, slug, self.save_mode, score if score is not None else "n/a")
         html_path = design_spec_path = validation_path = evaluation_path = browser_path = None
         if self.save_mode == "all":
@@ -170,7 +177,9 @@ class OutputManager:
                 self._copy_browser_artifacts(browser, browser_path)
                 self._write_json(data_dir / "browser.json", browser)
             if path is not None:
-                self._write_json(data_dir / "route.json", {"path": path, "refine_failed": refine_failed})
+                self._write_json(data_dir / "route.json", {"path": path, "refine_failed": refine_failed, "base_iteration": base_iteration, "reason": reason, "hard_regression": hard_regression, "fallback": fallback})
+            if feedback is not None:
+                self._write_json(data_dir / "feedback.json", feedback)
             if floor_violations is not None:
                 self._write_json(data_dir / "floor.json", {"passed": not floor_violations, "violations": list(floor_violations)})
             logger.debug("Iteration artifacts saved: %s", iteration_dir)

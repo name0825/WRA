@@ -459,3 +459,43 @@ def test_email_pattern_is_linear_on_adversarial_input() -> None:
         EMAIL_RE.findall(text)
         assert time.perf_counter() - started < 0.5
     assert EMAIL_RE.findall("mail Sales.Team+x@sub.example.co.kr now") == ["Sales.Team+x@sub.example.co.kr"]
+
+
+def test_analyzer_pairs_div_wrapped_definition_list_rows_with_span_units() -> None:
+    features = HTMLAnalyzer().analyze(
+        "<html><body><dl>"
+        "<div><dt>최대 밝기</dt><dd>800<span>lm</span></dd></div>"
+        "<div><dt>소비전력</dt><dd>11<span>W</span></dd></div>"
+        "<div><dt>무게</dt><dd>1.9<span>kg</span></dd></div>"
+        "</dl></body></html>"
+    )
+
+    assert features.content.lists == [["최대 밝기 — 800lm", "소비전력 — 11W", "무게 — 1.9kg"]]
+
+
+def test_analyzer_carries_hangul_masthead_name_on_the_brand() -> None:
+    html = (
+        "<html><head><title>Intelligent Systems & Interaction Lab (ISI Lab)</title></head>"
+        "<body><header>지능형 시스템 및 상호작용 연구실 (ISI Lab), 한백대학교 컴퓨터공학과</header></body></html>"
+    )
+
+    assert HTMLAnalyzer().analyze(html).site.brand == {"native_name": "지능형 시스템 및 상호작용 연구실"}
+
+
+def test_analyzer_leaves_brand_untouched_without_a_hangul_pairing() -> None:
+    html = "<html><head><title>Acme Corp</title></head><body><header>Acme Corp</header><p>우리는 훌륭한 연구실 (Other Lab)</p></body></html>"
+
+    assert HTMLAnalyzer().analyze(html).site.brand == {}
+
+
+def test_semantic_merge_keeps_the_extracted_native_brand_name() -> None:
+    analyzer = HTMLAnalyzer()
+    html = (
+        "<html><head><title>Intelligent Systems & Interaction Lab (ISI Lab)</title></head>"
+        "<body><header>지능형 시스템 및 상호작용 연구실 (ISI Lab)</header></body></html>"
+    )
+    features = analyzer.extract(html)
+
+    analyzer._merge_semantic_analysis(features, {"site": {"type": "lab", "brand": {"voice": "calm"}}})
+
+    assert features.site.brand == {"voice": "calm", "native_name": "지능형 시스템 및 상호작용 연구실"}

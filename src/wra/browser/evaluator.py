@@ -333,9 +333,25 @@ VERTICAL_GAP_SCRIPT = """() => {
     const top = rect.top + window.scrollY;
     const bottom = rect.bottom + window.scrollY;
     if (bottom <= 0) continue;
-    intervals.push([Math.max(top, 0), bottom]);
+    intervals.push([Math.max(top, 0), bottom, el]);
   }
   if (intervals.length === 0) return [];
+  const bodyStyle = getComputedStyle(document.body);
+  const fitsViewport = document.documentElement.scrollHeight <= window.innerHeight + 1;
+  const heldAtMinHeight = bodyStyle.minHeight.endsWith('px') && parseFloat(bodyStyle.height) <= parseFloat(bodyStyle.minHeight) + 1;
+  if (bodyStyle.display.includes('flex') && (fitsViewport || heldAtMinHeight)) {
+    const slack = [];
+    for (const child of document.body.children) {
+      if (!(parseFloat(getComputedStyle(child).flexGrow) > 0)) continue;
+      const childBottom = child.getBoundingClientRect().bottom + window.scrollY;
+      let contentBottom = null;
+      for (const interval of intervals) {
+        if (child.contains(interval[2])) contentBottom = Math.max(contentBottom === null ? interval[1] : contentBottom, interval[1]);
+      }
+      if (contentBottom !== null && contentBottom < childBottom) slack.push([contentBottom, childBottom]);
+    }
+    intervals.push(...slack);
+  }
   intervals.sort((a, b) => a[0] - b[0]);
   const merged = [intervals[0]];
   for (let i = 1; i < intervals.length; i++) {
@@ -800,7 +816,7 @@ TEXT_WIDTH_SCRIPT = """() => {
     if (el.style && el.style.getPropertyValue(prop)) out.push(sel(el) + "[style] {" + prop + ": " + el.style.getPropertyValue(prop) + "}");
     return out;
   };
-  const OVERWIDE_CAP = 1472;
+  const OVERWIDE_CAP = 1792;
   const overwideCause = (widest) => {
     let first = null;
     for (let el = widest; el && el !== document.body && el !== document.documentElement; el = el.parentElement) {

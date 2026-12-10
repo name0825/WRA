@@ -459,7 +459,7 @@ def find_overwide_content_defects(browser_result: BrowserEvaluationResult | None
         return []
     limiters = browser_result.wide_text_width_overwide_limiters
     limited_by = f" The binding rule(s): {'; '.join(limiters)}." if limiters else ""
-    return [f"{OVERWIDE_CONTENT_PREFIX} at a {_WIDE_TEXT_VIEWPORT_WIDTH}px-wide viewport {count} section content column(s) exceed the 1440px container cap.{limited_by} Remove that override so the shared container (at most 1440px) sizes the element; keep full-bleed only for backgrounds."]
+    return [f"{OVERWIDE_CONTENT_PREFIX} at a {_WIDE_TEXT_VIEWPORT_WIDTH}px-wide viewport {count} section content column(s) exceed the 1760px container cap.{limited_by} Remove that override so the shared container (at most 1440px, or 1760px for a wide information-dense container) sizes the element; keep full-bleed only for backgrounds."]
 
 
 def find_refinable_browser_defects(browser_result: BrowserEvaluationResult | None) -> list[str]:

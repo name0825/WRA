@@ -62,6 +62,7 @@ browser:
   enabled: false
   timeout_ms: 10000
   screenshot: true
+  evaluation_max_pixels: 30000000
   viewports:
     - name: desktop
       width: 1440
@@ -72,6 +73,9 @@ browser:
     - name: mobile
       width: 390
       height: 844
+    - name: wide
+      width: 1920
+      height: 1080
 
 pipeline:
   max_iterations: 4
@@ -84,9 +88,12 @@ pipeline:
     patience: 3
   # 2회차부터 디자인을 새로 세우는 대신 최고 결과를 국소 수정한다.
   # 전체 재생성은 잘 나온 부분까지 버리므로 후퇴가 잦다.
-  refine:
-    enabled: false
-    # 국소 수정이 이만큼 연속으로 개선에 실패하면 한 번은 전체 재설계로 돌아간다.
+  revision:
+    mode: auto
+    # auto: 약점에 따라 refine/edit/redesign 중 고른다. 나머지는 해당 경로만 쓴다.
+    # refine은 HTML을 국소 수정하고, edit은 설계를 고쳐 이전 HTML을 부분 수정하며,
+    # redesign은 설계와 HTML을 새로 만든다.
+    # auto에서 이만큼 연속으로 최고 점수가 갱신되지 않으면 전체 재설계로 돌아간다.
     # 0이면 절대 돌아가지 않아, 막힌 페이지가 막힌 채로 남는다.
     redesign_after_stalls: 2
     # 한 번의 수정이 겨냥하는 최저점 항목 수.

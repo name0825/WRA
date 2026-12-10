@@ -146,22 +146,27 @@ def test_wait_for_model_gives_up_after_the_overall_timeout():
 
 
 SAMPLE_CONFIG = ROOT / "config" / "config.yaml.sample"
-OLD_BENCH_CONFIG = lambda text, input_dir: run_bench.re.sub(r"(\n  refine:\n    enabled: )\S+", r"\1false", run_bench.bench_config(text, input_dir), count=1)
 
 
-def test_default_mode_keeps_the_existing_config_text_and_refine_mode_differs_only_in_refine():
+def test_default_mode_is_redesign_and_modes_differ_only_in_the_revision_mode():
     text = SAMPLE_CONFIG.read_text(encoding="utf-8")
     directory = Path("x/input")
 
-    rewrite = run_bench.bench_config(text, directory)
-    refine = run_bench.bench_config(text, directory, "refine")
+    redesign = run_bench.bench_config(text, directory)
 
-    assert rewrite == run_bench.bench_config(text, directory, "rewrite")
-    assert rewrite == OLD_BENCH_CONFIG(text, directory)
-    assert "\n  refine:\n    enabled: false" in rewrite
-    assert "\n  refine:\n    enabled: true" in refine
-    different = [(a, b) for a, b in zip(rewrite.splitlines(), refine.splitlines()) if a != b]
-    assert different == [("    enabled: false", "    enabled: true")]
+    assert redesign == run_bench.bench_config(text, directory, "redesign")
+    assert "\n  revision:\n    mode: redesign" in redesign
+    for mode in ("auto", "refine", "edit"):
+        configured = run_bench.bench_config(text, directory, mode)
+        assert f"\n  revision:\n    mode: {mode}" in configured
+        different = [(a, b) for a, b in zip(redesign.splitlines(), configured.splitlines()) if a != b]
+        assert different == [("    mode: redesign", f"    mode: {mode}")]
+
+
+def test_a_config_without_the_revision_mode_is_refused():
+    text = SAMPLE_CONFIG.read_text(encoding="utf-8").replace("\n  revision:\n", "\n  revised:\n")
+    with pytest.raises(SystemExit, match="config key not found"):
+        run_bench.bench_config(text, Path("x/input"))
 
 
 @pytest.fixture
@@ -185,8 +190,8 @@ def test_check_passes_for_both_modes(bench_files, tmp_path, capsys, monkeypatch)
     run_bench.main([str(tmp_path / "log"), "tmp-sample", "--check"])
 
     out = capsys.readouterr().out
-    assert "tmp-sample\trewrite" in out and "tmp-sample\trefine" in out and "check ok" in out
-    assert "refine=False" in out and "refine=True" in out
+    assert all(f"tmp-sample\t{mode}" in out for mode in ("auto", "refine", "edit", "redesign")) and "check ok" in out
+    assert "revision=auto" in out and "revision=redesign" in out
     assert bench_files.read_text(encoding="utf-8") == before
     assert not (tmp_path / "log").exists()
 
@@ -240,3 +245,15 @@ def test_main_restores_the_config_and_records_meta_even_when_the_run_fails(bench
     assert meta["mode"] == "refine"
     assert {"started_at", "git_commit", "prompts_commit", "dirty_files", "inputs", "ollama_seed", "seed_reproducible", "models"} <= set(meta)
     assert meta["seed_reproducible"] == "unverified"
+
+
+@pytest.mark.parametrize("sample, name", [("brief", "input.txt"), ("portfolio", "input.html")])
+def test_copied_inputs_carry_no_images(tmp_path, monkeypatch, sample, name):
+    (tmp_path / "input").mkdir()
+    (tmp_path / "input" / f"_{name}").write_text(sample, encoding="utf-8")
+    monkeypatch.setattr(run_bench, "ROOT", tmp_path)
+
+    target = run_bench.copied_input(tmp_path / "log", sample)
+
+    assert [p.name for p in target.iterdir()] == [name]
+    assert (target / name).read_text(encoding="utf-8") == sample

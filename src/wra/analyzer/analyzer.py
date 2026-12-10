@@ -19,6 +19,8 @@ from wra.llm.client import LLMClient
 from wra.llm.context import estimate_num_ctx
 from wra.llm.response import normalize_json_response
 from wra.llm.schema import bound_strings
+from wra.validator.names import masthead_hangul_names
+from wra.validator.tokens import normalize_for_match
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +56,9 @@ class HTMLAnalyzer:
             business=business,
             requirements=extract_requirements(content, media),
         )
+        native_names = list(masthead_hangul_names(html, features).values())
+        if native_names:
+            features.site.brand["native_name"] = native_names[0]
         logger.debug("Deterministic extraction completed: headings=%d paragraphs=%d links=%d images=%d", len(content.headings), len(content.paragraphs), len(content.links), len(media.images))
         return features
 
@@ -126,6 +131,11 @@ class HTMLAnalyzer:
                 site.brand["name"] = features.site.brand["name"]
             elif name is not None and (not isinstance(name, str) or not name.strip() or not any(" ".join(name.split()).casefold() in source for source in deterministic_strings)):
                 site.brand.pop("name", None)
+            native_name = features.site.brand.get("native_name")
+            if native_name and normalize_for_match(native_name) not in normalize_for_match(str(site.brand.get("name") or "")):
+                site.brand["native_name"] = native_name
+            else:
+                site.brand.pop("native_name", None)
             features.site = site
         if semantic.get("business") is not None:
             semantic_business = BusinessInfo.model_validate(semantic["business"])

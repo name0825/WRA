@@ -1,3 +1,4 @@
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -109,7 +110,7 @@ class _SpyGenerator(_HtmlGenerator):
         super().__init__(pages)
         self.facts: list = []
 
-    def generate(self, features, design_spec, generation_rules, model, think=None, timeout=None, asset_root=None, preserve_facts=False, missing_brief_facts=None):
+    def generate(self, features, design_spec, generation_rules, model, think=None, timeout=None, asset_root=None, preserve_facts=False, missing_brief_facts=None, defect_history=None):
         self.facts.append(missing_brief_facts)
         return super().generate(features, design_spec, generation_rules, model, think, timeout, asset_root, preserve_facts)
 
@@ -119,7 +120,7 @@ def test_a_redesign_hands_the_generator_what_the_best_page_dropped(tmp_path: Pat
     monkeypatch.setattr("wra.core.iteration.find_corrupted_tokens", lambda html, features, content_freedom="low": [])
     config = _config(patience=0)
     config = config.model_copy(update={
-        "pipeline": config.pipeline.model_copy(update={"max_iterations": 2, "evaluation_threshold": 99.0, "refine": config.pipeline.refine.model_copy(update={"enabled": False}), "output": config.pipeline.output.model_copy(update={"save_mode": "best"})}),
+        "pipeline": config.pipeline.model_copy(update={"max_iterations": 2, "evaluation_threshold": 99.0, "revision": config.pipeline.revision.model_copy(update={"mode": "redesign"}), "output": config.pipeline.output.model_copy(update={"save_mode": "best"})}),
         "content": config.content.model_copy(update={"freedom": "madmax"}),
     })
     generator = _SpyGenerator([EMPTY_PAGE])
@@ -140,3 +141,72 @@ def test_a_spaced_full_date_is_compared_to_the_day() -> None:
 def test_a_short_latin_token_is_not_matched_inside_another_word() -> None:
     assert find_dropped_brief_facts("<p>email google</p>", "- AI\n- Go\n") != []
     assert find_dropped_brief_facts("<p>AI and Go</p>", "- AI\n- Go\n") == []
+
+
+SOURCE_PAGE = "<html><body><main><dl><div><dt>Brightness</dt><dd>800 lm</dd></div></dl></main></body></html>"
+
+
+def _source_page(tmp_path: Path, html: str = SOURCE_PAGE):
+    return replace(_page(tmp_path, created=False, brief=""), html=html)
+
+
+class _SourceSpyGenerator(_HtmlGenerator):
+    def __init__(self, pages) -> None:
+        super().__init__(pages)
+        self.findings: list = []
+
+    def generate(self, features, design_spec, generation_rules, model, think=None, timeout=None, asset_root=None, preserve_facts=False, missing_brief_facts=None, source_fact_findings=None, defect_history=None):
+        self.findings.append(source_fact_findings)
+        return super().generate(features, design_spec, generation_rules, model, think, timeout, asset_root, preserve_facts)
+
+
+def _two_iteration_config(freedom: str):
+    config = _config(patience=0)
+    return config.model_copy(update={
+        "pipeline": config.pipeline.model_copy(update={"max_iterations": 2, "evaluation_threshold": 99.0, "revision": config.pipeline.revision.model_copy(update={"mode": "redesign"}), "output": config.pipeline.output.model_copy(update={"save_mode": "best"})}),
+        "content": config.content.model_copy(update={"freedom": freedom}),
+    })
+
+
+def _run_source_page(tmp_path: Path, monkeypatch, freedom: str, page) -> _SourceSpyGenerator:
+    monkeypatch.setattr("wra.core.iteration.validate_html", lambda html, features, content_freedom="low": SimpleNamespace(valid=True, errors=[], warnings=[]))
+    monkeypatch.setattr("wra.core.iteration.find_corrupted_tokens", lambda html, features, content_freedom="low": [])
+    generator = _SourceSpyGenerator([EMPTY_PAGE])
+    engine = IterationEngine(config=_two_iteration_config(freedom), designer=_SpecDesigner(), generator=generator, evaluator=_RecordingEvaluator([_evaluation(7.0), _evaluation(7.0)]))
+    engine.run_pages([page])
+    return generator
+
+
+def test_a_redesign_hands_the_generator_the_source_facts_a_source_page_dropped(tmp_path: Path, monkeypatch) -> None:
+    generator = _run_source_page(tmp_path, monkeypatch, "madmax", _source_page(tmp_path))
+
+    assert generator.findings[0] is None
+    assert any("800" in finding for finding in generator.findings[1])
+
+
+def test_source_fact_findings_are_not_sent_for_created_pages_or_enforced_coverage(tmp_path: Path, monkeypatch) -> None:
+    created = _run_source_page(tmp_path, monkeypatch, "madmax", _page(tmp_path))
+    enforced = _run_source_page(tmp_path, monkeypatch, "low", _source_page(tmp_path))
+
+    assert created.findings == [None, None]
+    assert enforced.findings == [None, None]
+
+
+def test_source_fact_findings_are_capped(tmp_path: Path) -> None:
+    from wra.core.iteration import _MAX_MISSING_BRIEF_FACTS, _source_fact_kwargs
+
+    rows = "".join(f"<p>{index + 100} kg</p>" for index in range(_MAX_MISSING_BRIEF_FACTS + 10))
+    page = _source_page(tmp_path, f"<html><body><main>{rows}</main></body></html>")
+
+    assert len(collect_fact_loss_findings(page, EMPTY_PAGE, "madmax")) > _MAX_MISSING_BRIEF_FACTS
+    assert len(_source_fact_kwargs(page, EMPTY_PAGE, "madmax")["source_fact_findings"]) == _MAX_MISSING_BRIEF_FACTS
+
+
+def test_the_generator_prompt_lists_source_fact_findings_only_when_given() -> None:
+    findings = ["dropped quantity: '800 lm' is in the source but not on the page"]
+
+    prompt = HTMLGenerator._build_prompt("TEMPLATE", FeatureModel(), make_spec(), [], "", None, True, None, findings)
+
+    assert "Source facts the previous page dropped" in prompt
+    assert "- dropped quantity: '800 lm'" in prompt
+    assert "Source facts the previous page dropped" not in HTMLGenerator._build_prompt("TEMPLATE", FeatureModel(), make_spec(), [], "", None, True, None, None)

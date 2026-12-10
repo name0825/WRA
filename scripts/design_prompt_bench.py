@@ -147,7 +147,7 @@ def prepare(snapshot, candidate, destination, seed=42, cases=None):
             config['pipeline']['max_iterations'] = 3
             config['pipeline']['evaluation_threshold'] = 10.1
             config['pipeline']['termination'].update({'enabled': True, 'patience': 0})
-            config['pipeline']['refine']['enabled'] = False
+            config['pipeline']['revision']['mode'] = 'redesign'
             config['pipeline']['output']['save_mode'] = 'all'
             (work / 'config/config.yaml').write_text(yaml.safe_dump(config, allow_unicode=True, sort_keys=False), encoding='utf-8')
             for config_name in configs:
@@ -155,7 +155,7 @@ def prepare(snapshot, candidate, destination, seed=42, cases=None):
             overrides = {'config.yaml': config, **configs}
             resolved = WRAConfig.model_validate(load_raw(overrides=overrides))
             actual = discover(resolved.input.directory, entry=resolved.input.entry, asset_directory=resolved.input.asset_directory)
-            if resolved.input.mode != 'entry' or resolved.creator.max_pages != 1 or resolved.pipeline.max_iterations != 3 or resolved.pipeline.refine.enabled or resolved.pipeline.termination.patience != 0 or resolved.pipeline.evaluation_threshold <= 10:
+            if resolved.input.mode != 'entry' or resolved.creator.max_pages != 1 or resolved.pipeline.max_iterations != 3 or resolved.pipeline.revision.mode != 'redesign' or resolved.pipeline.termination.patience != 0 or resolved.pipeline.evaluation_threshold <= 10:
                 raise ValueError(f'{bundle_name}/{name}: invalid resolved settings')
             evaluator = resolved.models.evaluator
             if len(evaluator) != 1 or evaluator[0].think is not False or any(spec.name != single['name'] or spec.timeout != single.get('timeout') for role in SINGLE_MODEL_ROLES for spec in getattr(resolved.models, role)) or any(spec.think != single['think'] for role in SINGLE_MODEL_ROLES if role != 'evaluator' for spec in getattr(resolved.models, role)):

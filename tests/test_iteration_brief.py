@@ -88,7 +88,7 @@ def test_directive_language_and_brief_fact_findings_reach_the_evaluator_and_the_
     monkeypatch.setattr("wra.core.iteration.find_corrupted_tokens", lambda html, features, content_freedom="low": [])
     config = _config(patience=0)
     config = config.model_copy(update={
-        "pipeline": config.pipeline.model_copy(update={"max_iterations": 1, "evaluation_threshold": 99.0, "refine": config.pipeline.refine.model_copy(update={"enabled": False}), "output": config.pipeline.output.model_copy(update={"save_mode": "best"})}),
+        "pipeline": config.pipeline.model_copy(update={"max_iterations": 1, "evaluation_threshold": 99.0, "revision": config.pipeline.revision.model_copy(update={"mode": "redesign"}), "output": config.pipeline.output.model_copy(update={"save_mode": "best"})}),
         "content": config.content.model_copy(update={"freedom": "madmax"}),
     })
     english = "<html><body><main><p>" + "This page is written entirely in English prose. " * 12 + "</p></main></body></html>"

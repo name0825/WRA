@@ -1238,3 +1238,88 @@ def test_a_hidden_hover_dropdown_is_not_revealed_into_a_false_occlusion(run_dir:
     result = _evaluate(HOVER_DROPDOWN_PAGE, run_dir, tmp_path / "shots", run_dir)
 
     assert result.viewports[0].occluded_text_elements == []
+
+
+def test_a_wide_container_within_the_wide_cap_is_not_overwide(run_dir: Path) -> None:
+    text = "Lorem ipsum dolor sit amet consectetur. " * 30
+    cards = "".join(f"<div>{text}</div>" for _ in range(3))
+    band = f'<section style="min-height:200px"><div class="wide" style="display:grid;grid-template-columns:repeat(3,1fr)">{cards}</div></section>'
+    css = ".wide{width:min(1760px,100% - 48px);margin-inline:auto}"
+    page = f'<!DOCTYPE html><html><head><style>{css}</style></head><body style="margin:0"><main>{band}{band}</main></body></html>'
+    result = _evaluate(page, run_dir, run_dir / ".browser_tmp", asset_root=run_dir)
+
+    assert result.wide_text_width_overwide == 0
+
+
+def test_a_paragraph_spanning_the_whole_wide_viewport_is_still_overwide(run_dir: Path) -> None:
+    text = "Lorem ipsum dolor sit amet consectetur. " * 60
+    band = f'<section style="min-height:200px"><p style="margin:0 10px">{text}</p></section>'
+    page = f'<!DOCTYPE html><html><body style="margin:0"><main>{band}{band}</main></body></html>'
+    result = _evaluate(page, run_dir, run_dir / ".browser_tmp", asset_root=run_dir)
+
+    assert result.wide_text_width_overwide >= 1
+
+
+def test_header_and_footer_rows_spanning_the_viewport_are_not_overwide(run_dir: Path) -> None:
+    text = "Lorem ipsum dolor sit amet consectetur. " * 30
+    band = f'<section style="min-height:200px"><div class="container"><p>{text}</p></div></section>'
+    css = ".container{width:min(1440px,100% - 48px);margin-inline:auto}header,footer{background:#123;color:#fff;padding:12px 24px}"
+    page = f'<!DOCTYPE html><html><head><style>{css}</style></head><body style="margin:0"><header><nav>Home About Contact</nav><span>Brand</span></header><main>{band}{band}</main><footer><p>{text}</p></footer></body></html>'
+    result = _evaluate(page, run_dir, run_dir / ".browser_tmp", asset_root=run_dir)
+
+    assert result.wide_text_width_overwide == 0
+
+
+def test_a_short_page_whose_main_grows_to_fill_the_viewport_has_no_vertical_gap(run_dir: Path) -> None:
+    page = """<!DOCTYPE html><html><head><style>
+    body{margin:0;display:flex;flex-direction:column;min-height:100dvh}main{flex:1}
+    </style></head><body><header>Brand</header><main><h1 style="margin:0">Heading</h1></main><footer>Footer text</footer></body></html>"""
+    result = _evaluate(page, run_dir, run_dir / ".browser_tmp", asset_root=run_dir)
+
+    assert result.viewports[0].page_height <= 600
+    assert result.viewports[0].vertical_gap_bands == []
+
+
+def test_a_short_page_with_default_body_margin_whose_main_grows_has_no_vertical_gap(run_dir: Path) -> None:
+    page = """<!DOCTYPE html><html><head><style>
+    body{display:flex;flex-direction:column;min-height:100dvh;padding:12px}main{flex:1}
+    </style></head><body><header>Brand</header><main><h1 style="margin:0">Heading</h1></main><footer>Footer text</footer></body></html>"""
+    result = _evaluate(page, run_dir, run_dir / ".browser_tmp", asset_root=run_dir)
+
+    assert result.viewports[0].vertical_gap_bands == []
+
+
+def test_a_real_blank_band_inside_a_growing_main_is_still_a_vertical_gap(run_dir: Path) -> None:
+    page = """<!DOCTYPE html><html><head><style>
+    body{margin:0;display:flex;flex-direction:column;min-height:100dvh}main{flex:1}
+    </style></head><body><header>Brand</header><main><h1 style="margin:0">Heading</h1><div style="height:700px"></div><p>After the gap</p></main><footer>Footer text</footer></body></html>"""
+    result = _evaluate(page, run_dir, run_dir / ".browser_tmp", asset_root=run_dir)
+
+    assert any(band.height >= 600 for band in result.viewports[0].vertical_gap_bands)
+
+
+def test_a_trailing_blank_band_at_the_end_of_a_growing_main_is_a_vertical_gap(run_dir: Path) -> None:
+    page = """<!DOCTYPE html><html><head><style>
+    body{margin:0;display:flex;flex-direction:column;min-height:100dvh}main{flex:1}
+    </style></head><body><header>Brand</header><main><h1 style="margin:0">Heading</h1><p>Body text</p><div style="height:900px"></div></main><footer>Footer text</footer></body></html>"""
+    result = _evaluate(page, run_dir, run_dir / ".browser_tmp", asset_root=run_dir)
+
+    assert any(band.height >= 800 for band in result.viewports[0].vertical_gap_bands)
+
+
+def test_the_default_browser_config_captures_a_wide_fourth_viewport(run_dir: Path) -> None:
+    config = BrowserConfig(enabled=True)
+    result = BrowserEvaluator(config).evaluate(html=PAGE, output_dir=run_dir / ".browser_tmp", iteration=1, asset_root=run_dir)
+
+    assert [(viewport.name, viewport.width, viewport.height) for viewport in result.viewports] == [("desktop", 1440, 900), ("tablet", 768, 1024), ("mobile", 390, 844), ("wide", 1920, 1080)]
+    assert all(viewport.screenshot_path and Path(viewport.screenshot_path).is_file() for viewport in result.viewports)
+    assert result.failed_viewports == []
+
+
+def test_the_sample_config_declares_the_wide_viewport_last() -> None:
+    from support import sample_config_data
+    from wra.core.models import WRAConfig
+
+    viewports = WRAConfig.model_validate(sample_config_data()).browser.viewports
+
+    assert [(viewport.name, viewport.width, viewport.height) for viewport in viewports] == [("desktop", 1440, 900), ("tablet", 768, 1024), ("mobile", 390, 844), ("wide", 1920, 1080)]

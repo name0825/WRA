@@ -57,7 +57,7 @@ def test_preflight_stages_inputs_and_independent_settings(experiment):
             assert config['creator']['max_pages'] == 1
             assert config['pipeline']['max_iterations'] == 3
             assert config['pipeline']['termination']['patience'] == 0
-            assert not config['pipeline']['refine']['enabled']
+            assert config['pipeline']['revision']['mode'] == 'redesign'
         assert (a / 'prompts/evaluator/llm.md').read_bytes() == (b / 'prompts/evaluator/llm.md').read_bytes()
     assert json.loads((dest / 'preflight.json').read_text(encoding='utf-8')) == result
     with pytest.raises(FileExistsError):

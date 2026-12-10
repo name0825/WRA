@@ -303,14 +303,13 @@ class PipelineOutputConfig(BaseModel):
     save_mode: Literal["all", "best"] = "all"
 
 
-class RefineConfig(BaseModel):
-    """Improving the best page in place instead of redesigning it."""
+class RevisionConfig(BaseModel):
+    """How an iteration after the first revises the page it builds on."""
     model_config = ConfigDict(frozen=True)
 
-    enabled: bool = False
-    # Consecutive refinements that fail to improve before one full redesign is
-    # tried instead. Refining exploits what already works; a redesign explores.
-    # 0 never falls back, and a stuck page stays stuck.
+    mode: Literal["auto", "refine", "edit", "redesign"] = "auto"
+    # Consecutive iterations without a new best before one full redesign is
+    # tried instead (auto mode only). 0 never falls back.
     redesign_after_stalls: int = Field(default=2, ge=0)
     # How many of the lowest-scoring dimensions a refinement pass aims at.
     weakest_dimensions: int = Field(default=3, ge=1, le=9)
@@ -322,8 +321,18 @@ class PipelineConfig(BaseModel):
     max_iterations: int = 3
     evaluation_threshold: float = 8.0
     termination: PipelineTerminationConfig = PipelineTerminationConfig()
-    refine: RefineConfig = RefineConfig()
+    revision: RevisionConfig = RevisionConfig()
     output: PipelineOutputConfig = PipelineOutputConfig()
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_refine_block(cls, data):
+        if isinstance(data, dict) and "refine" in data:
+            raise ValueError(
+                "pipeline.refine was replaced by pipeline.revision: enabled:true -> mode: auto (or refine), "
+                "enabled:false -> mode: redesign; move redesign_after_stalls/weakest_dimensions under pipeline.revision"
+            )
+        return data
 
 
 class RecoveryConfig(BaseModel):

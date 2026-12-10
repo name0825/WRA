@@ -282,7 +282,7 @@ def _gate_engine(tmp_path: Path, monkeypatch, brief: str, html: str):
     config = _config(patience=0)
     pipeline = config.pipeline.model_copy(update={
         "max_iterations": 1, "evaluation_threshold": 99.0,
-        "refine": config.pipeline.refine.model_copy(update={"enabled": False}),
+        "revision": config.pipeline.revision.model_copy(update={"mode": "redesign"}),
         "output": config.pipeline.output.model_copy(update={"save_mode": "best"}),
     })
     config = config.model_copy(update={"pipeline": pipeline, "content": config.content.model_copy(update={"freedom": "high"}), "browser": config.browser.model_copy(update={"enabled": False})})
