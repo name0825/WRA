@@ -10,6 +10,7 @@ from wra.core.defects import defect_history as ledger_history, spec_diff, update
 from wra.core.models import EVALUATION_DIMENSIONS, ContentFreedom, FACTUAL_ACCURACY_RULE, FrameworkConfig, SOURCE_LANGUAGE_RULE, STRUCTURAL_DIMENSIONS, EvaluationResult, FeatureModel, content_freedom_policy, coverage_is_enforced
 from wra.core.output import OutputManager, outranks
 from wra.core.preparation import PreparedPage
+from wra.core.site_chrome import SiteChrome, apply_site_chrome, extract_site_chrome
 from wra.core.site_nav import ensure_site_navigation
 from wra.core.publication import recover_publication
 from wra.generator.generator import GeneratorContextError
@@ -89,6 +90,7 @@ class _PageRun:
     ledger: dict[str, dict] = field(default_factory=dict)
     done: bool = False
     design_system: dict | None = None
+    chrome: SiteChrome | None = None
     results: dict[int, IterationResult] = field(default_factory=dict)
     shared_findings: list[str] = field(default_factory=list)
 
@@ -198,6 +200,10 @@ def collect_fact_loss_findings(page: PreparedPage, html: str, freedom: ContentFr
 
 def _source_fact_loss_findings(page: PreparedPage, html: str, freedom: ContentFreedom) -> list[str]:
     return [] if page.created else collect_fact_loss_findings(page, html, freedom)
+
+
+def _chrome_findings(page: PreparedPage, html: str, freedom: ContentFreedom) -> list[str]:
+    return collect_content_findings(page, html, freedom) + _source_fact_loss_findings(page, html, freedom) + _brief_fact_findings(page, html)
 
 
 def collect_missing_brief_facts(page: PreparedPage, html: str, freedom: ContentFreedom) -> list[dict]:
@@ -389,6 +395,7 @@ class IterationEngine:
                         continue
                     logger.info("Iteration %d, page %d/%d: slug=%s", iteration, index, len(pending), state.page.slug)
                     design_system = self._design_system(states, state)
+                    state.chrome = states[0].chrome
                     try:
                         result = self._run_one_iteration(state, iteration, site_context, output_manager, browser_tmp, models, design_system)
                     except Exception as exc:
@@ -587,6 +594,12 @@ class IterationEngine:
                     route = "redesign"
                     fallback = "context_overflow"
                     spec_changes = None
+        if state.chrome:
+            freedom = self._config.content.freedom
+            baseline = set(_chrome_findings(state.page, html, freedom))
+            html, chrome_repairs = apply_site_chrome(html, state.chrome, f"{slug}.html", lambda candidate: set(_chrome_findings(state.page, candidate, freedom)) <= baseline)
+            if chrome_repairs:
+                logger.info("Applied the lead page's site chrome: page=%s %s", slug, chrome_repairs)
         brief_logo = state.page.directives.logo if state.page.directives is not None else None
         if brief_logo:
             html, logo_repairs = insert_missing_logo(html, brief_logo, (features.business.company_name if features.business else None) or features.metadata.title or "")
@@ -685,6 +698,7 @@ class IterationEngine:
         spec = source.design_spec
         if spec is None:
             return None
+        lead.chrome = extract_site_chrome(source.html)
         lead.design_system = {
             "source_page": f"{lead.page.slug}.html",
             "color_system": spec.design.color_system.model_dump(),

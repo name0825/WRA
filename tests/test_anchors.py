@@ -286,3 +286,9 @@ def test_repairs_an_anchor_written_with_an_html_entity() -> None:
     repaired, applied = repair_broken_anchors('<a href="#a&amp;b">x</a><section id="a&b_c"></section>')
 
     assert applied == ["#a&b -> #a&b_c"]
+
+
+def test_a_chrome_stub_id_does_not_make_an_in_page_anchor_valid() -> None:
+    html = '<a href="#menu">m</a><span hidden data-wra-chrome-stub id="menu"></span><a href="#real">r</a><p id="real"></p>'
+
+    assert find_broken_anchors(html) == ['Nav/link anchor "#menu" points to no element with id="menu"']

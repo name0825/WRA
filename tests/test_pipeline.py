@@ -11,6 +11,7 @@ from wra.core.inputs import discover
 from wra.core.iteration import IterationEngine
 from wra.core.models import EvaluationResult, FeatureModel, ModelSpec, PageImpression, VisionInsight, WRAConfig
 from wra.core.preparation import InputPreparer
+from wra.validator.html import HTMLValidationResult
 from wra.designer.schema import ColorSystem, Design, DesignSpec, FrameworkRecommendation, FrameworkRecommendations, InteractionSpec, Motion, ResponsiveSpec, Typography
 from support import sample_config_data
 
@@ -567,3 +568,35 @@ def test_a_failure_with_no_page_result_still_raises(tmp_path: Path) -> None:
 
     with pytest.raises(RuntimeError, match="evaluator down"):
         AllFail(_capped(_config(mode="pages"), 2), []).run_pages(pages)
+
+
+def _chrome_page(header: str, body: str) -> str:
+    return f'<html><head><style>.{header}{{color:red}}</style></head><body><header class="{header}"><a href="index.html">Home</a><a href="about.html">About</a></header><main><p>{body}</p></main><footer class="{header}-foot">{header} footer</footer></body></html>'
+
+
+def test_every_page_keeps_the_lead_pages_header_and_footer(tmp_path: Path, monkeypatch) -> None:
+    from test_hill_climbing import _config as _iteration_config, _evaluation, _HtmlGenerator
+    from test_iteration_brief import _RecordingEvaluator
+
+    class RealSpecDesigner:
+        def plan(self, features, design_constraints, model, think=None, timeout=None, allow_forms=True):
+            return SpecRecordingEngine._design_spec(None, "index", 1)
+
+        def revise(self, **kwargs):
+            return SpecRecordingEngine._design_spec(None, "index", 1)
+
+    monkeypatch.setattr("wra.core.iteration.validate_html", lambda html, features, content_freedom="low": HTMLValidationResult(valid=True))
+    monkeypatch.setattr("wra.core.iteration.find_corrupted_tokens", lambda html, features, content_freedom="low": [])
+    pages, run_dir = _prepare(tmp_path, "site")
+    config = _iteration_config(patience=0)
+    config = config.model_copy(update={"pipeline": config.pipeline.model_copy(update={"max_iterations": 2, "evaluation_threshold": 99.0, "revision": config.pipeline.revision.model_copy(update={"mode": "redesign"}), "output": config.pipeline.output.model_copy(update={"save_mode": "all"})})})
+    generator = _HtmlGenerator([_chrome_page("lead-a", "home"), _chrome_page("side-b", "about"), _chrome_page("lead-c", "home again"), _chrome_page("side-d", "about again")])
+    engine = IterationEngine(config=config, designer=RealSpecDesigner(), generator=generator, evaluator=_RecordingEvaluator([_evaluation(7.0)]))
+
+    engine.run_pages(pages)
+
+    saved = {path.parent.name + "/" + path.name: path.read_text(encoding="utf-8") for path in run_dir.glob("iterations/iter*/*.html")}
+    assert 'class="lead-a"' in saved["iter1/index.html"]
+    assert 'class="lead-a"' in saved["iter1/about.html"] and "side-b" not in saved["iter1/about.html"] and "lead-a footer" in saved["iter1/about.html"] and "<p>about</p>" in saved["iter1/about.html"]
+    assert 'class="lead-a"' in saved["iter2/index.html"] and "lead-c" not in saved["iter2/index.html"] and "<p>home again</p>" in saved["iter2/index.html"]
+    assert 'class="lead-a"' in saved["iter2/about.html"] and "side-d" not in saved["iter2/about.html"]

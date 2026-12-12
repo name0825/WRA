@@ -23,7 +23,7 @@ class _AnchorParser(HTMLParser):
             if not fragment.startswith(("!", "/")):
                 self.hrefs.append(unquote(fragment))
         element_id = attr_dict.get("id")
-        if element_id:
+        if element_id and "data-wra-chrome-stub" not in attr_dict:
             self.ids.add(element_id)
         if tag == "a":
             name = attr_dict.get("name")
