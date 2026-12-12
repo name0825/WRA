@@ -111,6 +111,13 @@ class _PageRun:
             return False
         return score >= self.best.evaluation.overall_score - REPAIR_TOLERANCE and violations <= len(_floor_violations(self.best))
 
+    def reintroduces_stuck_reveal(self, score: float | None, browser: BrowserEvaluationResult | None) -> bool:
+        if score is None or self.best is None or self.best.evaluation is None:
+            return False
+        if find_stuck_reveal_defects(getattr(self.best, "browser", None)) or not find_stuck_reveal_defects(browser):
+            return False
+        return score <= self.best.evaluation.overall_score + REPAIR_TOLERANCE
+
     def hard_regression_of(self, result: IterationResult, regressions: Sequence[str]) -> str | None:
         """Why this result cannot be the base of the next revision, or None when it can."""
         publishable = not getattr(result, "visual_check_failed", False) and (getattr(result, "validation", None) is None or result.validation.valid)
@@ -139,7 +146,8 @@ class _PageRun:
         best_violations = len(_floor_violations(self.best)) if self.best is not None else 0
         outranked = self.best is None or outranks(score, violations, self.best_score, best_violations)
         repaired = not outranked and self.repairs_stuck_reveal(score, violations, getattr(result, "browser", None))
-        improved = publishable and (outranked or repaired) and self.adopts(violations, regressions)
+        blocked = self.reintroduces_stuck_reveal(score, getattr(result, "browser", None))
+        improved = publishable and not blocked and (outranked or repaired) and self.adopts(violations, regressions)
         if improved:
             if repaired:
                 logger.info("Page '%s' iteration %d repairs stuck reveal content: adopted at %.2f vs best %.2f", self.page.slug, result.iteration, score, self.best_score)
@@ -675,7 +683,7 @@ class IterationEngine:
         ledger_after = ledger_history(update_ledger(state.ledger, findings, iteration, inspection_findings), iteration, limit=None) if evaluation is not None else None
         floor_violations = collect_floor_violations(state.page, html, self._config.content.freedom)
         saved_score = evaluation.overall_score if evaluation and not visual_check_failed else None
-        saved = output_manager.save_iteration(iteration=iteration, slug=slug, html=html, design_spec=design_spec, validation=validation, evaluation=evaluation, browser=browser_result, score=saved_score, repairs=state.repairs_stuck_reveal(saved_score, len(floor_violations), browser_result), path=route, refine_failed=refine_failed, adoptable=state.adopts(len(floor_violations), regressions), floor_violations=floor_violations, base_iteration=previous_result.iteration if previous_result is not None else None, reason=reason, hard_regression=state.hard_regression, fallback=fallback, feedback={"defect_history": history, "setback": state.setback, "spec_changes": spec_changes, "ledger_after": ledger_after} if route != "initial" else {"ledger_after": ledger_after})
+        saved = output_manager.save_iteration(iteration=iteration, slug=slug, html=html, design_spec=design_spec, validation=validation, evaluation=evaluation, browser=browser_result, score=saved_score, repairs=state.repairs_stuck_reveal(saved_score, len(floor_violations), browser_result), blocked=state.reintroduces_stuck_reveal(saved_score, browser_result), path=route, refine_failed=refine_failed, adoptable=state.adopts(len(floor_violations), regressions), floor_violations=floor_violations, base_iteration=previous_result.iteration if previous_result is not None else None, reason=reason, hard_regression=state.hard_regression, fallback=fallback, feedback={"defect_history": history, "setback": state.setback, "spec_changes": spec_changes, "ledger_after": ledger_after} if route != "initial" else {"ledger_after": ledger_after})
         for role, source in (("designer", self._designer), ("generator", self._generator), ("refiner", self._refiner)):
             prompt = getattr(source, "last_prompt", None)
             if role in used_roles and isinstance(prompt, str):

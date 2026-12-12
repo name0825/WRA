@@ -153,7 +153,7 @@ class OutputManager:
         prompt_dir.mkdir(parents=True, exist_ok=True)
         (prompt_dir / f"{role}.md").write_text(prompt, encoding="utf-8")
 
-    def save_iteration(self, iteration: int, slug: str, html: str, design_spec: Any | None = None, validation: Any | None = None, evaluation: Any | None = None, browser: Any | None = None, score: float | None = None, path: str | None = None, refine_failed: bool = False, adoptable: bool = True, floor_violations: Sequence[str] | None = None, base_iteration: int | None = None, reason: str | None = None, hard_regression: str | None = None, fallback: str | None = None, feedback: dict | None = None) -> IterationOutput:
+    def save_iteration(self, iteration: int, slug: str, html: str, design_spec: Any | None = None, validation: Any | None = None, evaluation: Any | None = None, browser: Any | None = None, score: float | None = None, path: str | None = None, refine_failed: bool = False, adoptable: bool = True, floor_violations: Sequence[str] | None = None, base_iteration: int | None = None, reason: str | None = None, hard_regression: str | None = None, fallback: str | None = None, feedback: dict | None = None, repairs: bool = False, blocked: bool = False) -> IterationOutput:
         logger.info("Saving iteration artifacts: iteration=%d page=%s mode=%s score=%s", iteration, slug, self.save_mode, score if score is not None else "n/a")
         html_path = design_spec_path = validation_path = evaluation_path = browser_path = None
         if self.save_mode == "all":
@@ -192,7 +192,7 @@ class OutputManager:
         if score is not None and adoptable:
             entry = _Best(iteration=iteration, score=score, html=html, browser_source=self._browser_source(browser), floor_violations=list(floor_violations) if floor_violations is not None else None)
             self._history.setdefault(iteration, {})[slug] = entry
-            if best is None or outranks(score, len(floor_violations or ()), best.score, len(best.floor_violations or ())):
+            if best is None or repairs or (not blocked and outranks(score, len(floor_violations or ()), best.score, len(best.floor_violations or ()))):
                 self._best[slug] = entry
                 logger.info("New best iteration for page '%s': iteration=%d score=%s", slug, iteration, score)
                 # Publish now rather than at the end of the run. Termination is

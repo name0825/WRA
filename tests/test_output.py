@@ -580,3 +580,25 @@ def test_a_single_page_run_never_enters_site_mode(tmp_path: Path) -> None:
     result = _floor_result(tmp_path)
     assert "min_score" not in result
     assert result["best_iteration"] == 2 and result["best_score"] == 9.0
+
+
+def test_a_repairing_iteration_replaces_a_higher_scoring_best(tmp_path: Path) -> None:
+    manager = OutputManager(tmp_path, "all")
+    manager.save_iteration(iteration=1, slug="index", html="<html>stuck</html>", score=7.625)
+    manager.save_iteration(iteration=2, slug="index", html="<html>unrepaired</html>", score=7.25)
+    assert (tmp_path / "index.html").read_text(encoding="utf-8") == "<html>stuck</html>"
+
+    manager.save_iteration(iteration=3, slug="index", html="<html>repaired</html>", score=7.25, repairs=True)
+
+    assert (tmp_path / "index.html").read_text(encoding="utf-8") == "<html>repaired</html>"
+
+
+def test_a_blocked_iteration_does_not_replace_a_higher_scoring_clean_best(tmp_path: Path) -> None:
+    manager = OutputManager(tmp_path, "all")
+    manager.save_iteration(iteration=1, slug="index", html="<html>clean</html>", score=7.25)
+    manager.save_iteration(iteration=2, slug="index", html="<html>stuck</html>", score=7.5, blocked=True)
+    assert (tmp_path / "index.html").read_text(encoding="utf-8") == "<html>clean</html>"
+
+    manager.save_iteration(iteration=3, slug="index", html="<html>better</html>", score=7.8)
+
+    assert (tmp_path / "index.html").read_text(encoding="utf-8") == "<html>better</html>"

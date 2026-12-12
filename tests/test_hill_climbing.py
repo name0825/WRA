@@ -751,3 +751,85 @@ def test_the_warning_for_a_run_without_a_site_iteration_names_its_cause(caplog) 
     messages = [record.getMessage() for record in caplog.records if "site iteration" in record.getMessage()]
     assert "stopped before any iteration completed" in messages[0]
     assert "No completed iteration has every page scored" in messages[1]
+
+
+# --- adopting a result that repairs a stuck reveal ----------------------------
+
+def _browser(forced_visible: int) -> BrowserEvaluationResult:
+    return BrowserEvaluationResult(enabled=True, viewports=[BrowserViewportResult(name="desktop", width=1280, height=800, forced_visible=forced_visible)])
+
+
+def _stuck_best(score: float = 7.625) -> _PageRun:
+    state = _state()
+    first = _result(1, _evaluation(score))
+    first.browser = _browser(1)
+    state.record(first)
+    return state
+
+
+def _candidate(score: float, forced_visible: int = 0) -> SimpleNamespace:
+    result = _result(2, _evaluation(score))
+    result.browser = _browser(forced_visible)
+    return result
+
+
+def test_a_result_repairing_a_stuck_reveal_is_adopted_at_a_slightly_lower_score() -> None:
+    state = _stuck_best()
+    candidate = _candidate(7.25)
+
+    assert state.record(candidate)
+    assert state.best is candidate
+    assert state.base is candidate
+    assert state.stalled == 0
+
+
+def test_a_result_repairing_a_stuck_reveal_is_adopted_at_an_equal_score() -> None:
+    state = _stuck_best(7.25)
+
+    assert state.record(_candidate(7.25))
+    assert state.best.iteration == 2
+
+
+def test_a_result_repairing_a_stuck_reveal_is_not_adopted_beyond_the_tolerance() -> None:
+    state = _stuck_best()
+
+    assert not state.record(_candidate(7.0))
+    assert state.best.iteration == 1
+    assert state.stalled == 1
+
+
+def test_a_result_that_is_still_stuck_is_not_adopted_at_an_equal_score() -> None:
+    state = _stuck_best(7.25)
+
+    assert not state.record(_candidate(7.25, forced_visible=2))
+    assert state.best.iteration == 1
+
+
+def test_a_result_repairing_a_stuck_reveal_is_not_adopted_with_regressions() -> None:
+    state = _stuck_best()
+
+    assert not state.record(_candidate(7.25), regressions=["lost item A"])
+    assert state.best.iteration == 1
+
+
+def _clean_best(score: float = 7.25) -> _PageRun:
+    state = _state()
+    first = _result(1, _evaluation(score))
+    first.browser = _browser(0)
+    state.record(first)
+    return state
+
+
+def test_a_stuck_result_within_the_tolerance_does_not_replace_a_clean_best() -> None:
+    state = _clean_best()
+
+    assert not state.record(_candidate(7.5, forced_visible=1))
+    assert state.best.iteration == 1
+    assert state.stalled == 1
+
+
+def test_a_stuck_result_beyond_the_tolerance_replaces_a_clean_best() -> None:
+    state = _clean_best()
+
+    assert state.record(_candidate(7.8, forced_visible=1))
+    assert state.best.iteration == 2
