@@ -21,7 +21,9 @@ the weaknesses named below.
 and `improvement_suggestions` lists what it proposed. Work through those.
 
 Complete the confirmed repairs below first. For the remaining suggestions, select only the
-highest-impact weaknesses supported by the supplied page or evaluation evidence. Before
+highest-impact weaknesses supported by the supplied page or evaluation evidence. For each
+dimension in `weakest_dimensions`, make one concrete local fix that its feedback supports; if its
+feedback names nothing fixable, leave it. Before
 editing, identify each affected location and an observable completion condition; keep this
 check internal. Distinguish measured defects from subjective preferences: a low dimension
 score or a broad request for "polish" alone does not justify a change. Preserve working

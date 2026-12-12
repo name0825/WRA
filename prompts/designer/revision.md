@@ -68,6 +68,8 @@ Apply supplied `Design Constraints` when they do not conflict with fidelity, usa
 
 When `Design Constraints` carries `defect_history`, it lists the defects found on the previous page and whether each one persists, is new, was reintroduced, or was fixed. Change the decisions behind the open ones. When it has no `variation_policy`, the page is being edited rather than redesigned: change only the decisions behind the listed defects and keep every other decision of the previous `DesignSpec` as it is.
 
+When `Design Constraints` carries `focus_dimensions` (one entry with the dimension `name` and its `score`), this revision exists to raise that dimension: make at least one concrete design decision on that axis, based on its feedback in `evaluation_result`. The Priority order above still applies; never trade away FeatureModel fidelity or the setback/regression restore instructions for it.
+
 ## Output
 
 Return exactly one revised `DesignSpec` JSON object, matching the same structure as the system prompt's output contract.

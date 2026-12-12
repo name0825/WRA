@@ -7,7 +7,7 @@ import pytest
 from support import sample_config_data
 from test_hill_climbing import FULL, PHONE, _HtmlGenerator, _NoteDesigner, _ScriptedEvaluator, _config, _evaluation, _refining_engine, _result, _state
 from wra.browser.models import BrowserEvaluationResult
-from wra.core.iteration import IterationEngine
+from wra.core.iteration import IterationEngine, _focus_dimensions
 from wra.core.models import FeatureModel, WRAConfig
 from wra.core.output import OutputManager
 from wra.core.preparation import PreparedPage
@@ -134,19 +134,19 @@ class _FailingRefiner:
         raise RuntimeError("refiner failed")
 
 
-def _run(tmp_path: Path, monkeypatch, mode: str, generator, refiner=None):
+def _run(tmp_path: Path, monkeypatch, mode: str, generator, refiner=None, evaluations=None, threshold: float = 99.0):
     monkeypatch.setattr("wra.core.iteration.validate_html", lambda html, features, content_freedom="low": SimpleNamespace(valid=True, errors=[], warnings=[]))
     monkeypatch.setattr("wra.core.iteration.find_corrupted_tokens", lambda html, features, content_freedom="low": [])
     monkeypatch.setattr(OutputManager, "_write_json", lambda self, path, value: path.write_text(json.dumps(value, ensure_ascii=False, default=lambda item: getattr(item, "__dict__", str(item))), encoding="utf-8"))
     config = _config(patience=0)
     pipeline = config.pipeline.model_copy(update={
-        "max_iterations": 2, "evaluation_threshold": 99.0,
+        "max_iterations": 2, "evaluation_threshold": threshold,
         "revision": config.pipeline.revision.model_copy(update={"mode": mode}),
         "output": config.pipeline.output.model_copy(update={"save_mode": "all"}),
     })
     config = config.model_copy(update={"pipeline": pipeline, "browser": config.browser.model_copy(update={"enabled": False})})
     designer = _NoteDesigner()
-    engine = IterationEngine(config=config, designer=designer, generator=generator, evaluator=_ScriptedEvaluator([_evaluation(7.0), _evaluation(7.5)]), refiner=refiner)
+    engine = IterationEngine(config=config, designer=designer, generator=generator, evaluator=_ScriptedEvaluator(evaluations or [_evaluation(7.0), _evaluation(7.5)]), refiner=refiner)
     features = FeatureModel(business={"phone": [PHONE]})
     page = PreparedPage(slug="index", relative="index.html", html="", features=features, run_root=tmp_path, data_dir=tmp_path / "data" / "index", is_entry=True, created=True)
     engine.run_pages([page])
@@ -181,6 +181,38 @@ def test_every_iteration_records_its_ledger_and_only_revisions_keep_the_history(
     second = json.loads((tmp_path / "iterations" / "iter2" / "data" / "index" / "feedback.json").read_text(encoding="utf-8"))
     assert set(first) == {"ledger_after"} and all(entry["status"] == "new" for entry in first["ledger_after"])
     assert {"defect_history", "setback", "spec_changes", "ledger_after"} <= set(second) and second["ledger_after"] and all(entry["status"] == "persisting" for entry in second["ledger_after"])
+
+
+def test_an_edit_the_router_aims_at_a_dimension_carries_that_dimension_and_its_score(tmp_path, monkeypatch):
+    route, designer = _run(tmp_path, monkeypatch, "auto", _HtmlGenerator([FULL]), refiner=_FailingRefiner(), evaluations=[_evaluation(7.5, visual_hierarchy=4.5), _evaluation(7.5)], threshold=8.0)
+    assert route["path"] == "edit"
+    assert designer.constraints[0]["focus_dimensions"] == [{"name": "visual_hierarchy", "score": 4.5}]
+
+
+def test_an_edit_that_falls_back_to_redesign_drops_the_focus(tmp_path, monkeypatch):
+    route, designer = _run(tmp_path, monkeypatch, "auto", _OverflowGenerator([FULL]), refiner=_FailingRefiner(), evaluations=[_evaluation(7.5, visual_hierarchy=4.5), _evaluation(7.5)], threshold=8.0)
+    assert (route["path"], route["fallback"]) == ("redesign", "context_overflow")
+    assert "focus_dimensions" in designer.constraints[0] and "focus_dimensions" not in designer.constraints[1]
+
+
+def test_a_fixed_edit_has_no_targeted_dimension(tmp_path, monkeypatch):
+    route, designer = _run(tmp_path, monkeypatch, "edit", _HtmlGenerator([FULL]))
+    assert route["path"] == "edit"
+    assert "focus_dimensions" not in designer.constraints[0]
+
+
+def test_redesign_and_refine_routes_carry_no_focus(tmp_path, monkeypatch):
+    _, redesigned = _run(tmp_path, monkeypatch, "redesign", _HtmlGenerator([FULL]))
+    assert "focus_dimensions" not in redesigned.constraints[0]
+    _, refined = _run(tmp_path / "refine", monkeypatch, "auto", _HtmlGenerator([FULL]), refiner=_FailingRefiner(), evaluations=[_evaluation(7.5, readability=4.5), _evaluation(7.5)], threshold=8.0)
+    assert "focus_dimensions" not in refined.constraints[0]
+
+
+def test_only_a_dimension_reason_names_a_focus():
+    evaluation = _evaluation(8.0, originality=5.5)
+    assert _focus_dimensions("weakest dimension 'originality' is structural", evaluation) == [{"name": "originality", "score": 5.5}]
+    for reason in ("content stuck invisible: a reveal-script fix", "stalled 2 time(s)", "fixed mode edit", "no refiner configured", "no scored base page"):
+        assert _focus_dimensions(reason, evaluation) == []
 
 
 def test_redesign_mode_keeps_the_variation_policy(tmp_path, monkeypatch):

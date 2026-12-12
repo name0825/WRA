@@ -2,6 +2,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 import logging
+import re
 import shutil
 
 from wra.browser.models import BrowserEvaluationResult
@@ -40,6 +41,7 @@ logger = logging.getLogger(__name__)
 
 LEAD_GATE_ATTEMPTS = 2
 NOISE_DROP = 1.0
+REPAIR_TOLERANCE = 0.5
 REDESIGN_GAP = 2.0
 
 
@@ -102,6 +104,13 @@ class _PageRun:
             return True
         return self.best is not None and bool(_floor_violations(self.best)) and violations == 0
 
+    def repairs_stuck_reveal(self, score: float | None, violations: int, browser: BrowserEvaluationResult | None) -> bool:
+        if score is None or self.best is None or self.best.evaluation is None:
+            return False
+        if not find_stuck_reveal_defects(getattr(self.best, "browser", None)) or find_stuck_reveal_defects(browser):
+            return False
+        return score >= self.best.evaluation.overall_score - REPAIR_TOLERANCE and violations <= len(_floor_violations(self.best))
+
     def hard_regression_of(self, result: IterationResult, regressions: Sequence[str]) -> str | None:
         """Why this result cannot be the base of the next revision, or None when it can."""
         publishable = not getattr(result, "visual_check_failed", False) and (getattr(result, "validation", None) is None or result.validation.valid)
@@ -128,8 +137,12 @@ class _PageRun:
             self.results[result.iteration] = result
         violations = len(_floor_violations(result))
         best_violations = len(_floor_violations(self.best)) if self.best is not None else 0
-        improved = publishable and (self.best is None or outranks(score, violations, self.best_score, best_violations)) and self.adopts(violations, regressions)
+        outranked = self.best is None or outranks(score, violations, self.best_score, best_violations)
+        repaired = not outranked and self.repairs_stuck_reveal(score, violations, getattr(result, "browser", None))
+        improved = publishable and (outranked or repaired) and self.adopts(violations, regressions)
         if improved:
+            if repaired:
+                logger.info("Page '%s' iteration %d repairs stuck reveal content: adopted at %.2f vs best %.2f", self.page.slug, result.iteration, score, self.best_score)
             self.best = result
             self.stalled = 0
         else:
@@ -140,6 +153,14 @@ class _PageRun:
             self.base = result
             self.ledger = update_ledger(self.ledger, getattr(result, "findings", None) or [], result.iteration, getattr(result, "visual_inspection_findings", None))
         return improved
+
+
+def _focus_dimensions(reason: str, evaluation: EvaluationResult) -> list[dict]:
+    match = re.match(r"weakest dimension '(\w+)'", reason)
+    if match is None or match.group(1) not in EVALUATION_DIMENSIONS:
+        return []
+    name = match.group(1)
+    return [{"name": name, "score": getattr(evaluation, name).score}]
 
 
 def _brief_fact_findings(page: PreparedPage, html: str) -> list[str]:
@@ -536,10 +557,14 @@ class IterationEngine:
         history = ledger_history(state.ledger, previous_result.iteration) if previous_result is not None else []
         logger.info("Page '%s' iteration %d route=%s: %s", slug, iteration, route, reason)
 
+        focus = _focus_dimensions(reason, previous_result.evaluation) if route == "edit" else []
+
         def constraints_for(kind: str) -> dict:
             constraints = self._build_design_constraints(iteration, site_context, state.page, design_system, state.setback, route=kind, defect_history=history)
             if state.shared_findings:
                 constraints["missing_shared_facts"] = state.shared_findings
+            if kind == "edit" and focus:
+                constraints["focus_dimensions"] = focus
             logger.debug("Design constraints: %s", constraints)
             return constraints
 
@@ -649,7 +674,8 @@ class IterationEngine:
         findings = self._findings(state.page, html, design_spec, browser_result) if evaluation is not None else []
         ledger_after = ledger_history(update_ledger(state.ledger, findings, iteration, inspection_findings), iteration, limit=None) if evaluation is not None else None
         floor_violations = collect_floor_violations(state.page, html, self._config.content.freedom)
-        saved = output_manager.save_iteration(iteration=iteration, slug=slug, html=html, design_spec=design_spec, validation=validation, evaluation=evaluation, browser=browser_result, score=evaluation.overall_score if evaluation and not visual_check_failed else None, path=route, refine_failed=refine_failed, adoptable=state.adopts(len(floor_violations), regressions), floor_violations=floor_violations, base_iteration=previous_result.iteration if previous_result is not None else None, reason=reason, hard_regression=state.hard_regression, fallback=fallback, feedback={"defect_history": history, "setback": state.setback, "spec_changes": spec_changes, "ledger_after": ledger_after} if route != "initial" else {"ledger_after": ledger_after})
+        saved_score = evaluation.overall_score if evaluation and not visual_check_failed else None
+        saved = output_manager.save_iteration(iteration=iteration, slug=slug, html=html, design_spec=design_spec, validation=validation, evaluation=evaluation, browser=browser_result, score=saved_score, repairs=state.repairs_stuck_reveal(saved_score, len(floor_violations), browser_result), path=route, refine_failed=refine_failed, adoptable=state.adopts(len(floor_violations), regressions), floor_violations=floor_violations, base_iteration=previous_result.iteration if previous_result is not None else None, reason=reason, hard_regression=state.hard_regression, fallback=fallback, feedback={"defect_history": history, "setback": state.setback, "spec_changes": spec_changes, "ledger_after": ledger_after} if route != "initial" else {"ledger_after": ledger_after})
         for role, source in (("designer", self._designer), ("generator", self._generator), ("refiner", self._refiner)):
             prompt = getattr(source, "last_prompt", None)
             if role in used_roles and isinstance(prompt, str):
