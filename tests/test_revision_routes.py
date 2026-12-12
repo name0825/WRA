@@ -69,12 +69,30 @@ def test_there_is_an_initial_route_without_a_scored_base():
     assert _route(_state(), mode="edit") == "initial"
 
 
-def test_the_base_follows_the_latest_result_while_best_keeps_the_highest():
+def test_a_non_improving_result_leaves_best_as_the_base():
     state = _state()
     state.record(_result(1, _evaluation(8.0)))
     state.record(_result(2, _evaluation(7.5)))
-    assert (state.base.iteration, state.best.iteration, state.hard_regression) == (2, 1, None)
+    assert (state.base.iteration, state.best.iteration, state.hard_regression, state.stalled) == (1, 1, None, 1)
+    assert state.setback is not None
+    state.record(_result(3, _evaluation(7.9)))
+    assert state.base.iteration == 1
+    state.record(_result(4, _evaluation(8.5)))
+    assert (state.base.iteration, state.best.iteration) == (4, 4)
     assert state.setback is None
+
+
+def test_an_adopted_result_that_is_also_a_hard_regression_becomes_the_base_and_reports_its_losses():
+    state = _state()
+    flawed = _result(1, _evaluation(6.0))
+    flawed.floor_violations = ["no phone", "no email"]
+    state.record(flawed)
+    fixed = _result(2, _evaluation(7.0))
+    assert state.record(fixed, regressions=["regression: source item no longer on the page: Web Design"])
+    assert (state.best.iteration, state.base.iteration, state.hard_regression) == (2, 2, "regressions")
+    assert state.setback["regressions"] == ["regression: source item no longer on the page: Web Design"]
+    assert "adopted as the new best" in state.setback["instruction"] and "restore them" in state.setback["instruction"]
+    assert "discarded" not in state.setback["instruction"]
 
 
 def test_each_hard_regression_cause_keeps_the_previous_base():

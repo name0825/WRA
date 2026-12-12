@@ -7,10 +7,14 @@ from wra.browser.models import BrowserEvaluationResult
 from wra.core.models import FeatureModel
 from wra.validator.claims import find_meta_notes
 from wra.validator.facts import find_missing_business_facts
-from wra.validator.tokens import all_source_text, extract_visible_text
+from wra.validator.tokens import all_source_text, extract_visible_text, normalize_for_match
 from wra.validator.visual import _references_image, _source_image_basenames
 
 PREFIX = "regression:"
+_MAX_ITEM_LENGTH = 60
+_MAX_LOST_ITEMS = 10
+_WORD_RE = re.compile(r"\w+")
+_HANGUL_RE = re.compile(r"[ᄀ-ᇿ㄰-㆏가-힯]")
 
 _HREF_RE = re.compile(r"""href\s*=\s*["']([^"']*)["']""", re.IGNORECASE)
 _BRACKET_PLACEHOLDER_RE = re.compile(r"\[\s*[A-Za-z][A-Za-z0-9 _\-]{2,38}\]")
@@ -56,9 +60,58 @@ def _viewports(browser: BrowserEvaluationResult | None) -> dict | None:
     return {viewport.name: viewport for viewport in browser.viewports}
 
 
-def find_regressions(base_html: str, base_browser: BrowserEvaluationResult | None, html: str, browser: BrowserEvaluationResult | None, features: FeatureModel, check_brief_facts: bool = False) -> list[str]:
+def _source_item_groups(features: FeatureModel) -> dict[str, list[str]]:
+    business = features.business
+    groups = {
+        "service": list(business.services) if business else [],
+        "CTA": list(business.cta) if business else [],
+        "product": list(business.products) if business else [],
+        "button": [button.text for button in features.content.buttons],
+    }
+    return {name: list(dict.fromkeys(item.strip() for item in items if item and item.strip() and len(item.strip()) <= _MAX_ITEM_LENGTH)) for name, items in groups.items()}
+
+
+def _long_enough(text: str) -> bool:
+    return len(text) >= (2 if _HANGUL_RE.search(text) else 3)
+
+
+def _page_forms(html: str) -> tuple[str, set[str]]:
+    visible = _visible(html).casefold()
+    return normalize_for_match(visible).casefold(), set(_WORD_RE.findall(visible))
+
+
+def _has_counterpart(item: str, page: tuple[str, set[str]]) -> bool:
+    page_text, tokens = page
+    key = normalize_for_match(item).casefold()
+    if not key or key in page_text:
+        return bool(key)
+    words = [word for word in _WORD_RE.findall(unicodedata.normalize("NFKC", item).casefold()) if _long_enough(word)]
+    if not words:
+        return False
+    return sum(any(token.startswith(word) for token in tokens) for word in words) * 2 >= len(words)
+
+
+def _lost_source_items(base_html: str, html: str, features: FeatureModel, allow_rewording: bool) -> list[str]:
+    base_page, page = _page_forms(base_html), _page_forms(html)
+    found: list[str] = []
+    for name, items in _source_item_groups(features).items():
+        if allow_rewording:
+            before = sum(_has_counterpart(item, base_page) for item in items)
+            after = sum(_has_counterpart(item, page) for item in items)
+            if after < before:
+                found.append(f"{PREFIX} source {name} items shown on the page dropped from {before} to {after}")
+        else:
+            keys = [(item, normalize_for_match(item).casefold()) for item in items]
+            found += [f"{PREFIX} source item no longer on the page: {item}" for item, key in keys if _long_enough(key) and key in base_page[0] and key not in page[0]]
+    return found[:_MAX_LOST_ITEMS]
+
+
+def find_regressions(base_html: str, base_browser: BrowserEvaluationResult | None, html: str, browser: BrowserEvaluationResult | None, features: FeatureModel, check_brief_facts: bool = False, check_source_items: bool = False, allow_rewording: bool = False) -> list[str]:
     """What a candidate lost or broke that the page it was derived from did not."""
     found: list[str] = []
+
+    if check_source_items:
+        found += _lost_source_items(base_html, html, features, allow_rewording)
 
     if check_brief_facts:
         before = set(find_missing_business_facts(base_html, features))

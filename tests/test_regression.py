@@ -34,6 +34,107 @@ def test_a_lost_brief_fact_is_flagged() -> None:
     assert len(found) == 1 and found[0].startswith("regression:") and PHONE in found[0]
 
 
+ITEM_FEATURES = FeatureModel(
+    business={"services": ["Brand Strategy Consulting", "Web Design"], "cta": ["Book a call"], "products": ["Starter Kit"]},
+    content={"buttons": [{"text": "Get started"}]},
+)
+ITEMS_BASE = "<body><p>Brand Strategy Consulting</p><p>Web Design</p><a>Book a call</a><p>Starter Kit</p><button>Get started</button></body>"
+
+
+def _items(html: str, base_html: str = ITEMS_BASE, features: FeatureModel = ITEM_FEATURES, **flags) -> list[str]:
+    return find_regressions(base_html, None, html, None, features, check_source_items=True, **flags)
+
+
+def test_a_source_item_the_base_showed_and_the_candidate_lost_is_flagged_by_exact_text() -> None:
+    found = _items(ITEMS_BASE.replace("<p>Web Design</p>", ""))
+    assert len(found) == 1 and found[0].startswith("regression:") and "Web Design" in found[0]
+    assert any("Book a call" in item for item in _items(ITEMS_BASE.replace("Book a call", "Contact us")))
+
+
+def test_a_source_item_absent_from_both_pages_or_unchecked_is_not_flagged() -> None:
+    without = ITEMS_BASE.replace("<p>Web Design</p>", "")
+    assert _items(without, base_html=without) == []
+    assert find_regressions(ITEMS_BASE, None, without, None, ITEM_FEATURES) == []
+
+
+def test_exact_item_matching_ignores_whitespace_and_markup_differences() -> None:
+    assert _items(ITEMS_BASE.replace("Web Design", "Web  <b>Design</b>")) == []
+
+
+def test_lost_source_items_are_capped() -> None:
+    names = [f"Service number {index}" for index in range(15)]
+    features = FeatureModel(business={"services": names})
+    base = "".join(f"<p>{name}</p>" for name in names)
+    assert len(_items("<p>nothing</p>", base_html=base, features=features)) == 10
+
+
+def test_a_reworded_item_is_not_flagged_when_rewording_is_allowed() -> None:
+    reworded = ITEMS_BASE.replace("Brand Strategy Consulting", "Consulting on brand strategy").replace("Book a call", "Call us to book")
+    assert _items(reworded, allow_rewording=True) == []
+    assert _items(reworded)
+
+
+def test_a_title_case_reworded_item_is_not_flagged_when_rewording_is_allowed() -> None:
+    features = FeatureModel(business={"cta": ["Free Consultation Today"]})
+    base = "<a>Free Consultation Today</a>"
+    assert _items("<a>Book Your Free Consultation</a>", base_html=base, features=features, allow_rewording=True) == []
+    assert _items("<a>Contact Us</a>", base_html=base, features=features, allow_rewording=True)
+
+
+def test_item_words_inside_other_words_do_not_count_as_a_counterpart() -> None:
+    features = FeatureModel(business={"cta": ["Join us to grow"]})
+    base = "<a>Join us to grow</a>"
+    assert _items("<p>Focus on business tomorrow</p>", base_html=base, features=features, allow_rewording=True)
+    assert _items("<a>Grow with us</a>", base_html=base, features=features, allow_rewording=True) == []
+
+
+def test_a_korean_particle_after_an_item_word_still_matches() -> None:
+    features = FeatureModel(business={"services": ["무료 상담 예약"]})
+    base = "<p>무료 상담 예약</p>"
+    assert _items("<p>상담을 무료로 예약하세요</p>", base_html=base, features=features, allow_rewording=True) == []
+    assert _items("<p>회사 소개</p>", base_html=base, features=features, allow_rewording=True)
+
+
+def test_a_case_only_change_is_not_flagged_by_exact_text() -> None:
+    features = FeatureModel(content={"buttons": [{"text": "Contact Us"}]})
+    assert _items("<a>Contact us</a>", base_html="<a>Contact Us</a>", features=features) == []
+    assert _items("<a>Reach out</a>", base_html="<a>Contact Us</a>", features=features)
+
+
+def test_very_short_items_are_not_checked_by_exact_text() -> None:
+    features = FeatureModel(content={"buttons": [{"text": "홈"}, {"text": "Go"}, {"text": "문의"}, {"text": "Buy"}]})
+    base = "<a>홈</a><a>Go</a><a>문의</a><a>Buy</a>"
+    found = _items("<p>nothing</p>", base_html=base, features=features)
+    assert len(found) == 2 and any("문의" in item for item in found) and any("Buy" in item for item in found)
+
+
+def test_a_dropped_item_is_flagged_by_count_when_rewording_is_allowed() -> None:
+    found = _items(ITEMS_BASE.replace("<p>Starter Kit</p>", "").replace("<button>Get started</button>", ""), allow_rewording=True)
+    assert len(found) == 2 and all(item.startswith("regression:") for item in found)
+    assert any("product" in item for item in found) and any("button" in item for item in found)
+
+
+def _engine_regressions(freedom: str, html: str, created: bool = False) -> list[str]:
+    from types import SimpleNamespace
+
+    from wra.core.iteration import IterationEngine
+
+    best = SimpleNamespace(html=ITEMS_BASE, evaluation=object(), browser=None)
+    state = SimpleNamespace(best=best, page=SimpleNamespace(features=ITEM_FEATURES, created=created, is_entry=False, slug="index"))
+    return IterationEngine._regressions(state, 2, html, None, object(), freedom)
+
+
+def test_the_engine_checks_source_items_by_exact_text_up_to_high_and_by_count_at_ultra_and_madmax() -> None:
+    reworded = ITEMS_BASE.replace("Web Design", "Designing websites")
+    dropped = ITEMS_BASE.replace("<p>Web Design</p>", "")
+    for freedom in ("low", "medium", "high"):
+        assert _engine_regressions(freedom, reworded), freedom
+    for freedom in ("ultra", "madmax"):
+        assert _engine_regressions(freedom, reworded) == [], freedom
+        assert _engine_regressions(freedom, dropped), freedom
+    assert _engine_regressions("high", ITEMS_BASE.replace("Web Design", "")) and _engine_regressions("high", reworded, created=True) == []
+
+
 def test_brief_facts_are_ignored_unless_asked_for() -> None:
     assert _check(BASE.replace(PHONE, ""), brief=False) == []
 

@@ -74,10 +74,9 @@ class _PageRun:
     """One page's standing in the shared iteration loop.
 
     `best` drives publishing, termination and patience. `base` is what the
-    next revision starts from: the latest attempt, unless it was a hard
-    regression. Revising a hard regression instead lets one bad iteration
-    become the foundation of every iteration after it, and the page never
-    climbs back.
+    next revision starts from: the latest adopted attempt, so a result that
+    did not improve on the best (or was a hard regression) never becomes the
+    foundation of the iterations after it, and the page never drifts down.
     """
 
     page: PreparedPage
@@ -121,7 +120,7 @@ class _PageRun:
         return None
 
     def record(self, result: IterationResult, regressions: Sequence[str] = (), base_regressions: Sequence[str] | None = None) -> bool:
-        """Take the result as the new best if it improved on the best so far and lost nothing the best had; it becomes the base unless it is a hard regression."""
+        """Take the result as the new best if it improved on the best so far and lost nothing the best had; it becomes the base only when it improved and is not a hard regression."""
         self.last = result
         score = result.evaluation.overall_score if result.evaluation else None
         publishable = not getattr(result, "visual_check_failed", False) and (getattr(result, "validation", None) is None or result.validation.valid)
@@ -136,12 +135,10 @@ class _PageRun:
         else:
             self.stalled += 1
         self.hard_regression = self.hard_regression_of(result, regressions if base_regressions is None else base_regressions)
-        if self.hard_regression is None:
+        self.setback = _describe_setback(result, self.base, regressions, adopted=improved) if self.hard_regression or not improved else None
+        if improved:
             self.base = result
-            self.setback = None
             self.ledger = update_ledger(self.ledger, getattr(result, "findings", None) or [], result.iteration, getattr(result, "visual_inspection_findings", None))
-        else:
-            self.setback = _describe_setback(result, self.base, regressions)
         return improved
 
 
@@ -285,7 +282,7 @@ def _invented_form_findings(page: PreparedPage, html: str) -> list[str]:
     return [] if page.created else find_invented_forms(html, page.features)
 
 
-def _describe_setback(rejected: IterationResult, best: IterationResult | None, regressions: Sequence[str] = ()) -> dict:
+def _describe_setback(rejected: IterationResult, best: IterationResult | None, regressions: Sequence[str] = (), adopted: bool = False) -> dict:
     """What the discarded attempt got wrong, for the next attempt to avoid."""
     note: dict = {
         "iteration": rejected.iteration,
@@ -314,6 +311,13 @@ def _describe_setback(rejected: IterationResult, best: IterationResult | None, r
                 "scored; you are revising the better page again, not that one. Keep what the better page does well and "
                 "do not repeat the failures listed under floor_violations."
             )
+    if adopted:
+        note["instruction"] = (
+            "This page was adopted as the new best, but it lost the items listed under regressions; restore them "
+            "while keeping its other changes."
+            if regressions else
+            "This page was adopted as the new best, but it was flagged below; fix that while keeping its other changes."
+        )
     if rejected.evaluation is None:
         note["regressed"] = ["the attempt produced no valid HTML to score"]
         return note
@@ -412,7 +416,7 @@ class IterationEngine:
                         logger.info("Page '%s' did not improve at iteration %d (%s vs best %s%s); %s", state.page.slug, iteration,
                                     f"{result.evaluation.overall_score:.2f}" if result.evaluation else "invalid", f"{state.best_score:.2f}" if state.best_score is not None else "n/a",
                                     f", {len(regressions)} regression(s)" if regressions else "",
-                                    f"hard regression ({state.hard_regression}): the base stays iteration {state.base.iteration if state.base else 'none'}" if state.hard_regression else "the page stays the base for the next revision")
+                                    f"hard regression ({state.hard_regression}): the base stays iteration {state.base.iteration if state.base else 'none'}" if state.hard_regression else f"the base stays iteration {state.base.iteration if state.base else 'none'}")
                     if self._should_terminate(iteration, state):
                         ready_to_stop.add(state.page.slug)
                 output_manager.complete_iteration(iteration)
@@ -433,11 +437,12 @@ class IterationEngine:
             raise
 
     @staticmethod
-    def _regressions(state: _PageRun, iteration: int, html: str, browser: BrowserEvaluationResult | None, evaluation: EvaluationResult | None, anchor: IterationResult | None = None, label: str = "best") -> list[str]:
+    def _regressions(state: _PageRun, iteration: int, html: str, browser: BrowserEvaluationResult | None, evaluation: EvaluationResult | None, freedom: ContentFreedom, anchor: IterationResult | None = None, label: str = "best") -> list[str]:
         anchor = state.best if anchor is None else anchor
         if anchor is None or anchor.evaluation is None or evaluation is None:
             return []
-        regressions = find_regressions(anchor.html, getattr(anchor, "browser", None), html, browser, state.page.features, check_brief_facts=state.page.is_entry and state.page.created)
+        regressions = find_regressions(anchor.html, getattr(anchor, "browser", None), html, browser, state.page.features, check_brief_facts=state.page.is_entry and state.page.created,
+                                       check_source_items=not state.page.created, allow_rewording=freedom in ("ultra", "madmax"))
         if regressions:
             logger.warning("Page '%s' iteration %d regressed against the %s: %s", state.page.slug, iteration, label, regressions)
         return regressions
@@ -634,13 +639,13 @@ class IterationEngine:
             logger.warning("Skipping browser/evaluation because HTML validation failed")
 
         logger.info("Current task: saving iteration %d for page '%s'", iteration, slug)
-        regressions = self._regressions(state, iteration, html, browser_result, evaluation)
+        regressions = self._regressions(state, iteration, html, browser_result, evaluation, self._config.content.freedom)
         if state.base is None:
             base_regressions = []
         elif state.base is state.best:
             base_regressions = regressions
         else:
-            base_regressions = self._regressions(state, iteration, html, browser_result, evaluation, anchor=state.base, label="base")
+            base_regressions = self._regressions(state, iteration, html, browser_result, evaluation, self._config.content.freedom, anchor=state.base, label="base")
         findings = self._findings(state.page, html, design_spec, browser_result) if evaluation is not None else []
         ledger_after = ledger_history(update_ledger(state.ledger, findings, iteration, inspection_findings), iteration, limit=None) if evaluation is not None else None
         floor_violations = collect_floor_violations(state.page, html, self._config.content.freedom)

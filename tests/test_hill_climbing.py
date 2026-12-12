@@ -324,6 +324,23 @@ def test_the_engine_revises_the_best_page_not_the_last(tmp_path: Path, monkeypat
     assert results[0].html == "<html>v1</html>", "the best page is what gets finalized"
 
 
+def test_the_engine_revises_from_best_after_a_noise_level_dip(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr("wra.core.iteration.validate_html", lambda html, features, content_freedom="low": SimpleNamespace(valid=True, errors=[], warnings=[]))
+    monkeypatch.setattr("wra.core.iteration.find_corrupted_tokens", lambda html, features, content_freedom="low": [])
+
+    designer, generator = _Designer(), _Generator()
+    config = _config(patience=0)
+    pipeline = config.pipeline.model_copy(update={"max_iterations": 3, "revision": config.pipeline.revision.model_copy(update={"mode": "redesign"}), "output": config.pipeline.output.model_copy(update={"save_mode": "best"})})
+    config = config.model_copy(update={"pipeline": pipeline})
+    engine = IterationEngine(config=config, designer=designer, generator=generator, evaluator=_Evaluator([8.0, 7.3, 7.3]))
+
+    page = PreparedPage(slug="index", relative="index.html", html="", features=FeatureModel(),
+                        run_root=tmp_path, data_dir=tmp_path / "data" / "index", is_entry=True)
+    engine.run_pages([page])
+
+    assert designer.revised_from == ["<html>v1</html>", "<html>v1</html>"]
+
+
 def _spec(primary: str) -> "DesignSpec":
     from test_generator import make_spec
 
