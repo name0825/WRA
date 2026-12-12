@@ -213,6 +213,160 @@ def test_prose_is_verbatim_at_low_and_token_checked_above_it() -> None:
     assert '<p data-wra-field="summary">로컬 모델로 디자인을 만든다</p>' in restored
 
 
+def test_a_korean_sentence_field_paraphrased_above_low_is_not_injected() -> None:
+    records = [RecordSection(id="intro", heading="소개", records=[BriefRecord(id="intro.0", fields={"현재": "영남대학교 정보통신공학과에 재학 중인 백엔드 개발자입니다."})])]
+    page = _page("<section><h1>영남대학교 정보통신공학과 재학 중</h1></section>")
+
+    assert sync_brief_records(page, records, "madmax") == (page, [])
+    assert "백엔드 개발자입니다." in sync_brief_records(page, records, "low")[0]
+
+
+@pytest.mark.parametrize("value", ["010-1234-5678", "student@ynu.ac.kr", "영남대학교 정보통신공학과", "홍길동", "1,000", "https://example.com/a,b"])
+def test_short_facts_are_not_mistaken_for_prose(value: str) -> None:
+    records = [RecordSection(id="c", heading="Contact", records=[BriefRecord(id="c.0", fields={"title": "Contact", "value": value})])]
+    fixed, _ = sync_brief_records(_page("<ul><li>Contact</li></ul>"), records, "madmax")
+
+    assert value in fixed
+
+
+def test_a_comma_list_rendered_as_separate_items_is_not_injected() -> None:
+    records = [RecordSection(id="skills", heading="Skills", records=[BriefRecord(id="skills.0", fields={"title": "백엔드", "items": "Node.js, PHP, Python"})])]
+    page = _page("<ul><li>백엔드<ul><li>Node.js</li><li>PHP</li><li>Python</li></ul></li></ul>")
+
+    assert sync_brief_records(page, records, "madmax") == (page, [])
+    partial = _page("<ul><li>백엔드<ul><li>Node.js</li><li>PHP</li></ul></li></ul>")
+    assert "Node.js, PHP, Python" in sync_brief_records(partial, records, "madmax")[0]
+
+
+def test_a_lost_section_is_skipped_on_a_full_page_above_medium_and_created_below() -> None:
+    page = _page("<h1>X</h1><p>" + "본문 " * 200 + "</p>")
+    for freedom in ("high", "ultra", "madmax"):
+        assert sync_brief_records(page, _awards(("2022.12", "A상")), freedom) == (page, ["skipped: no section for record awards.0"])
+    for freedom in ("low", "medium"):
+        fixed, repairs = sync_brief_records(page, _awards(("2022.12", "A상")), freedom)
+        assert "<h2>Awards</h2>" in fixed and repairs == ["fallback: created section awards for record awards.0"]
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "Samsung Electronics Co., Ltd.",
+        "Ph.D. in C.S.",
+        "Deep Learning for Natural Language Processing",
+        "Senior Software Engineer at Kakao Corp.",
+        "토론토 온타리오 캐나다",
+    ],
+)
+@pytest.mark.parametrize("key", ["extra", "title"])
+def test_a_title_like_fact_missing_from_the_page_is_still_injected_above_low(key: str, value: str) -> None:
+    records = [RecordSection(id="p", heading="Papers", records=[BriefRecord(id="p.0", fields={key: value})])]
+    fixed, _ = sync_brief_records(_page("<ul><li>Other</li></ul>"), records, "madmax")
+
+    assert value in fixed
+
+
+def test_a_title_key_is_never_prose_even_when_the_value_reads_like_a_sentence() -> None:
+    value = "저는 백엔드 개발을 하는 개발자입니다."
+    records = [RecordSection(id="p", heading="P", records=[BriefRecord(id="p.0", fields={"title": value})])]
+    fixed, _ = sync_brief_records(_page("<ul><li>Other</li></ul>"), records, "madmax")
+
+    assert value in fixed
+
+
+def test_a_slash_value_is_not_present_when_its_pieces_only_appear_inside_other_words() -> None:
+    records = [RecordSection(id="n", heading="N", records=[BriefRecord(id="n.0", fields={"title": "Net", "value": "TCP/IP"})])]
+    page = _page("<ul><li>Net</li></ul><p>tcp stack</p><p>ship</p>")
+
+    assert "TCP/IP" in sync_brief_records(page, records, "madmax")[0]
+
+
+def test_short_list_items_need_a_word_boundary_on_the_page() -> None:
+    records = [RecordSection(id="s", heading="S", records=[BriefRecord(id="s.0", fields={"title": "Lang", "items": "C, Go"})])]
+    cached = _page("<ul><li>Lang<ul><li>cache</li><li>gopher</li></ul></li></ul>")
+    exact = _page("<ul><li>Lang<ul><li>C</li><li>Go</li></ul></li></ul>")
+
+    assert "C, Go" in sync_brief_records(cached, records, "madmax")[0]
+    assert sync_brief_records(exact, records, "madmax") == (exact, [])
+
+
+def test_a_short_part_does_not_match_inside_a_longer_word_or_symbol_word() -> None:
+    records = [RecordSection(id="s", heading="S", records=[BriefRecord(id="s.0", fields={"title": "Lang", "items": "C, 자바"})])]
+    longer = _page("<ul><li>Lang<ul><li>자바스크립트</li><li>C++</li></ul></li></ul>")
+
+    assert "C, 자바" in sync_brief_records(longer, records, "madmax")[0]
+
+
+def test_a_short_korean_part_followed_by_a_particle_still_matches() -> None:
+    records = [RecordSection(id="s", heading="S", records=[BriefRecord(id="s.0", fields={"title": "Lang", "items": "C, 부산"})])]
+    page = _page("<ul><li>Lang<p>C로 개발</p><p>부산에서 근무</p></li></ul>")
+
+    assert sync_brief_records(page, records, "madmax") == (page, [])
+
+
+def test_a_short_ascii_part_followed_by_hangul_matches_but_not_inside_a_symbol_word() -> None:
+    records = [RecordSection(id="s", heading="S", records=[BriefRecord(id="s.0", fields={"title": "Lang", "items": "R, JS"})])]
+    page = _page("<ul><li>Lang<p>R언어 활용</p><p>JS만 사용</p></li></ul>")
+    assert sync_brief_records(page, records, "madmax") == (page, [])
+
+    only_c = [RecordSection(id="s", heading="S", records=[BriefRecord(id="s.0", fields={"title": "Lang", "items": "C, JS"})])]
+    plus = _page("<ul><li>Lang<p>C++ 개발</p><p>JS만 사용</p></li></ul>")
+    assert "C, JS" in sync_brief_records(plus, only_c, "madmax")[0]
+
+
+def test_a_short_korean_part_matches_with_the_common_particles_and_normalized_whitespace() -> None:
+    records = [RecordSection(id="s", heading="S", records=[BriefRecord(id="s.0", fields={"title": "Place", "items": "대구, 서 울"})])]
+    page = _page("<ul><li>Place<p>대구까지 이동</p><p>서   울부터 시작</p></li></ul>")
+
+    assert sync_brief_records(page, records, "madmax") == (page, [])
+
+
+def test_a_jyo_ending_sentence_is_prose() -> None:
+    value = "데이터 처리 속도를 개선했죠"
+    records = [RecordSection(id="p", heading="P", records=[BriefRecord(id="p.0", fields={"extra": value})])]
+    page = _page("<ul><li>데이터</li></ul>")
+
+    assert sync_brief_records(page, records, "madmax") == (page, [])
+
+
+def test_a_title_under_a_paper_key_is_injected_when_the_page_only_paraphrases_it() -> None:
+    value = "Is Attention All You Need for Vision Tasks?"
+    records = [RecordSection(id="p", heading="Papers", records=[BriefRecord(id="p.0", fields={"paper": value})])]
+    fixed, _ = sync_brief_records(_page("<ul><li>attention for vision</li></ul>"), records, "madmax")
+
+    assert value in fixed
+
+
+@pytest.mark.parametrize("value", ["저는 서버 개발을 정말 좋아해요.", "저는 서버 개발을 정말 좋아해요!", "저는 서버 개발을 정말 좋아합니다"])
+def test_a_verb_ending_sentence_is_prose_and_a_paraphrase_is_kept(value: str) -> None:
+    records = [RecordSection(id="p", heading="P", records=[BriefRecord(id="p.0", fields={"extra": value})])]
+    page = _page("<ul><li>서버</li></ul>")
+
+    assert sync_brief_records(page, records, "madmax") == (page, [])
+
+
+@pytest.mark.parametrize("value", ["서버 개발에 꼭 필요", "서버 개발에서 가장 주요", "서버 개발 업무 개요", "서버 개발에 정말 중요"])
+def test_a_value_ending_in_a_yo_noun_is_a_fact_and_is_injected(value: str) -> None:
+    records = [RecordSection(id="p", heading="P", records=[BriefRecord(id="p.0", fields={"extra": value})])]
+    fixed, _ = sync_brief_records(_page("<ul><li>서버</li></ul>"), records, "madmax")
+
+    assert value in fixed
+
+
+def test_the_section_gate_ignores_text_outside_main() -> None:
+    chrome = "내비게이션 " * 200
+    page = f"<!DOCTYPE html><html><body><header>{chrome}</header><nav>{chrome}</nav><main><h1>X</h1></main><footer>{chrome}</footer></body></html>"
+    fixed, repairs = sync_brief_records(page, _awards(("2022.12", "A상")), "madmax")
+
+    assert "<h2>Awards</h2>" in fixed and repairs == ["fallback: created section awards for record awards.0"]
+
+
+def test_a_date_value_with_a_comma_is_present_when_the_page_carries_it() -> None:
+    records = [RecordSection(id="e", heading="E", records=[BriefRecord(id="e.0", fields={"title": "YNU", "period": "2023.03 입학, 재학 중"})])]
+    page = _page("<ul><li>YNU 2023.03 입학, 재학 중</li></ul>")
+
+    assert sync_brief_records(page, records, "madmax") == (page, [])
+
+
 def test_malformed_html_does_not_break_the_sync() -> None:
     page = "<html><body><main><ul><li>A상<li>B상</main>"
     fixed, _ = sync_brief_records(page, _awards(("2022.12", "A상")), "high")

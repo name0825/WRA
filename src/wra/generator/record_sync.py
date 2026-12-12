@@ -13,16 +13,32 @@ FIELD_ATTR = "data-wra-field"
 SECTION_ATTR = "data-wra-section"
 
 _VOID = frozenset({"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"})
-_PROSE_KEYS = frozenset({"summary", "points", "body", "note", "description"})
+_PROSE_KEYS = frozenset({"summary", "points", "body", "note", "description", "소개", "설명", "요약", "내용", "특징", "주요기능", "자기소개"})
+_IDENTIFIER_KEYS = frozenset(
+    {
+        "title", "name", "label", "value", "role", "company", "position", "school", "organization", "org", "institution", "degree", "major",
+        "author", "authors", "venue", "location", "address", "phone", "email", "tel", "date", "period",
+        "paper", "papers", "project", "projects", "publication", "publications", "thesis", "award", "awards", "book", "talk", "논문", "프로젝트", "발표", "수상", "저서", "책",
+        "이름", "제목", "회사", "직책", "직위", "학교", "학과", "전공", "학위", "소속", "기관", "저자", "주소", "연락처", "이메일", "전화", "기간", "날짜",
+    }
+)
 _URL_KEYS = frozenset({"url", "github", "href", "link"})
 _ANCHOR_KEYS = ("title", "name", "label", "text", "value")
 _CONTAINERS = frozenset({"li", "article", "tr", "div", "section", "dl", "dd", "dt", "p"})
 _SELF_SUFFICIENT = frozenset({"li", "tr", "article", "dd", "dt"})
 _HEADINGS = frozenset({"h1", "h2", "h3", "h4", "h5", "h6"})
-_SECTION_TAGS = frozenset({"section", "article", "div", "aside"})
+_CHROME = frozenset({"header", "nav", "footer"})
+_SECTION_TAGS =frozenset({"section", "article", "div", "aside"})
 _TAG_RE = re.compile(r"<[^>]*>")
 _HREF_RE = re.compile(r"""(?<![\w-])href\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+)""", re.IGNORECASE)
 _HTTP_RE = re.compile(r"^https?://", re.IGNORECASE)
+_LIST_SPLIT_RE = re.compile(r"(?<!\d),|,(?!\d)|、")
+_PREDICATE_RE = re.compile(r"(?:니다[.!?]*|(?<=[아어여해예에세네지군래데])요[.!?]*|죠[.!?]*|다[.!?]+)$")
+_PARTICLE_PATTERN = "(?:입니다|이다|에서|으로|이랑|하고|보다|처럼|까지|부터|이나|에|의|은|는|이|가|을|를|와|과|로|도|만|나|랑)?"
+_ABBREVIATION_RE = re.compile(r"\b\w\.\w|\b(?:co|ltd|inc|corp|jr|sr|dr|mr|ms|mrs|etc|vs|st|no)\.", re.IGNORECASE)
+_PREDICATE_WORDS = 4
+_SENTENCE_WORDS = 6
+_SUBSTANTIAL_PAGE_CHARS = 300
 
 
 class _Node:
@@ -104,11 +120,13 @@ class _View(NamedTuple):
     visible: str
     squashed: str
     urls: _UrlIndex
+    bare: str
 
 
 def _view(fragment: str) -> _View:
     visible = extract_visible_text(fragment) + " " + _attribute_text(fragment)
-    return _View(_SPACED_DATE_RE.sub(r"\1.\2", visible), _squash(visible), _url_index(fragment))
+    squashed = _squash(visible)
+    return _View(_SPACED_DATE_RE.sub(r"\1.\2", visible), squashed, _url_index(fragment), re.sub(r"[\W_]+", "", squashed))
 
 
 class _Doc:
@@ -163,8 +181,27 @@ def _is_fact(key: str, value: str) -> bool:
     return _is_url(value) or key.lower() not in _URL_KEYS
 
 
-def _is_prose(key: str, freedom: ContentFreedom) -> bool:
-    return key.lower() in _PROSE_KEYS and freedom != "low"
+def _is_sentence(value: str) -> bool:
+    text = value.strip()
+    if _is_url(text) or "@" in text or date_keys(text):
+        return False
+    words = len(text.split())
+    if words >= _PREDICATE_WORDS and _PREDICATE_RE.search(text):
+        return True
+    return words >= _SENTENCE_WORDS and text.endswith((".", "!", "?")) and not _ABBREVIATION_RE.search(text)
+
+
+def _is_prose(key: str, value: str, freedom: ContentFreedom) -> bool:
+    name = _squash(key)
+    return freedom != "low" and (name in _PROSE_KEYS or (name not in _IDENTIFIER_KEYS and _is_sentence(value)))
+
+
+def _part_present(part: str, view: _View) -> bool:
+    if len(_squash(part)) >= 3:
+        return _squash(part) in view.squashed
+    body = r"\s+".join(re.escape(word) for word in part.split())
+    tail = r"(?![A-Za-z0-9_+#])" if part.isascii() else rf"{_PARTICLE_PATTERN}(?![\w+#])"
+    return bool(re.search(rf"(?<![\w+#]){body}{tail}", view.visible, re.IGNORECASE))
 
 
 def _present(value: str, view: _View) -> bool:
@@ -174,8 +211,11 @@ def _present(value: str, view: _View) -> bool:
     if keys:
         found = date_keys(view.visible)
         remainder = _squash(re.sub(r"[\W_]+", "", without_dates(value)))
-        return all(date_is_present(key, found) for key in keys) and remainder in view.squashed
-    return _squash(value) in view.squashed
+        return all(date_is_present(key, found) for key in keys) and remainder in view.bare
+    if _squash(value) in view.squashed:
+        return True
+    parts = [part for part in _LIST_SPLIT_RE.split(value) if _squash(part)] if "://" not in value else []
+    return len(parts) >= 2 and all(_part_present(part, view) for part in parts)
 
 
 def _token_missing(value: str, view: _View) -> bool:
@@ -188,9 +228,11 @@ def _items(value: str | list[str]) -> list[str]:
 
 
 def _missing(key: str, value: str | list[str], freedom: ContentFreedom, view: _View, page: _View) -> list[str]:
-    if _is_prose(key, freedom):
-        return [item for item in _items(value) if _token_missing(item, page)]
-    return [item for item in _items(value) if _is_fact(key, item) and not _present(item, view)]
+    return [
+        item
+        for item in _items(value)
+        if (_token_missing(item, page) if _is_prose(key, item, freedom) else _is_fact(key, item) and not _present(item, view))
+    ]
 
 
 def _field_markup(key: str, items: list[str], is_list: bool, style: _Node | None, record_tag: str) -> str:
@@ -201,7 +243,7 @@ def _field_markup(key: str, items: list[str], is_list: bool, style: _Node | None
             attrs = _attrs(style) if style is not None and style.tag == "a" else ""
             return f'<a{attrs}{label} href="{escape(value, quote=True)}">{escape(value)}</a>'
         style = None if style is not None and style.tag == "a" else style
-        tag = style.tag if style is not None else "td" if record_tag == "tr" else "p" if key.lower() in _PROSE_KEYS else "span"
+        tag = style.tag if style is not None else "td" if record_tag == "tr" else "p" if _squash(key) in _PROSE_KEYS else "span"
         attrs = _attrs(style) if style is not None else ""
         return f"<{tag}{attrs}{label}>{escape(value)}</{tag}>"
     outer = style.tag if style is not None else "ul"
@@ -316,7 +358,7 @@ def _locate(doc: _Doc, record: BriefRecord, freedom: ContentFreedom) -> _Node | 
     if anchor is None:
         return None
     scope = doc.main() or doc.root
-    facts = [(key, value) for key, value in record.fields.items() if isinstance(value, str) and _is_fact(key, value) and not _is_prose(key, freedom)]
+    facts = [(key, value) for key, value in record.fields.items() if isinstance(value, str) and _is_fact(key, value) and not _is_prose(key, value, freedom)]
     best: tuple[int, int, _Node] | None = None
     for node in scope.descendants():
         if node.tag not in _CONTAINERS or RECORD_ATTR in node.attrs:
@@ -363,6 +405,15 @@ def _new_section_edit(doc: _Doc, section: RecordSection, inner: str) -> tuple[in
     return position, position, markup
 
 
+def _content_chars(doc: _Doc) -> int:
+    main = doc.main()
+    if main is not None:
+        return len(_squash(extract_visible_text(doc.inner(main))))
+    scope = next((node for node in doc.nodes if node.tag == "body"), doc.root)
+    chrome = [(node.start - scope.open_end, node.end - scope.open_end, "") for node in scope.descendants() if node.tag in _CHROME]
+    return len(_squash(extract_visible_text(_apply(doc.inner(scope), chrome))))
+
+
 def _inject(doc: _Doc, section: RecordSection, record: BriefRecord, freedom: ContentFreedom, repairs: list[str]) -> str:
     page = doc.page
     if not any(_missing(key, value, freedom, page, page) for key, value in record.fields.items()):
@@ -381,6 +432,9 @@ def _inject(doc: _Doc, section: RecordSection, record: BriefRecord, freedom: Con
     if container is not None:
         repairs.append(f"fallback: injected record {record.id}")
         return _apply(doc.html, [(container.close_start, container.close_start, f"<ul>{markup}</ul>")])
+    if freedom not in ("low", "medium") and _content_chars(doc) >= _SUBSTANTIAL_PAGE_CHARS:
+        repairs.append(f"skipped: no section for record {record.id}")
+        return doc.html
     repairs.append(f"fallback: created section {section.id} for record {record.id}")
     return _apply(doc.html, [_new_section_edit(doc, section, markup)])
 
@@ -398,7 +452,7 @@ def _sync_record(html: str, section: RecordSection, record: BriefRecord, freedom
     overwrites = {
         key: _overwrite(doc, fields[key], value)
         for key, value in record.fields.items()
-        if key in fields and isinstance(value, str) and _is_fact(key, value) and not _is_prose(key, freedom)
+        if key in fields and isinstance(value, str) and _is_fact(key, value) and not _is_prose(key, value, freedom)
     }
     claimed = {edit[:2] for edit in overwrites.values() if edit is not None}
     loose: dict[str, tuple[int, int, str]] = {}
@@ -462,8 +516,9 @@ def sync_brief_records(html: str, records: list[RecordSection], freedom: Content
 
     A record element tagged `data-wra-record` has its tagged fact fields
     overwritten and its missing fields appended; a record the page lost is
-    injected beside its tagged siblings or into its section, and a lost section
-    is created inside `<main>`. Prose fields are only restored when none of their
+    injected beside its tagged siblings or into its section. A lost section is
+    created inside `<main>` only when the page is near-empty or freedom is low or
+    medium; otherwise it is skipped and reported as `skipped:`. Prose fields are only restored when none of their
     key words is on the page, the same test the fact-loss check applies.
     """
     if not records:
