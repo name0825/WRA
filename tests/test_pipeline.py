@@ -492,6 +492,7 @@ def test_cli_creates_feature_model(tmp_path: Path, monkeypatch) -> None:
     snapshot_text = config_files[0].read_text(encoding="utf-8")
     snapshot = json.loads(snapshot_text)
     assert isinstance(snapshot["resolved_seed"], int)
+    assert len(snapshot["source_revision"]["commit"]) == 40
     assert snapshot["content"]["freedom"] == "low"
     assert "password" not in snapshot["viewer"]["admin"]
     assert "hunter2-secret" not in snapshot_text

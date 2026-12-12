@@ -2,6 +2,7 @@ import json
 import os
 import random
 import signal
+import subprocess
 from datetime import datetime
 from pathlib import Path
 from threading import current_thread, main_thread
@@ -141,6 +142,16 @@ def _resolve_seed(seed: int | str | None) -> int | None:
     return seed
 
 
+def source_revision() -> dict | None:
+    repo = Path(__file__).resolve().parent
+    try:
+        commit = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True, timeout=5, check=True).stdout.strip()
+        status = subprocess.run(["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=no"], capture_output=True, text=True, timeout=5, check=True).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return {"commit": commit, "dirty": bool(status.strip())}
+
+
 def _run() -> None:
     config = load_config()
     configure_logging(level=config.logging.level, console_level=config.logging.console_level, log_dir=config.logging.directory)
@@ -148,6 +159,11 @@ def _run() -> None:
     configured = Path(config.input.directory)
     input_dir = INPUT_DIR if configured == Path("input") else configured
     logger.info("WRA starting")
+    revision = source_revision()
+    if revision is None:
+        logger.info("Source revision: unknown (not a git checkout)")
+    else:
+        logger.info("Source revision: %s%s", revision["commit"], " (uncommitted changes)" if revision["dirty"] else "")
     logger.info("Input: %s (mode=%s)", input_dir, config.input.mode)
     logger.info("Ollama endpoint: %s", redact_url(config.ollama.base_url))
     logger.info("Content freedom: %s", config.content.freedom)
@@ -200,7 +216,7 @@ def _run() -> None:
     if marker := os.environ.get(RUN_STATE_ENV):
         Path(marker).write_text(str(run_dir.resolve()), encoding="utf-8")
     logger.info("Run directory: %s", run_dir)
-    snapshot = {**config.model_dump(mode="json", exclude={"viewer": {"admin": {"password"}}}), "resolved_seed": seed}
+    snapshot = {**config.model_dump(mode="json", exclude={"viewer": {"admin": {"password"}}}), "resolved_seed": seed, "source_revision": revision}
     snapshot["ollama"]["base_url"] = redact_url(config.ollama.base_url)
     (run_dir / "config.json").write_text(json.dumps(snapshot, ensure_ascii=False, indent=2), encoding="utf-8")
     preparer = InputPreparer(config=config, analyzer=analyzer, vision_analyzer=vision_analyzer, site_planner=build_site_planner(config, role_clients["designer"]), creator=build_creator(config, role_clients["creator"]) if bundle.creates else None)
