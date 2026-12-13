@@ -3,7 +3,8 @@
 import pytest
 
 from wra.core.models import CONTENT_GATE_THRESHOLD, EvaluationResult, content_preservation_is_a_gate
-from wra.evaluator.llm import LLMEvaluator
+from wra.evaluator.llm import LLMEvaluator, _verify_content_gate
+from wra.validator.tokens import normalize_for_match
 
 DESIGN_DIMENSIONS = (
     "design_completeness", "visual_hierarchy", "design_consistency",
@@ -89,3 +90,49 @@ def test_the_gate_stays_silent_when_it_does_not_lower_the_score(caplog: pytest.L
     with caplog.at_level("INFO", logger="wra.core.models"):
         _result(freedom, content_preservation)
     assert not [record for record in caplog.records if "Content gate applied" in record.getMessage()]
+
+
+_HERO_SOURCE = "백엔드 개발자를 목표로 공부하는 대학생입니다. 영남대학교 정보통신공학과에 재학 중이며, 서버와 웹 애플리케이션을 중심으로 실력을 키워가고 있습니다."
+_HERO_RENDERED = (
+    "서버와 웹 애플리케이션을 중심으로 실력을 쌓아가는 백엔드 지망생입니다. 영남대학교 정보통신공학과에 재학 중이며, "
+    "네트워크 관리 도구부터 LLM 파이프라인, Windows 유틸리티까지 다양한 결의 프로젝트를 직접 만들어 왔습니다."
+)
+
+
+def _gated(source_text: str, rendered_text: str, haystack: str) -> dict:
+    parsed = {
+        "content_preservation": {"score": 4.0, "feedback": ""},
+        "content_defects": [{"kind": "altered", "source_text": source_text, "rendered_text": rendered_text}],
+    }
+    _verify_content_gate(parsed, f"<p>{rendered_text}</p>", [], "madmax", normalize_for_match(haystack))
+    return parsed
+
+
+def test_a_rewording_that_names_terms_from_elsewhere_in_the_source_is_lifted() -> None:
+    parsed = _gated(_HERO_SOURCE, _HERO_RENDERED, "화면 분석 후 llm으로 새 HTML을 만든다 Windows 오버레이 앱")
+    assert parsed["content_preservation"]["score"] > CONTENT_GATE_THRESHOLD
+    assert parsed["content_defects"] == []
+
+
+def test_a_rewording_that_names_terms_missing_from_the_source_is_not_lifted() -> None:
+    parsed = _gated(_HERO_SOURCE, _HERO_RENDERED, "화면 분석 후 새 HTML을 만든다")
+    assert parsed["content_preservation"]["score"] == 4.0
+
+
+def test_a_source_sentence_with_a_digit_is_not_lifted() -> None:
+    source = _HERO_SOURCE.replace("대학생입니다", "대학생 3학년입니다")
+    parsed = _gated(source, _HERO_RENDERED, "LLM Windows 3")
+    assert parsed["content_preservation"]["score"] == 4.0
+
+
+def test_a_short_number_is_not_lifted_by_a_longer_number_in_the_source() -> None:
+    rendered = _HERO_RENDERED.replace("Windows 유틸리티", "Windows 유틸리티 3년 차")
+    parsed = _gated(_HERO_SOURCE, rendered, "화면 분석 후 llm으로 새 HTML을 만든다 Windows 오버레이 앱 2023년 개관")
+    assert parsed["content_preservation"]["score"] == 4.0
+
+
+@pytest.mark.parametrize("carrier", ["２０２４", "①"])
+def test_a_wide_digit_rendering_with_an_empty_source_haystack_is_not_lifted(carrier: str) -> None:
+    rendered = _HERO_RENDERED.replace("LLM 파이프라인", f"{carrier} 파이프라인").replace("Windows 유틸리티", "유틸리티")
+    parsed = _gated(_HERO_SOURCE, rendered, "")
+    assert parsed["content_preservation"]["score"] == 4.0

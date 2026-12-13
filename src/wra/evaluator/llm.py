@@ -2,6 +2,7 @@ import json
 import logging
 import math
 import re
+import unicodedata
 from difflib import SequenceMatcher
 from html.parser import HTMLParser
 from pathlib import Path
@@ -306,7 +307,24 @@ def _titled_names(text: str) -> tuple[set[str], set[str]]:
     return strong, weak
 
 
-def _is_pure_rewording(source_text: str, rendered_text: str) -> bool:
+_CARRIER_TOKEN = re.compile(r"[0-9A-Za-z][0-9A-Za-z.@:/_+#-]*")
+
+
+def _carrier_key(raw: str) -> str:
+    return normalize_for_match(raw.rstrip(".:/")).casefold()
+
+
+def _carriers_all_from_source(rendered_text: str, source_haystack: str) -> bool:
+    if not source_haystack:
+        return False
+    rendered = unicodedata.normalize("NFKC", rendered_text)
+    if _has_fact_carrier(_CARRIER_TOKEN.sub(" ", rendered)):
+        return False
+    haystack_tokens = {_carrier_key(raw) for raw in _CARRIER_TOKEN.findall(unicodedata.normalize("NFKC", source_haystack))}
+    return all(_carrier_key(raw) in haystack_tokens for raw in _CARRIER_TOKEN.findall(rendered))
+
+
+def _is_pure_rewording(source_text: str, rendered_text: str, source_haystack: str = "") -> bool:
     """True if `rendered_text` is a sentence-level rewording of a `source_text` with no fact carrier.
 
     A fact carrier is a digit or a Latin letter; the Latin-letter check also rules
@@ -323,7 +341,9 @@ def _is_pure_rewording(source_text: str, rendered_text: str) -> bool:
     """
     if len(source_text.split()) < _REWORDING_MIN_WORDS:
         return False
-    if _has_fact_carrier(source_text) or _has_fact_carrier(rendered_text):
+    if _has_fact_carrier(source_text):
+        return False
+    if _has_fact_carrier(rendered_text) and not _carriers_all_from_source(rendered_text, source_haystack):
         return False
     source_strong, source_weak = _titled_names(source_text)
     rendered_strong, rendered_weak = _titled_names(rendered_text)
@@ -372,7 +392,7 @@ def _refute_content_defect(defect: dict, visible_text: str, shown_text: str, con
             return True
         if rendered_text == normalize_for_match(_ORDINAL_PREFIX.sub("", raw_source_text)):
             return True
-        return content_freedom in _REWORDING_GATE_LEVELS and _is_pure_rewording(raw_source_text, str(defect.get("rendered_text") or ""))
+        return content_freedom in _REWORDING_GATE_LEVELS and _is_pure_rewording(raw_source_text, str(defect.get("rendered_text") or ""), source_haystack)
     if kind == "invented":
         return not rendered_text or rendered_text not in visible_text or rendered_text in source_haystack
     return False
@@ -411,7 +431,7 @@ def _verify_content_gate(parsed: dict, html: str, content_findings: list[str], c
         return
 
     reworded = content_freedom in _REWORDING_GATE_LEVELS and any(
-        d.get("kind") == "altered" and _is_pure_rewording(str(d.get("source_text") or ""), str(d.get("rendered_text") or "")) for d in refuted
+        d.get("kind") == "altered" and _is_pure_rewording(str(d.get("source_text") or ""), str(d.get("rendered_text") or ""), source_haystack) for d in refuted
     )
     prefix_only = any(
         d.get("kind") == "altered"
