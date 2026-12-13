@@ -810,6 +810,37 @@ def test_a_cached_google_font_resolves_locally_without_network(run_dir: Path, tm
     assert not list(run_dir.glob(f"{evaluator_module.HTTP_CACHE_DIRNAME}_*"))
 
 
+def test_a_cached_pretendard_font_resolves_locally_without_network(run_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from wra.browser import evaluator as evaluator_module
+
+    css_url = "https://cdn.jsdelivr.net/npm/pretendard@1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css"
+    font_url = "https://cdn.jsdelivr.net/npm/pretendard@1.3.9/dist/web/variable/woff2-dynamic-subset/PretendardVariable.subset.1.woff2"
+    seeded_css = tmp_path / "seeded.css"
+    seeded_css.write_text(
+        "@font-face{font-family:'Pretendard Variable';font-weight:45 920;"
+        "src:url(woff2-dynamic-subset/PretendardVariable.subset.1.woff2) format('woff2-variations');unicode-range:U+0-FF;}",
+        encoding="utf-8",
+    )
+    seeded_font = tmp_path / "seeded.woff2"
+    seeded_font.write_bytes(b"\x00fake-font-bytes")
+
+    def fake_fetch_cached(url, cache_dir, **kwargs):
+        if url == css_url:
+            return seeded_css
+        if url == font_url:
+            return seeded_font
+        return None
+
+    monkeypatch.setattr(evaluator_module, "fetch_cached", fake_fetch_cached)
+    html = f'<html><head><link rel="stylesheet" href="{css_url}"></head><body><h1>Hi</h1></body></html>'
+    config = BrowserConfig(enabled=True, viewports=[BrowserViewport(name="desktop", width=800, height=600)])
+    result = BrowserEvaluator(config).evaluate(html=html, output_dir=run_dir / ".browser_tmp", iteration=1, asset_root=run_dir)
+
+    assert result.viewports[0].page_errors == []
+    assert result.blocked_external_resources == []
+    assert not list(run_dir.glob(f"{evaluator_module.HTTP_CACHE_DIRNAME}_*"))
+
+
 def test_css_url_count_beyond_the_per_page_cap_is_not_all_fetched(run_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A page emitting far more distinct family URLs than the cap must only
     trigger a bounded number of fetches (CWE-770)."""

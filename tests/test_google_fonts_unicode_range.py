@@ -1,7 +1,11 @@
 import time
+
+import pytest
 from unittest.mock import patch
 
 from wra.browser.evaluator import (
+    MAX_FONT_URLS_PER_PAGE,
+    _find_blocked_external_resources,
     _iter_font_face_urls,
     _localize_google_fonts,
     _parse_unicode_range,
@@ -146,3 +150,142 @@ def test_non_utf8_css_falls_back_to_leaving_url_untouched(tmp_path) -> None:
         result = _localize_google_fonts(html, tmp_path, tmp_path)
 
     assert result == html
+
+
+_PRETENDARD_CSS_URL = "https://cdn.jsdelivr.net/npm/pretendard@1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css"
+_PRETENDARD_GH_CSS_URL = "https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css"
+_PRETENDARD_MONO_CSS_URL = "https://cdn.jsdelivr.net/npm/pretendard@1.3.9/dist/web/static/pretendard-mono.css"
+_HANGUL_REF = "woff2-dynamic-subset/PretendardVariable.subset.1.woff2"
+_LATIN_REF = "woff2-dynamic-subset/PretendardVariable.subset.11.woff2"
+_PRETENDARD_CSS_TEXT = (
+    "@font-face{font-family:'Pretendard Variable';font-weight:45 920;font-display:swap;"
+    f"src:url({_HANGUL_REF}) format('woff2-variations');unicode-range:U+AC00-D7A3;}}"
+    "@font-face{font-family:'Pretendard Variable';font-weight:45 920;font-display:swap;"
+    f"src:url({_LATIN_REF}) format('woff2-variations');unicode-range:U+100-17F;}}"
+)
+
+
+def test_relative_font_refs_are_yielded_only_with_a_base_url_and_matching_range() -> None:
+    assert list(_iter_font_face_urls(_PRETENDARD_CSS_TEXT, [ord("가")])) == []
+    assert list(_iter_font_face_urls(_PRETENDARD_CSS_TEXT, [ord("가")], _PRETENDARD_CSS_URL)) == [_HANGUL_REF]
+
+
+def test_absolute_and_data_refs_are_not_treated_as_relative() -> None:
+    css_text = (
+        "@font-face{src:url(data:font/woff2;base64,AAAA) format('woff2');}"
+        "@font-face{src:url(https://example.com/a.woff2) format('woff2');}"
+        "@font-face{src:url(//example.com/b.woff2) format('woff2');}"
+    )
+    assert list(_iter_font_face_urls(css_text, [], _PRETENDARD_CSS_URL)) == []
+
+
+def _fake_fetch(seeded: dict):
+    calls = []
+
+    def fake_fetch_cached(url, cache_dir, **kwargs):
+        calls.append(url)
+        return seeded.get(url)
+
+    return fake_fetch_cached, calls
+
+
+@pytest.mark.parametrize("css_url", [_PRETENDARD_CSS_URL, _PRETENDARD_GH_CSS_URL])
+def test_pretendard_css_and_matching_slices_are_rewritten_to_local_paths(tmp_path, css_url) -> None:
+    seeded_css = tmp_path / "seeded.css"
+    seeded_css.write_text(_PRETENDARD_CSS_TEXT, encoding="utf-8")
+    seeded_font = tmp_path / "font-abc.woff2"
+    seeded_font.write_bytes(b"\x00fake")
+    base = css_url.rsplit("/", 1)[0] + "/"
+    fake, calls = _fake_fetch({css_url: seeded_css, base + _HANGUL_REF: seeded_font})
+    html = f'<html><head><link rel="stylesheet" href="{css_url}"></head><body><h1>가</h1></body></html>'
+    dest = tmp_path / "dest"
+
+    with patch("wra.browser.evaluator.fetch_cached", fake):
+        result = _localize_google_fonts(html, tmp_path / "cache", dest)
+
+    assert calls == [css_url, base + _HANGUL_REF]
+    assert css_url not in result
+    assert f'href="_http_cache/{seeded_css.name}"' in result
+    written = (dest / "_http_cache" / seeded_css.name).read_text(encoding="utf-8")
+    assert f"url({seeded_font.name})" in written
+    assert _HANGUL_REF not in written
+    assert f"url({base}{_LATIN_REF})" in written
+    assert (dest / "_http_cache" / seeded_font.name).read_bytes() == b"\x00fake"
+    assert _find_blocked_external_resources(result) == []
+
+
+def test_a_relative_ref_that_is_a_suffix_of_another_is_not_corrupted(tmp_path) -> None:
+    css_text = (
+        "@font-face{src:url(a.woff2) format('woff2');}"
+        "@font-face{src:url(aa.woff2) format('woff2');}"
+    )
+    seeded_css = tmp_path / "seeded.css"
+    seeded_css.write_text(css_text, encoding="utf-8")
+    seeded_font = tmp_path / "font-one.woff2"
+    seeded_font.write_bytes(b"x")
+    base = _PRETENDARD_CSS_URL.rsplit("/", 1)[0] + "/"
+    fake, _ = _fake_fetch({_PRETENDARD_CSS_URL: seeded_css, base + "a.woff2": seeded_font})
+    html = f'<link rel="stylesheet" href="{_PRETENDARD_CSS_URL}">'
+    dest = tmp_path / "dest"
+
+    with patch("wra.browser.evaluator.fetch_cached", fake):
+        _localize_google_fonts(html, tmp_path / "cache", dest)
+
+    written = (dest / "_http_cache" / seeded_css.name).read_text(encoding="utf-8")
+    assert "url(font-one.woff2)" in written
+    assert f"url({base}aa.woff2)" in written
+
+
+def test_a_missing_pretendard_css_leaves_html_untouched_and_still_listed_as_blocked(tmp_path) -> None:
+    html = f'<html><head><link rel="stylesheet" href="{_PRETENDARD_MONO_CSS_URL}"></head><body><h1>Hi</h1></body></html>'
+    fake, calls = _fake_fetch({})
+
+    with patch("wra.browser.evaluator.fetch_cached", fake):
+        result = _localize_google_fonts(html, tmp_path / "cache", tmp_path / "dest")
+
+    assert result == html
+    assert calls == [_PRETENDARD_MONO_CSS_URL]
+    assert _find_blocked_external_resources(result) == [_PRETENDARD_MONO_CSS_URL]
+
+
+def test_non_pretendard_jsdelivr_urls_are_never_fetched(tmp_path) -> None:
+    html = '<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.8/dist/css/bootstrap.min.css">'
+    fake, calls = _fake_fetch({})
+
+    with patch("wra.browser.evaluator.fetch_cached", fake):
+        result = _localize_google_fonts(html, tmp_path / "cache", tmp_path / "dest")
+
+    assert result == html
+    assert calls == []
+
+
+def test_pretendard_css_url_with_query_is_never_fetched_and_href_is_left_untouched(tmp_path) -> None:
+    html = f'<link rel="stylesheet" href="{_PRETENDARD_CSS_URL}?v=1">'
+
+    result = _localize_google_fonts(html, tmp_path / "cache", tmp_path / "dest")
+
+    assert result == html
+
+
+def test_slices_past_the_font_cap_are_rewritten_to_absolute_urls(tmp_path) -> None:
+    refs = [f"woff2-dynamic-subset/PretendardVariable.subset.{index}.woff2" for index in range(MAX_FONT_URLS_PER_PAGE + 28)]
+    css_text = "".join(
+        f"@font-face{{font-family:'Pretendard Variable';src:url({ref}) format('woff2-variations');unicode-range:U+AC00-D7A3;}}"
+        for ref in refs
+    )
+    seeded_css = tmp_path / "seeded.css"
+    seeded_css.write_text(css_text, encoding="utf-8")
+    seeded_font = tmp_path / "font-abc.woff2"
+    seeded_font.write_bytes(b"\x00fake")
+    base = _PRETENDARD_CSS_URL.rsplit("/", 1)[0] + "/"
+    fake, _ = _fake_fetch({_PRETENDARD_CSS_URL: seeded_css, **{base + ref: seeded_font for ref in refs}})
+    html = f'<html><head><link rel="stylesheet" href="{_PRETENDARD_CSS_URL}"></head><body><h1>가</h1></body></html>'
+    dest = tmp_path / "dest"
+
+    with patch("wra.browser.evaluator.fetch_cached", fake):
+        _localize_google_fonts(html, tmp_path / "cache", dest)
+
+    written = (dest / "_http_cache" / seeded_css.name).read_text(encoding="utf-8")
+    assert written.count(f"url({seeded_font.name})") == MAX_FONT_URLS_PER_PAGE
+    assert f"url({base}{refs[MAX_FONT_URLS_PER_PAGE]})" in written
+    assert f"url({base}{refs[-1]})" in written

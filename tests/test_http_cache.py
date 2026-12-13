@@ -143,3 +143,47 @@ def test_a_legacy_pre_ua_change_cache_entry_is_not_reused(tmp_path: Path, monkey
     assert len(calls) == 1  # the stale legacy-UA entry was not treated as a hit
     assert result is not None
     assert result.read_bytes() == b"new-woff2-css"
+
+
+_PRETENDARD_NPM_CSS = "https://cdn.jsdelivr.net/npm/pretendard@1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css"
+_PRETENDARD_GH_CSS = "https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css"
+_PRETENDARD_MONO_CSS = "https://cdn.jsdelivr.net/npm/pretendard@1.3.9/dist/web/static/pretendard-mono.css"
+
+
+@pytest.mark.parametrize("url", [_PRETENDARD_NPM_CSS, _PRETENDARD_GH_CSS, _PRETENDARD_MONO_CSS])
+def test_versioned_pretendard_jsdelivr_urls_are_allowed(url: str) -> None:
+    assert is_allowed_url(url)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://cdn.jsdelivr.net/npm/bootstrap@5.3.8/dist/css/bootstrap.min.css",
+        "https://cdn.jsdelivr.net/npm/pretendard@1.3.9/../x.css",
+        "https://cdn.jsdelivr.net/npm/pretendard@1.3.9/dist/web/../../x.css",
+        "https://cdn.jsdelivr.net/npm/pretendard@1.3.9/dist/web/%2e%2e/x.css",
+        _PRETENDARD_NPM_CSS + "?x=1",
+        _PRETENDARD_NPM_CSS + "#frag",
+        _PRETENDARD_NPM_CSS.replace("https://", "http://"),
+        "https://cdn.jsdelivr.net/npm/pretendard@latest/dist/web/variable/x.css",
+        "https://cdn.jsdelivr.net/npm/pretendard@1/dist/web/variable/x.css",
+        "https://cdn.jsdelivr.net/npm/pretendard@1.3.9/dist/web/variable/x.js",
+    ],
+)
+def test_other_jsdelivr_urls_are_rejected(url: str) -> None:
+    assert not is_allowed_url(url)
+
+
+def test_a_disallowed_jsdelivr_path_is_never_fetched(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _stub_opener(monkeypatch, response=_FakeResponse(b"body"))
+    result = fetch_cached("https://cdn.jsdelivr.net/npm/bootstrap@5.3.8/dist/css/bootstrap.min.css", tmp_path)
+    assert result is None
+    assert calls == []
+
+
+def test_an_allowed_pretendard_url_is_fetched_once_and_cached(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _stub_opener(monkeypatch, response=_FakeResponse(b"@font-face{}"))
+    first = fetch_cached(_PRETENDARD_NPM_CSS, tmp_path)
+    second = fetch_cached(_PRETENDARD_NPM_CSS, tmp_path)
+    assert first is not None and first == second
+    assert calls == [_PRETENDARD_NPM_CSS]

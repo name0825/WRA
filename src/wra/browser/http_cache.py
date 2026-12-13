@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import re
 import urllib.request as urllib_request
 from pathlib import Path
 from urllib.error import URLError
@@ -21,7 +22,11 @@ from urllib.parse import urlparse
 logger = logging.getLogger(__name__)
 
 DEFAULT_HTTP_CACHE_DIR = Path(".cache/http")
-ALLOWED_HOSTS = frozenset({"fonts.googleapis.com", "fonts.gstatic.com"})
+ALLOWED_HOSTS = frozenset({"fonts.googleapis.com", "fonts.gstatic.com", "cdn.jsdelivr.net"})
+PATH_RESTRICTED_HOSTS = frozenset({"cdn.jsdelivr.net"})
+_PRETENDARD_PATH = re.compile(
+    r"/(?:npm/pretendard@\d+\.\d+\.\d+|gh/orioncactus/pretendard@v\d+\.\d+\.\d+)/dist/web/[A-Za-z0-9_./-]+\.(?:css|woff2?)"
+)
 MAX_RESPONSE_BYTES = 5 * 1024 * 1024
 FETCH_TIMEOUT_SECONDS = 10
 MAX_REDIRECTS = 5
@@ -57,11 +62,18 @@ def is_allowed_url(url: str, allowed_hosts: frozenset[str] = ALLOWED_HOSTS) -> b
         port = parsed.port
     except ValueError:
         return False
-    return (
-        parsed.scheme == "https"
-        and (parsed.hostname or "").lower() in allowed_hosts
-        and port in (None, 443)
-    )
+    host = (parsed.hostname or "").lower()
+    if not (parsed.scheme == "https" and host in allowed_hosts and port in (None, 443)):
+        return False
+    if host in PATH_RESTRICTED_HOSTS:
+        return (
+            _PRETENDARD_PATH.fullmatch(parsed.path) is not None
+            and ".." not in parsed.path.split("/")
+            and not parsed.query
+            and not parsed.fragment
+            and not parsed.params
+        )
+    return True
 
 
 class _AllowlistRedirectHandler(urllib_request.HTTPRedirectHandler):

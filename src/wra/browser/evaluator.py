@@ -8,6 +8,7 @@ import tempfile
 from html import unescape
 from pathlib import Path
 from typing import TYPE_CHECKING
+from urllib.parse import urljoin
 import logging
 
 from wra.browser.contrast import CONTRAST_CANDIDATES_SCRIPT, RGB_HELPER_JS, contrast_failures
@@ -28,6 +29,11 @@ FRAMEWORK_CACHE_DIRNAME = "_frameworks_cache"
 HTTP_CACHE_DIRNAME = "_http_cache"
 GOOGLE_FONTS_CSS_PATTERN = re.compile(r"https://fonts\.googleapis\.com/css2?\?[^\s\"'<>)]+")
 GSTATIC_FONT_URL_PATTERN = re.compile(r"url\(\s*['\"]?(https://fonts\.gstatic\.com/[^'\")\s]+)['\"]?\s*\)")
+PRETENDARD_CSS_PATTERN = re.compile(
+    r"https://cdn\.jsdelivr\.net/(?:npm/pretendard@\d+\.\d+\.\d+|gh/orioncactus/pretendard@v\d+\.\d+\.\d+)/dist/web/[A-Za-z0-9_./-]+\.css(?:\?[^\s\"'<>)]*)?"
+)
+FONT_URL_REF_PATTERN = re.compile(r"url\(\s*['\"]?([^'\")\s]+)['\"]?\s*\)")
+_ABSOLUTE_REF_PATTERN = re.compile(r"(?:[a-zA-Z][a-zA-Z0-9+.-]*:|//)")
 FONT_FACE_BLOCK_PATTERN = re.compile(r"@font-face\s*\{([^}]*)\}", re.IGNORECASE)
 UNICODE_RANGE_PATTERN = re.compile(r"unicode-range\s*:\s*([^;]+);?", re.IGNORECASE)
 _TAG_PATTERN = re.compile(r"<[^<>]*>")
@@ -1028,8 +1034,10 @@ def _unicode_range_matches(range_text: str, sorted_points: list[int]) -> bool:
     return False
 
 
-def _iter_font_face_urls(css_text: str, sorted_page_points: list[int]):
+def _iter_font_face_urls(css_text: str, sorted_page_points: list[int], base_url: str | None = None):
     """Yield gstatic font URLs from ``@font-face`` blocks worth localizing.
+
+    With ``base_url`` set, relative ``url()`` references are yielded as well.
 
     A block with no ``unicode-range`` is always yielded (it matches every
     character). A block with one is only yielded when its range intersects
@@ -1039,6 +1047,8 @@ def _iter_font_face_urls(css_text: str, sorted_page_points: list[int]):
     for block_match in FONT_FACE_BLOCK_PATTERN.finditer(css_text):
         block = block_match.group(1)
         urls = GSTATIC_FONT_URL_PATTERN.findall(block)
+        if base_url is not None:
+            urls += [ref for ref in FONT_URL_REF_PATTERN.findall(block) if not _ABSOLUTE_REF_PATTERN.match(ref)]
         if not urls:
             continue
         range_match = UNICODE_RANGE_PATTERN.search(block)
@@ -1113,7 +1123,7 @@ def _localize_google_fonts(html: str, http_cache_dir: Path, dest_dir: Path, cach
     handler still aborts it exactly like today.
     """
     cache_root = dest_dir / cache_dirname
-    css_matches = list(dict.fromkeys(GOOGLE_FONTS_CSS_PATTERN.findall(html)))
+    css_matches = list(dict.fromkeys(GOOGLE_FONTS_CSS_PATTERN.findall(html) + PRETENDARD_CSS_PATTERN.findall(html)))
     if not css_matches:
         return html
     if len(css_matches) > MAX_CSS_URLS_PER_PAGE:
@@ -1139,8 +1149,10 @@ def _localize_google_fonts(html: str, http_cache_dir: Path, dest_dir: Path, cach
             css_text = cached_css.read_text(encoding="utf-8")
         except (OSError, ValueError):
             continue
-        font_matches = list(dict.fromkeys(_iter_font_face_urls(css_text, sorted_page_points)))
-        for font_url in font_matches:
+        font_matches = list(dict.fromkeys(_iter_font_face_urls(css_text, sorted_page_points, css_url)))
+        localized_names: set[str] = set()
+        for font_ref in font_matches:
+            font_url = urljoin(css_url, font_ref)
             if total_fonts >= MAX_FONT_URLS_PER_PAGE:
                 logger.warning("Google Fonts font URL count exceeds per-page cap, stopping localization: cap=%d", MAX_FONT_URLS_PER_PAGE)
                 break
@@ -1154,6 +1166,7 @@ def _localize_google_fonts(html: str, http_cache_dir: Path, dest_dir: Path, cach
                 break
             total_bytes += font_size
             total_fonts += 1
+            localized_names.add(cached_font.name)
             cache_root.mkdir(parents=True, exist_ok=True)
             local_font = cache_root / cached_font.name
             if not local_font.is_file():
@@ -1162,7 +1175,16 @@ def _localize_google_fonts(html: str, http_cache_dir: Path, dest_dir: Path, cach
             # font url() inside it resolves relative to cache_root, not to
             # the HTML page; prefixing it with cache_dirname here would
             # double that path segment and 404 every slice.
-            css_text = css_text.replace(font_url, cached_font.name)
+            css_text = re.sub(
+                r"(url\(\s*['\"]?)" + re.escape(font_ref) + r"(?=['\"]?\s*\))",
+                lambda url_match: url_match.group(1) + cached_font.name,
+                css_text,
+            )
+        css_text = re.sub(
+            r"(url\(\s*['\"]?)([^'\")\s]+)",
+            lambda url_match: url_match.group(0) if url_match.group(2) in localized_names or _ABSOLUTE_REF_PATTERN.match(url_match.group(2)) else url_match.group(1) + urljoin(css_url, url_match.group(2)),
+            css_text,
+        )
         cache_root.mkdir(parents=True, exist_ok=True)
         (cache_root / cached_css.name).write_text(css_text, encoding="utf-8")
         html = html.replace(match, f"{cache_dirname}/{cached_css.name}")
