@@ -176,6 +176,17 @@ def wait_for_model(base_url: str, model: str, client_factory=ollama.Client, slee
             return failed, clock() - started
 
 
+def stopped_pages(runs: list[Path]) -> list[str]:
+    stopped = []
+    for run in runs:
+        try:
+            failed = json.loads((run / "result.json").read_text(encoding="utf-8")).get("failed_pages") or {}
+        except (OSError, ValueError):
+            continue
+        stopped.extend(sorted(failed))
+    return stopped
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("log_dir", type=Path)
@@ -215,6 +226,11 @@ def main(argv: list[str] | None = None) -> None:
             if code != 0:
                 failed_samples.append(f"{name}(exit={code})")
             runs = sorted(set((ROOT / "output").glob("run_*")) - before)
+            stopped = stopped_pages(runs)
+            if stopped:
+                failed_samples.append(f"{name}(stopped early: {', '.join(stopped)})")
+                with open(log_dir / "stopped.log", "a", encoding="utf-8") as log:
+                    log.write(f"{name}\t{' '.join(r.name for r in runs)}\t{', '.join(stopped)}\n")
             line = f"{name}\texit={code}\t{time.time() - start:.0f}s\t{' '.join(r.name for r in runs)}\n"
             with open(bench_log, "a", encoding="utf-8") as log:
                 log.write(line)

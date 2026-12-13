@@ -257,3 +257,16 @@ def test_copied_inputs_carry_no_images(tmp_path, monkeypatch, sample, name):
 
     assert [p.name for p in target.iterdir()] == [name]
     assert (target / name).read_text(encoding="utf-8") == sample
+
+
+def test_stopped_pages_reads_failed_pages_from_result_json(tmp_path):
+    stopped = tmp_path / "run_a"
+    stopped.mkdir()
+    (stopped / "result.json").write_text('{"failed_pages": {"index": "boom"}}', encoding="utf-8")
+    clean = tmp_path / "run_b"
+    clean.mkdir()
+    (clean / "result.json").write_text('{"failed_pages": {}}', encoding="utf-8")
+    missing = tmp_path / "run_c"
+    missing.mkdir()
+
+    assert run_bench.stopped_pages([stopped, clean, missing]) == ["index"]

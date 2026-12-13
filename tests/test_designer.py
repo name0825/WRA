@@ -781,3 +781,31 @@ def test_a_truncation_error_raised_by_the_client_on_the_first_attempt_is_retried
 
     assert planner.plan(FeatureModel()).design.concept == "Editorial Minimal"
     assert len(client.calls) == 2
+
+
+@pytest.mark.parametrize("source", ["content.paragraphs[1]}]},{", "content.paragraphs[1]}]}],", 'content.paragraphs[1]"}]},'])
+def test_json_punctuation_tail_stripped_without_retry(source):
+    data = make_design_spec()
+    data["sections"][0]["components"][0]["content_source"] = source
+    client = FakeLLMClient([json.dumps(data)])
+    planner = DesignPlanner(client, "designer-model", recovery_policy=RecoveryPolicy(max_retries=1))
+    features = FeatureModel(content={"paragraphs": ["a", "b"]})
+
+    spec = planner.plan(features)
+
+    assert spec.sections[0].components[0].content_source == "content.paragraphs[1]"
+    assert len(client.calls) == 1
+
+
+def test_json_punctuation_tail_on_unknown_path_still_retries():
+    data = make_design_spec()
+    data["sections"][0]["components"][0]["content_source"] = "content.missing[1]}]},{"
+    invalid = json.dumps(data)
+    client = FakeLLMClient([invalid, invalid])
+    planner = DesignPlanner(client, "designer-model", recovery_policy=RecoveryPolicy(max_retries=1))
+    features = FeatureModel(content={"paragraphs": ["a", "b"]})
+
+    with pytest.raises(RuntimeError, match="failed after 1 retries"):
+        planner.plan(features)
+
+    assert len(client.calls) == 2

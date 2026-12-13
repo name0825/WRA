@@ -43,6 +43,11 @@ _TRAILING_BRACKET_INDEX_RE = re.compile(r"^(?P<base>.+)\[(?P<idx>\d+)\]$")
 # budget to exhaust.
 _TABLE_SOURCE_RE = re.compile(r"^content\.tables\[(?P<table>\d+)\]\[(?P<row>\d+)\]$")
 
+# JSON punctuation a model leaks into a content_source string when it closes
+# the surrounding objects inside the value, e.g. `content.buttons[1]}]},{`.
+_SOURCE_JUNK_CHARS = frozenset('{}[],"\' \t\r\n')
+_SOURCE_JUNK_START_CHARS = frozenset('{},"')
+
 
 def _design_spec_schema() -> dict:
     """DesignSpec's schema, narrowed to what `validate_design_spec` demands.
@@ -163,6 +168,13 @@ class DesignPlanner:
                             if revalidation.valid:
                                 logger.info("DesignSpec validation passed after coercing content.tables indexes on the same attempt")
                                 return coerced_spec
+                    if all(error.startswith("invalid content_source: ") for error in validation.errors):
+                        cleaned_spec = self._strip_source_junk(copy.deepcopy(spec), features)
+                        if cleaned_spec is not None:
+                            revalidation = validate_design_spec(cleaned_spec, features, self._frameworks, self._content_freedom, allow_forms=allow_forms)
+                            if revalidation.valid:
+                                logger.info("DesignSpec validation passed after stripping JSON punctuation from content_source on the same attempt")
+                                return cleaned_spec
                     strategy = strategy_for(last_error)
                 else:
                     logger.info("DesignSpec validation passed: sections=%d", len(spec.sections))
@@ -265,6 +277,31 @@ class DesignPlanner:
                         logger.warning("Coercing unresolved content_source: %s -> %s", source, prefixed)
                         component.content_source = prefixed
                         coerced = True
+        return spec if coerced else None
+
+    @staticmethod
+    def _strip_source_junk(spec: DesignSpec, features: FeatureModel) -> DesignSpec | None:
+        """Drop JSON punctuation a model appended to an otherwise valid content_source.
+
+        The 12-13 brief edit run failed all four attempts on values such as
+        `content.buttons[1]}]},{`: the path is right and only the leaked
+        closing brackets make it unresolvable. Only a tail made purely of JSON
+        punctuation is removed, and only when the remaining path resolves.
+        """
+        coerced = False
+        for section in spec.sections:
+            for component in section.components:
+                source = component.content_source.strip()
+                if _resolve_path(features, source) is not None:
+                    continue
+                cut = next((index for index, char in enumerate(source) if char in _SOURCE_JUNK_START_CHARS), None)
+                if not cut or not all(char in _SOURCE_JUNK_CHARS for char in source[cut:]):
+                    continue
+                path = source[:cut].strip()
+                if path and _resolve_path(features, path) is not None:
+                    logger.warning("Stripping JSON punctuation from content_source: %s -> %s", source, path)
+                    component.content_source = path
+                    coerced = True
         return spec if coerced else None
 
     @staticmethod
