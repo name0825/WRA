@@ -187,6 +187,53 @@ def test_repairs_nowrap_flex_nav_by_wrapping() -> None:
     )
 
 
+def test_navwrap_of_intrinsic_width_links_gets_no_shrink_rule() -> None:
+    repaired = _assert_repaired(
+        _navwrap_html(), "@media (max-width: 767px) { ul#nav-menu { flex-wrap: wrap !important; max-width: 100% !important; } }", "navwrap"
+    )
+    assert "flex-shrink" not in repaired
+
+
+def _hero_row_html() -> str:
+    return _page(
+        ".hero { display: flex; flex-wrap: nowrap; } "
+        ".hero > .text { flex: none; width: 60%; } "
+        ".hero > .img { flex: none; width: 50%; height: 100px; }",
+        '<section class="intro"><div class="hero"><div class="text">Heading</div><div class="img">img</div></div></section>',
+    )
+
+
+def test_navwrap_shrinks_side_by_side_hero_row_instead_of_wrapping_it() -> None:
+    html = _hero_row_html()
+    repaired = _assert_repaired(html, "div.hero > * { min-width: 0 !important; flex-shrink: 1 !important; }", "navwrap")
+    assert "flex-wrap: wrap" not in repaired
+
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        try:
+            page = browser.new_page()
+            for width in (390, 1280, 1920):
+                page.set_viewport_size({"width": width, "height": 800})
+                page.set_content(repaired)
+                text, img = page.evaluate("() => ['.text', '.img'].map(s => { const r = document.querySelector(s).getBoundingClientRect(); return [r.left, r.top, r.right]; })")
+                assert text[1] == img[1] and text[2] <= img[0] + 1 and img[2] <= width + 1
+        finally:
+            browser.close()
+
+
+def test_navwrap_shrinks_hero_row_whose_gap_alone_overflows() -> None:
+    html = _page(
+        ".hero { display: flex; flex-wrap: nowrap; gap: 32px; } "
+        ".hero > .text { flex: none; width: 50%; } "
+        ".hero > .img { flex: none; width: 50%; height: 100px; }",
+        '<section class="intro"><div class="hero"><div class="text">Heading</div><div class="img">img</div></div></section>',
+    )
+    repaired = _assert_repaired(html, "div.hero > * { min-width: 0 !important; flex-shrink: 1 !important; }", "navwrap")
+    assert "flex-wrap: wrap" not in repaired
+
+
 def _navwrap_descendant_html() -> str:
     return _page(
         ".nav-container { display: flex; flex-wrap: nowrap; align-items: center; justify-content: space-between; padding: 0 16px; } "

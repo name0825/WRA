@@ -56,6 +56,12 @@ Preserve source wording, meaning, required links, and media, to the extent the `
 
 Do not fabricate missing content unless that entry allows new content.
 
+## `unstyled`
+
+The previous response carried no stylesheet of its own: its markup references classes that no CSS defines.
+
+Keep its markup and copy where they serve the DesignSpec, and regenerate the complete HTML document with a full `<style>` block in `<head>` that styles every class and section the page uses, following the DesignSpec's palette, type ramp, layout and responsive rules.
+
 ## Other failures
 
 Regenerate from the authoritative FeatureModel and DesignSpec.

@@ -19,6 +19,7 @@ from wra.designer.schema import (
     Typography,
 )
 from wra.generator.generator import GeneratorError, HTMLGenerator
+from wra.generator.style_check import find_missing_stylesheet
 from wra.generator.recovery import HTMLRecoveryError, RecoveryPolicy, classify_exception, classify_response, classify_validation_errors, strategy_for
 from wra.llm.client import LLMClient
 
@@ -96,7 +97,7 @@ def make_spec(css_name="none", js_name="none") -> DesignSpec:
 def test_generator_collapses_duplicated_closing_html_tag(tmp_path):
     prompt = tmp_path / "system.md"
     prompt.write_text("Generate HTML.", encoding="utf-8")
-    response = "<!DOCTYPE html>\n<html lang=\"ko\">\n<head><meta charset=\"UTF-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\"></head>\n<body>\n<script>\n    </script>\n</body>\n</html>\n</html>"
+    response = "<!DOCTYPE html>\n<html lang=\"ko\">\n<head><meta charset=\"UTF-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\"><style>body{margin:0}</style></head>\n<body>\n<script>\n    </script>\n</body>\n</html>\n</html>"
     client = FakeLLMClient(response)
     generator = HTMLGenerator(client, "generator-model", FrameworkConfig(), prompt)
 
@@ -248,7 +249,7 @@ def test_generator_recovers_from_structure_error_using_previous_response(tmp_pat
     prompt.write_text("Generate HTML.", encoding="utf-8")
     recovery = tmp_path / "recovery.md"
     recovery.write_text("Fix {failure_type}.\n{validation_errors}\nPrevious:\n{previous_response}", encoding="utf-8")
-    client = FakeLLMClient(["<div>broken</div>", "<!DOCTYPE html><html><head><meta charset=\"UTF-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\"></head><body></body></html>"])
+    client = FakeLLMClient(["<div>broken</div>", "<!DOCTYPE html><html><head><meta charset=\"UTF-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\"><style>body{margin:0}</style></head><body></body></html>"])
     generator = HTMLGenerator(client, "generator-model", FrameworkConfig(), prompt, recovery, RecoveryPolicy(max_retries=2))
 
     html = generator.generate(FeatureModel(), make_spec())
@@ -258,10 +259,71 @@ def test_generator_recovers_from_structure_error_using_previous_response(tmp_pat
     assert "broken" in client.calls[1]["prompt"]
 
 
+def test_generator_retries_a_page_without_any_css_and_keeps_the_styled_retry(tmp_path):
+    prompt = tmp_path / "system.md"
+    prompt.write_text("Generate HTML.", encoding="utf-8")
+    recovery = tmp_path / "recovery.md"
+    recovery.write_text("Fix {failure_type}.\n{validation_errors}\nPrevious:\n{previous_response}", encoding="utf-8")
+    head = "<!DOCTYPE html><html><head><meta charset=\"UTF-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">"
+    bare = head + "</head><body><header class=\"site-header\">bare-page</header></body></html>"
+    styled = head + "<style>.site-header{padding:1rem}</style></head><body><header class=\"site-header\">styled-page</header></body></html>"
+    client = FakeLLMClient([bare, styled])
+    generator = HTMLGenerator(client, "generator-model", FrameworkConfig(), prompt, recovery, RecoveryPolicy(max_retries=2))
+
+    html = generator.generate(FeatureModel(), make_spec())
+
+    assert "styled-page" in html
+    assert len(client.calls) == 2
+    assert "Fix unstyled." in client.calls[1]["prompt"]
+    assert "no CSS of its own" in client.calls[1]["prompt"]
+
+
+def test_generator_keeps_a_cssless_page_once_retries_are_exhausted(tmp_path):
+    prompt = tmp_path / "system.md"
+    prompt.write_text("Generate HTML.", encoding="utf-8")
+    bare = "<!DOCTYPE html><html><head><meta charset=\"UTF-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\"></head><body></body></html>"
+    client = FakeLLMClient(bare)
+    generator = HTMLGenerator(client, "generator-model", FrameworkConfig(), prompt, recovery_policy=RecoveryPolicy(max_retries=1))
+
+    html = generator.generate(FeatureModel(), make_spec())
+
+    assert "<html>" in html
+    assert len(client.calls) == 2
+
+
+def test_generator_returns_first_valid_page_when_unstyled_retry_is_invalid(tmp_path):
+    prompt = tmp_path / "system.md"
+    prompt.write_text("Generate HTML.", encoding="utf-8")
+    recovery = tmp_path / "recovery.md"
+    recovery.write_text("Fix {failure_type}.\n{validation_errors}\nPrevious:\n{previous_response}", encoding="utf-8")
+    bare = "<!DOCTYPE html><html><head><meta charset=\"UTF-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\"></head><body><header class=\"site-header\">bare-page</header></body></html>"
+    client = FakeLLMClient([bare, "<div>broken</div>"])
+    generator = HTMLGenerator(client, "generator-model", FrameworkConfig(), prompt, recovery, RecoveryPolicy(max_retries=1))
+
+    html = generator.generate(FeatureModel(), make_spec())
+
+    assert "bare-page" in html
+    assert len(client.calls) == 2
+
+
+def test_find_missing_stylesheet_counts_only_the_models_own_css():
+    head = "<!DOCTYPE html><html><head><meta charset=\"UTF-8\">"
+    injected = "<style id=\"wra-theme\" data-wra-repair=\"skeleton\">:root{--a:#fff}</style><style data-wra-repair=\"edge\">.x{padding:1rem}</style><link href=\"https://fonts.googleapis.com/css2?family=Noto+Sans+KR\" rel=\"stylesheet\">"
+    tailwind = "<script src=\"https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4.3.3/dist/index.global.js\"></script>"
+    semantic = "<body><header class=\"site-header\"></header><section class=\"menu-grid\"></section></body></html>"
+    utilities = "<body><div class=\"flex gap-4 p-6 text-center\"></div></body></html>"
+
+    assert find_missing_stylesheet(head + injected + tailwind + tailwind + "</head>" + semantic)
+    assert find_missing_stylesheet(head + injected + "</head>" + utilities)
+    assert not find_missing_stylesheet(head + injected + tailwind + "</head>" + utilities)
+    assert not find_missing_stylesheet(head + injected + "<style>.site-header{padding:1rem}</style></head>" + semantic)
+    assert not find_missing_stylesheet(head + injected + "<link rel=\"stylesheet\" href=\"https://cdn.jsdelivr.net/npm/bootstrap@5.3.8/dist/css/bootstrap.min.css\"></head>" + semantic)
+
+
 def test_generator_returns_valid_first_attempt_untouched(tmp_path):
     prompt = tmp_path / "system.md"
     prompt.write_text("Generate HTML.", encoding="utf-8")
-    html_response = "<!DOCTYPE html><html><head><meta charset=\"UTF-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\"></head><body></body></html>"
+    html_response = "<!DOCTYPE html><html><head><meta charset=\"UTF-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\"><style>body{margin:0}</style></head><body></body></html>"
     client = FakeLLMClient(html_response)
     generator = HTMLGenerator(client, "generator-model", FrameworkConfig(), prompt)
 
@@ -448,7 +510,7 @@ def test_generator_rejects_oversized_authoritative_input_without_calling_model(t
 def test_generator_prompt_lists_required_facts_only_when_preserving(tmp_path):
     prompt = tmp_path / "system.md"
     prompt.write_text("Generate HTML.", encoding="utf-8")
-    html = "<!DOCTYPE html><html><head><meta charset=\"UTF-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\"></head><body></body></html>"
+    html = "<!DOCTYPE html><html><head><meta charset=\"UTF-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\"><style>body{margin:0}</style></head><body></body></html>"
     client = FakeLLMClient(html)
     generator = HTMLGenerator(client, "generator-model", FrameworkConfig(), prompt)
     features = FeatureModel(business={"address": "대구광역시 중구 달구벌대로 100", "contact": ["팩스: 053-242-7499"]})

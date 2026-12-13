@@ -13,7 +13,7 @@ from wra.llm.client import LLMClient
 
 from tests.test_generator import FakeLLMClient as GeneratorClient, make_spec
 
-_VALID = '<!DOCTYPE html><html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"></head><body></body></html>'
+_VALID = '<!DOCTYPE html><html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><style>body{margin:0}</style></head><body></body></html>'
 
 
 class _Client(LLMClient):
@@ -171,3 +171,70 @@ def test_reveal_selectors_are_css_escaped(culprit, expected) -> None:
     counts = {token: 1 for token in culprit["classes"]}
 
     assert _selectors({"culprits": [culprit], "counts": counts}) == [expected]
+
+
+def test_framework_tags_skip_urls_already_in_html() -> None:
+    html = '<html><head><script src="https://cdn.example/a.js"></script><link rel="stylesheet" href="https://cdn.example/a.css"></head><body></body></html>'
+    tags = '<script src="https://cdn.example/a.js"></script>\n<link rel="stylesheet" href="https://cdn.example/a.css">\n<script src="https://cdn.example/b.js"></script>'
+
+    injected = HTMLGenerator._inject_framework_tags(html, tags)
+
+    assert injected.count("https://cdn.example/a.js") == 1
+    assert injected.count("https://cdn.example/a.css") == 1
+    assert injected.count("https://cdn.example/b.js") == 1
+
+
+def test_framework_tags_inject_tailwind_v4_beside_a_v3_script() -> None:
+    html = '<html><head><script src="https://cdn.tailwindcss.com"></script></head><body></body></html>'
+    tags = '<script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>\n<script src="https://cdn.example/b.js"></script>'
+
+    injected = HTMLGenerator._inject_framework_tags(html, tags)
+
+    assert injected.count("https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4") == 1
+    assert "https://cdn.tailwindcss.com" in injected
+    assert "https://cdn.example/b.js" in injected
+
+
+def test_framework_tags_treat_another_tailwind_v4_script_as_duplicate() -> None:
+    html = '<html><head><script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4.1.0"></script></head><body></body></html>'
+    tags = '<script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>\n<script src="https://cdn.example/b.js"></script>'
+
+    injected = HTMLGenerator._inject_framework_tags(html, tags)
+
+    assert injected.count("@tailwindcss/browser") == 1
+    assert "https://cdn.example/b.js" in injected
+
+
+def test_framework_tags_ignore_tailwind_preconnect_and_v2_stylesheet() -> None:
+    html = '<html><head><link rel="preconnect" href="https://cdn.tailwindcss.com"><link rel="stylesheet" href="https://unpkg.com/tailwindcss@2/dist/tailwind.min.css"></head><body></body></html>'
+    tags = '<script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>'
+
+    injected = HTMLGenerator._inject_framework_tags(html, tags)
+
+    assert injected.count("@tailwindcss/browser@4") == 1
+
+
+def test_framework_tags_inject_tailwind_when_absent() -> None:
+    html = "<html><head></head><body></body></html>"
+
+    injected = HTMLGenerator._inject_framework_tags(html, '<script src="https://cdn.tailwindcss.com"></script>')
+
+    assert injected.count("cdn.tailwindcss.com") == 1
+
+
+def test_generator_runs_stubborn_script_pass(tmp_path, monkeypatch) -> None:
+    prompt = tmp_path / "system.md"
+    prompt.write_text("Generate HTML.", encoding="utf-8")
+    seen: list = []
+
+    def stub(html, features, client, model, **kwargs):
+        seen.append((model, kwargs))
+        return html + "<!--stub-->", ["x"]
+
+    monkeypatch.setattr("wra.generator.generator.repair_stubborn_script_mixing", stub)
+    generator = HTMLGenerator(GeneratorClient(_VALID), "generator-model", FrameworkConfig(), prompt, recovery_policy=RecoveryPolicy(max_retries=1))
+
+    html = generator.generate(FeatureModel(), make_spec())
+
+    assert seen and seen[0][0] == "generator-model"
+    assert "<!--stub-->" in html

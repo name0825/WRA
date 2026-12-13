@@ -18,6 +18,7 @@ class HTMLRecoveryError(str, Enum):
     TOKEN_LIMIT = "token_limit"
     STRUCTURE = "structure"
     CONTENT = "content"
+    UNSTYLED = "unstyled"
     UNKNOWN = "unknown"
 
 
@@ -97,7 +98,7 @@ def classify_validation_errors(errors: list[str]) -> HTMLRecoveryError:
 def strategy_for(error: HTMLRecoveryError) -> RecoveryStrategy:
     if error is HTMLRecoveryError.TOKEN_LIMIT:
         return RecoveryStrategy.INCREASE_CONTEXT
-    if error in {HTMLRecoveryError.STRUCTURE, HTMLRecoveryError.CONTENT}:
+    if error in {HTMLRecoveryError.STRUCTURE, HTMLRecoveryError.CONTENT, HTMLRecoveryError.UNSTYLED}:
         return RecoveryStrategy.REVISE_RESPONSE
     return RecoveryStrategy.REGENERATE
 

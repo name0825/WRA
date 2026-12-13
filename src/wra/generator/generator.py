@@ -7,6 +7,7 @@ from typing import Any
 from wra.core.models import ContentFreedom, FeatureModel, FrameworkConfig
 from wra.designer.schema import DesignSpec
 from wra.llm.client import LLMClient
+from wra.refiner.script_fallback import repair_stubborn_script_mixing
 from wra.llm.context import COMPACT_JSON, estimate_num_ctx, estimate_tokens
 from wra.core.defects import defect_history_block
 from wra.utils.placeholders import protect_features, protect_text, restore
@@ -27,6 +28,7 @@ from .overflow_repair import repair_horizontal_overflow
 from .table_wrap_repair import repair_wide_tables
 from .script_repair import repair_script_mixing
 from .skiplink_repair import repair_protruding_skip_link
+from .style_check import find_missing_stylesheet
 from .hangul_wrap import repair_hangul_heading_wrap
 from .squeeze_repair import repair_squeezed_text
 from .theme_repair import repair_overridden_root_theme
@@ -94,6 +96,7 @@ class HTMLGenerator:
         base_num_ctx = estimate_num_ctx(original_prompt, self._recovery_policy.initial_num_ctx, self._recovery_policy.max_num_ctx, ceiling=self._recovery_policy.ceiling_num_ctx, headroom_tokens=self._recovery_policy.output_headroom_tokens)
         num_ctx = base_num_ctx
         last_error = None
+        first_valid_html = None
 
         for attempt in range(self._recovery_policy.max_retries + 1):
             num_ctx = estimate_num_ctx(prompt, num_ctx, self._recovery_policy.max_num_ctx, ceiling=None, headroom_tokens=self._recovery_policy.output_headroom_tokens)
@@ -151,6 +154,9 @@ class HTMLGenerator:
                 html, script_rewrites = _guarded(repair_script_mixing, html, features, self._llm_client, selected_model, think=selected_think, timeout=selected_timeout)
                 if script_rewrites:
                     logger.info("Repaired script-mixing tokens: %s", script_rewrites)
+                html, stubborn_rewrites = _guarded(repair_stubborn_script_mixing, html, features, self._llm_client, selected_model, think=selected_think, timeout=selected_timeout)
+                if stubborn_rewrites:
+                    logger.info("Repaired stubborn script-mixing tokens: %s", stubborn_rewrites)
                 html, record_repairs = _guarded(sync_brief_records, html, features.records, self._content_freedom)
                 if record_repairs:
                     logger.info("Synced brief records: %s", record_repairs)
@@ -197,12 +203,19 @@ class HTMLGenerator:
                 if contrast_repairs:
                     logger.info("Repaired low contrast: %s", contrast_repairs)
                 validation = validate_html(html, features, content_freedom=self._content_freedom)
-                if validation.valid:
+                style_errors = find_missing_stylesheet(html) if validation.valid and attempt < self._recovery_policy.max_retries else []
+                if validation.valid and not style_errors:
                     logger.info("HTML generation validated successfully: chars=%d", len(html))
                     return html
-                error = classify_validation_errors(validation.errors)
-                last_error = "; ".join(validation.errors)
-                logger.warning("Generated HTML validation failed: type=%s errors=%s", error.value, validation.errors)
+                if style_errors:
+                    first_valid_html = first_valid_html or html
+                    error = HTMLRecoveryError.UNSTYLED
+                    errors = style_errors
+                else:
+                    error = classify_validation_errors(validation.errors)
+                    errors = validation.errors
+                last_error = "; ".join(errors)
+                logger.warning("Generated HTML validation failed: type=%s errors=%s", error.value, errors)
                 if attempt >= self._recovery_policy.max_retries:
                     if error is HTMLRecoveryError.STRUCTURE:
                         repaired_html = repair_structure(html)
@@ -212,7 +225,7 @@ class HTMLGenerator:
                             return repaired_html
                     break
                 strategy = strategy_for(error)
-                prompt = build_recovery_prompt(original_prompt, previous_response, error, validation.errors, revision_template)
+                prompt = build_recovery_prompt(original_prompt, previous_response, error, errors, revision_template)
                 if strategy is RecoveryStrategy.INCREASE_CONTEXT:
                     next_num_ctx = max(num_ctx, self._recovery_policy.num_ctx_for_attempt(attempt + 2, base_num_ctx))
                     logger.info("HTML Generator recovery: increasing num_ctx %d -> %d", num_ctx, next_num_ctx)
@@ -235,6 +248,9 @@ class HTMLGenerator:
                     num_ctx = next_num_ctx
                 prompt = build_recovery_prompt(original_prompt, previous_response, error, [str(exc)], revision_template)
 
+        if first_valid_html:
+            logger.warning("HTML generation exhausted retries; returning the first valid but unstyled HTML: %s", last_error or "unknown error")
+            return first_valid_html
         logger.error("HTML generation exhausted retries: %s", last_error or "unknown error")
         raise GeneratorError(f"HTML generation failed after {self._recovery_policy.max_retries + 1} attempts" + (f": {last_error}" if last_error else ""))
 
@@ -396,8 +412,24 @@ class HTMLGenerator:
         head_close = find_head_close(html)
         if head_close is None:
             raise GeneratorError("Generated HTML does not contain a closing </head> tag")
-        stylesheet_tags = "\n".join(tag for tag in cdn_tags.splitlines() if tag.startswith("<link"))
-        other_tags = "\n".join(tag for tag in cdn_tags.splitlines() if not tag.startswith("<link"))
+        visible = re.sub(r"<!--.*?-->", "", html, flags=re.DOTALL)
+        existing_scripts = [m.group(1) for m in re.finditer(r"""<script\b[^>]*?\bsrc\s*=\s*["']([^"']+)["']""", visible, flags=re.IGNORECASE)]
+        existing_styles = [m.group(1) for m in re.finditer(r"""<link\b(?=[^>]*\brel\s*=\s*["']?stylesheet)[^>]*?\bhref\s*=\s*["']([^"']+)["']""", visible, flags=re.IGNORECASE)]
+        tailwind_v4 = re.compile(r"cdn\.jsdelivr\.net/npm/@tailwindcss/browser@4", flags=re.IGNORECASE)
+        existing_tailwind_v4 = any(tailwind_v4.search(url) for url in existing_scripts)
+
+        def is_duplicate(tag: str) -> bool:
+            match = re.search(r"""\b(?:src|href)\s*=\s*["']([^"']+)["']""", tag, flags=re.IGNORECASE)
+            if match is None:
+                return False
+            url = match.group(1)
+            if tag.startswith("<script"):
+                return url in existing_scripts or (existing_tailwind_v4 and tailwind_v4.search(url) is not None)
+            return url in existing_styles
+
+        tags = [tag for tag in cdn_tags.splitlines() if not is_duplicate(tag)]
+        stylesheet_tags = "\n".join(tag for tag in tags if tag.startswith("<link"))
+        other_tags = "\n".join(tag for tag in tags if not tag.startswith("<link"))
         if other_tags:
             html = f"{html[:head_close]}{other_tags}\n{html[head_close:]}"
         if stylesheet_tags:

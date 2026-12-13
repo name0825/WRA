@@ -384,7 +384,7 @@ def _text_generator(tmp_path: Path, html: str, freedom: str = "high") -> HTMLGen
     return HTMLGenerator(FakeLLMClient(html), "generator-model", FrameworkConfig(), prompt, content_freedom=freedom)
 
 
-FULL_HEAD = '<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"></head>'
+FULL_HEAD = '<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><style>p{color:#000}</style></head>'
 LOSSY = f"<!DOCTYPE html><html lang=\"ko\">{FULL_HEAD}<body><main><h1>X</h1></main></body></html>"
 
 

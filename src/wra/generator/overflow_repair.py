@@ -50,7 +50,10 @@ _SELECTOR_HELPERS = """  function selectorFor(el) {
 #   reveal       -- translated horizontally while not yet revealed (opacity < 1)
 #   gutter       -- negative horizontal margins the parent's padding doesn't absorb
 #   navwrap      -- in-flow flex row with nowrap whose children don't fit (the
-#                   offender's ancestor, or the overflowing row inside it)
+#                   offender's ancestor, or the overflowing row inside it);
+#                   `rows` lists the target/inner selectors whose children are
+#                   percentage-sized side-by-side columns summing past the row,
+#                   which are shrunk before they are wrapped
 #   gridcollapse -- grid with multiple explicit columns whose tracks don't fit
 #   unscale      -- scaled up by its own transform with an untransformed box that
 #                   fits the viewport
@@ -115,6 +118,37 @@ __SELECTOR_HELPERS__
       return node;
     }
     return null;
+  }
+  function sideBySide(node) {
+    const kids = [...node.children].filter(k => {
+      const s = getComputedStyle(k);
+      return s.display !== 'none' && s.position !== 'absolute' && s.position !== 'fixed';
+    });
+    if (kids.length < 2) return false;
+    const s = getComputedStyle(node);
+    const content = node.clientWidth - (parseFloat(s.paddingLeft) || 0) - (parseFloat(s.paddingRight) || 0);
+    if (!(content > 0)) return false;
+    const saved = [node, ...kids].map(n => n.getAttribute('style'));
+    for (const k of kids) {
+      k.style.setProperty('flex-grow', '0', 'important');
+      k.style.setProperty('flex-shrink', '0', 'important');
+      k.style.setProperty('min-width', '0', 'important');
+      k.style.setProperty('max-width', 'none', 'important');
+    }
+    node.style.setProperty('box-sizing', 'content-box', 'important');
+    node.style.setProperty('max-width', 'none', 'important');
+    const widthsAt = width => {
+      node.style.setProperty('width', `${width}px`, 'important');
+      return kids.map(k => k.getBoundingClientRect().width);
+    };
+    const full = widthsAt(content);
+    const half = widthsAt(content / 2);
+    [node, ...kids].forEach((n, i) => saved[i] === null ? n.removeAttribute('style') : n.setAttribute('style', saved[i]));
+    const scaled = full.filter((w, i) => w > 1 && Math.abs(half[i] - w / 2) <= Math.max(2, w * 0.1));
+    return scaled.length > 1 && scaled.reduce((a, b) => a + b, 0) + (parseFloat(s.columnGap) || 0) * (scaled.length - 1) > content + 1;
+  }
+  function rowSelectors(pairs) {
+    return pairs.filter(([node, selector]) => node && selector && sideBySide(node)).map(([, selector]) => selector);
   }
   function flexNowrapInside(el) {
     const found = [];
@@ -224,7 +258,7 @@ __SELECTOR_HELPERS__
     const innerFlex = flexNowrapInside(el);
     const target = flexContainer && uniqueSelector(flexContainer);
     const inner = innerFlex && innerFlex !== flexContainer && uniqueSelector(innerFlex);
-    if (target || inner) return { type: 'navwrap', label, target: target || inner, inner: target && inner ? inner : null };
+    if (target || inner) return { type: 'navwrap', label, target: target || inner, inner: target && inner ? inner : null, rows: rowSelectors([[flexContainer, target], [innerFlex, inner]]) };
     const gridCandidate = gridCollapseCandidate(el, label);
     if (gridCandidate) return gridCandidate;
     const scaled = style.transform.match(/^matrix\\(([^)]+)\\)$/);
@@ -239,7 +273,7 @@ __SELECTOR_HELPERS__
       }
     }
     const positional = rect.right - vw > 1 && flexContainer && positionalSelector(flexContainer);
-    if (positional) return { type: 'navwrap', label, target: positional, inner: null };
+    if (positional) return { type: 'navwrap', label, target: positional, inner: null, rows: rowSelectors([[flexContainer, positional]]) };
     const tableTarget = el.tagName === 'TABLE' && rect.right - vw > 1 && uniqueSelector(el);
     if (tableTarget) return { type: 'table', label, target: tableTarget };
     return shrinkCandidate(el, rect, style, label);
@@ -473,8 +507,9 @@ def _collect(snapshots: dict[int, dict]) -> list[dict]:
                 candidate["right"] = max(candidate["right"], found["right"])
             elif found["type"] == "offcanvas" and not candidate.get("clip"):
                 candidate["clip"] = found.get("clip")
-            elif found["type"] == "navwrap" and not candidate.get("inner"):
-                candidate["inner"] = found.get("inner")
+            elif found["type"] == "navwrap":
+                candidate["inner"] = candidate.get("inner") or found.get("inner")
+                candidate["rows"] = sorted({*candidate.get("rows", []), *found.get("rows", [])})
             elif found["type"] == "gridcollapse" and candidate.get("tracks") and len(found.get("tracks") or []) != len(candidate["tracks"]):
                 candidate["tracks"] = None
     return list(candidates.values())
@@ -497,7 +532,9 @@ def _options(candidate: dict) -> list[tuple[str, str | None, bool, str | None]]:
     if candidate["type"] == "navwrap":
         rules = [f"{selector} {{ flex-wrap: wrap !important; max-width: 100% !important; }}" for selector in (candidate.get("inner"), target) if selector]
         combined = [" ".join(rules)] if len(rules) > 1 else []
-        return [(css, None, False, None) for css in [*rules, *combined]]
+        shrinks = [f"{selector} > * {{ min-width: 0 !important; flex-shrink: 1 !important; }}" for selector in (candidate.get("inner"), target) if selector in candidate.get("rows", [])]
+        shrunk = [" ".join(shrinks)] if len(shrinks) > 1 else []
+        return [(css, None, False, None) for css in [*shrinks, *shrunk, *rules, *combined]]
     if candidate["type"] == "gridcollapse":
         up = candidate.get("up")
         options = [(_collapse(target), None, False, None)]
