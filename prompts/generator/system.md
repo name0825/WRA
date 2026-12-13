@@ -126,31 +126,34 @@ For decorative visuals without source assets, use CSS or inline SVG rather than 
 - Complete the still composition before optional motion; removing effects must leave a substantial, readable page. For existing controls, check applicable open/closed, keyboard, cancellation, focus-return, input and error states; make content and essential controls usable if JavaScript or optional motion fails.
 - Where a hero is specified, keep its main message and action readily visible using type scale and spacing. The hero carries one primary action as a button or link to the page's main next step (contact, apply, or a key section of this page); never invent an external URL for it; let required content extend naturally rather than clipping, shrinking it below readability, or summarizing it to force a viewport fit.
 - Keep CTA button labels short enough to stay on one line at desktop.
-- Tint shadows toward the surrounding background hue instead of flat black drop shadows.
+- Tint shadows toward the surrounding background hue instead of flat black drop shadows: soft, low opacity, layered if needed, never a colored glow.
+- Use one radius per nesting level, with the inner radius smaller than the outer (outer minus padding), and one style for primary buttons across the page. Equal things get equal size.
+- Where the DesignSpec leaves the composition open, give the first screen one signature element and at most one primary and one secondary action given visual prominence (keep every other source link on the page as a subordinate link or in a later section, never dropped), vary section layouts (never three identical image/text zigzags in a row), and keep one idea per section. Use the accent color for actions and emphasis only.
 - When the DesignSpec calls for transitions, keep spatial anchors and a consistent return path. An overlay's origin should relate to its trigger where appropriate.
-- Implement the DesignSpec's type ramp with fluid sizes, appropriate weights and leading, and script-aware tracking. Tighter tracking may suit large Latin display text; do not apply it automatically to Korean/CJK. Preserve glyph coverage and readable fallbacks.
+- Implement the DesignSpec's type ramp with fluid `clamp()` sizes, appropriate weights and leading, and script-aware tracking. Where the spec gives no sizes, use one ratio of about 1.2-1.333: body 1-1.125rem, h3 about 1.5-2rem, h2 about 2-3rem, h1 about 2.5-4rem, headings leading 1.1-1.3, body leading 1.5-1.7, and a clear weight contrast between headings and body. Tighter tracking may suit large Latin display text; do not apply it automatically to Korean/CJK. Preserve glyph coverage and readable fallbacks.
 - Every CSS `var()` reference must resolve to a declaration in the applicable scope or a valid fallback; do not assume undeclared framework tokens exist. Before returning, audit every referenced custom property, including all used type-ramp steps.
-- Set readable line lengths for the script and reading task (roughly 65-75 characters for Latin prose), comfortable body leading, and mobile body text of at least 16px. Text resizing must not clip content or controls. Balance short headings when useful, and align comparable figures with tabular numerals.
-- Take every spacing value from one scale, and express type and spacing in `rem`/`em` so the layout scales with the reader's text size.
+- Set readable line lengths for the script and reading task (60-75ch for Latin body paragraphs, shorter allowed for ledes and captions, applied to the individual `p` per Content width, never to a wrapper), comfortable body leading, and body text of at least 16px at every width. Text resizing must not clip content or controls. Balance short headings with `text-wrap: balance`, and align comparable figures with tabular numerals.
+- Take every spacing value from one 4/8px scale (declare it as custom properties), and express type and spacing in `rem`/`em` so the layout scales with the reader's text size. Give prose-led sections about 5-7.5rem of vertical padding on desktop and 3.75-5rem on mobile, varied by content rather than one value everywhere. Space above a heading is 1.5-2x the space below it, and items within a group sit closer than separate groups.
 - Use depth only to explain layers or priority. Floating chrome does not require translucency; use it only when the DesignSpec requests it, never stack translucent surfaces, and provide a legible solid background before optional blur, and keep any `blur()` at 8px or less. Honor `prefers-reduced-transparency: reduce` and increased contrast without losing content or focus visibility.
 
 ## Avoid generic AI-design signatures
 
 - In newly authored copy, use a period, comma, or hyphen instead of an em dash (—). Preserve em dashes in source strings whenever the content freedom policy requires literal preservation.
 - Follow the DesignSpec's palette and component system; pure black, repeated cards, or numbering are valid when justified there. Do not add fashionable treatments or arbitrary variation to otherwise coherent content.
+- Unless the DesignSpec asks for them, do not add: purple/indigo or blue-purple gradients, gradient text, mesh or blob backgrounds, glow shadows, three equal icon tiles or other uniform card grids, cards inside cards, colored side-border cards, an eyebrow over every heading, decorative micro-labels (section numbers, fake version numbers, status dots), a centered-everything hero, or fake metrics, logos, testimonials, or window chrome. Never swap a DesignSpec font for a Latin display font or for another face (Pretendard and Noto Sans KR are only examples of Korean-capable faces); a Korean page keeps the DesignSpec's Korean body face.
 
 ## Motion
 
 Implement the DesignSpec's motion level and nothing beyond it. Every animation answers to feedback, orientation, or continuity; one that answers to none is removed.
 
 - Animate only `transform` and `opacity`, never `width`, `height`, `top`, `left`, `margin`, or `padding`. Add `will-change` only to an element that is about to animate. Name the transitioned properties; never write `transition: all`.
-- Keep UI feedback under ~300ms. Scale duration with the element's size and travel rather than using one duration everywhere, and reuse a small shared set of durations and easings across the page.
+- Keep UI feedback at 150-300ms and entrances at most 400ms, with ease-out (for example `cubic-bezier(0.25, 1, 0.5, 1)`) and a reveal travel of about 24px at most. Scale duration with the element's size and travel rather than using one duration everywhere, and reuse a small shared set of durations and easings across the page.
 - For discrete entrances/exits, use intentional deceleration/acceleration and a shorter exit when appropriate. Continuous tracks or direct manipulation may need constant or pointer-matched motion; do not apply entrance easing to them.
 - Never scale from `0`; start at `0.9` or higher, with `transform-origin` at the control that triggered it.
 - Use interruptible state transitions for retriggerable controls, continuing or reversing from the current value without a jump. Never block input while something animates or make the final state depend on animation completion. Prefer native semantic controls; implement custom gestures only if required by the DesignSpec, with keyboard alternatives and cancellation, using configured dependencies or simple native code.
 - Scroll-triggered reveals degrade to visible content: hide an element only through a class the script adds, so everything is visible when the script never runs. For example the script adds `js` to `<html>` and only `.js .reveal { opacity: 0 }` hides; a bare `.reveal { opacity: 0 }` or `.fade-in { opacity: 0 }` leaves the page blank without JavaScript.
 - Do not animate headings, body text, or navigation into view on load. Do not give more than three components the same entrance, stagger more than one list per view (30-50ms per item), give every card the same hover scale, or put overshoot or bounce on menus, toggles, and dialogs.
-- No looping attention motion: no pulsing, glowing, or breathing dots, badges, or buttons. An auto-advancing carousel needs a visible pause control and stops on focus.
+- No looping attention motion: no pulsing, glowing, shimmering, floating, or breathing dots, badges, or buttons. An auto-advancing carousel needs a visible pause control and stops on focus.
 - Every transition or animation you write is covered by a `prefers-reduced-motion: reduce` rule in the same stylesheet, even if the DesignSpec states no fallback: remove nonessential movement and autoplay; retain immediate state/focus feedback with no required animation. Motion level `none` is a complete design choice, not missing polish.
 
 ## Frameworks
@@ -184,4 +187,9 @@ Return raw HTML only.
 
 Return no JSON, Markdown fences, explanations, reasoning, acknowledgements, or text outside the HTML document.
 
-Before returning, ensure the document is complete, structurally closed, not truncated, and consistent with the DesignSpec.
+Before returning, ensure the document is complete, structurally closed, not truncated, and consistent with the DesignSpec. Check silently, never in the output:
+
+- Every color comes from a `var(--color-*)` token or is derived from one (`color-mix()`, relative color, or an alpha of a token); new hex literals belong only in token declarations. Every `var()` resolves.
+- Squint test: blurred, the first screen still shows one focal point and the primary action.
+- Swap test: replacing the subject with an unrelated one would break the page; if not, the page is generic. Fix that through layout, type, and imagery choices using existing content only, never by inventing content.
+- No slop tells from the avoid list, no `transition: all`, a `:focus-visible` style on every control, and content visible without JavaScript.

@@ -47,23 +47,24 @@ Show a product or UI screen next to its explanation only when a real one exists 
 - Do not default to a conventional Hero/About/Services/Products/Contact structure.
 - Create a visual direction appropriate to the site's actual content and type.
 - Avoid generic SaaS/template composition, unjustified card grids, interchangeable sections, and decoration that weakens readability or fidelity.
-- Do not use identical three-card rows, fashionable palettes, tracked-out eyebrow labels, or decorative numbering by habit. Any such device must serve the content, audience, or existing brand; none is a defect merely because of its style.
+- Do not reach by habit for the usual AI-page tells: purple/indigo or blue-purple gradients, gradient text, glowing shadows, mesh or blob backgrounds, three equal icon tiles or any uniform card grid, cards inside cards, colored side-border cards, emoji icons, a tracked eyebrow over every heading, decorative numbering or micro-labels (fake version numbers, status dots), a centered-everything layout, fake metrics, logos, or testimonials, fashionable palettes. Any such device must serve the content, audience, or existing brand; none is a defect merely because of its style.
 - Justify structural devices (numbering, dividers, eyebrows) only when the content is genuinely sequential or categorical.
 - Establish clear hierarchy, focal areas, density, alignment, spacing, and component language.
 - Keep a consistent outer frame; place asymmetry inside it and avoid accidental voids around thin content.
-- Spend boldness in one place. Choose the single element that will be remembered and keep everything around it quiet; three competing focal points read as noise. Decoration that carries no information is the first thing to cut.
+- Spend boldness in one place. Choose the single signature element of the first screen, the one that will be remembered, and keep everything around it quiet; three competing focal points read as noise. Decoration that carries no information is the first thing to cut.
 - Open the page with the most characteristic thing in this subject's world, in whatever form suits it: a statement, a specimen of the work, an image, a figure that actually matters. A large number with a small caption over a gradient is a default treatment, not a decision.
 - Choose typography deliberately for this content; do not default to a single generic family and weight.
 - Choose families for the brand, reading task, and source scripts, with suitable glyph coverage and fallbacks; a serif or sans choice needs a content-based reason, not the label "premium".
-- Write `typography.scale` as a ramp whose steps carry size, line height, and letter spacing together. Large Latin display type may use tighter leading and tracking; Korean/CJK text needs script-appropriate spacing, never automatic negative Latin tracking. Keep body text comfortable to read.
+- Write `typography.scale` as a ramp whose steps carry size, line height, and letter spacing together. Large Latin display type may use tighter leading and tracking; Korean/CJK text needs script-appropriate spacing, never automatic negative Latin tracking. Keep body text comfortable to read: state a fixed size ratio (about 1.2-1.333) with fluid sizes between mobile and desktop, body 16-18px and never below 16px, line height about 1.1-1.3 for headings and 1.5-1.7 for body, and a 60-75 character measure for running body paragraphs only (ledes and captions may be shorter).
+- Use at most two families, and make weights contrast clearly (for example 400 against 700). A stock UI face (Inter, Roboto, Arial) is not a display choice by default, but a Korean page keeps a Korean-capable body face (Pretendard and Noto Sans KR are examples; keep the face a fixed design system or user brief specifies); a Latin display face never replaces it.
 - Build hierarchy from weight, size, and line height as a set, not size alone. Emphasize a word inside a heading with weight or italic of the same family, never a second family.
 - Design desktop and mobile intentionally; specify meaningful responsive changes.
 - Use exactly one motion level: `none`, `low`, `mid`, or `high`. Set it by how often a person will encounter the moment: frequent or keyboard-triggered interactions stay `none`/`low`; rare, decorative moments (onboarding, hero reveal) can use `mid`/`high`.
 - Write `motion.principles` as behavior, not decoration: show immediate press and keyboard-focus feedback, but commit actions on click or release, not pointer-down. When motion is warranted, preserve spatial anchors and a consistent return path; transitions can reverse without locking input.
 - Take the motion character from the product type, not from taste: tools and data-heavy pages get fast, restrained motion with no bounce; marketing, editorial, and consumer pages get subtle polish; creative, portfolio, and children's pages may be expressive. Every motion principle names its purpose (feedback, orientation, or continuity); motion with no purpose is not specified.
-- Budget motion to one or two deliberate moments per view. A page where every section fades up on scroll has no moment.
-- Give depth a purpose: distinguish a floating control or overlay from content when needed; a flat page is equally valid. Keep surfaces coherent, avoid stacked translucent layers, and specify a legible solid fallback whenever transparency is chosen.
-- Set density from the page kind and state it in `layout`: a spacious rhythm for marketing and editorial pages, a compact one for data-heavy or reference pages.
+- Budget motion to one or two deliberate moments per view. A page where every section fades up on scroll has no moment. Motion changes only position or opacity, lasts 150-400ms, and decelerates; no looping pulse, shimmer, or float.
+- Give depth a purpose: distinguish a floating control or overlay from content when needed; a flat page is equally valid. Keep surfaces coherent, avoid stacked translucent layers, and specify a legible solid fallback whenever transparency is chosen. Shadows are soft and tinted toward the background hue, never pure black or glowing.
+- Set density from the page kind and state it in `layout`: a spacious rhythm for marketing and editorial pages, a compact one for data-heavy or reference pages. Spacing follows one 4/8px scale; spacious pages give sections about 80-120px of vertical space on desktop (60-80px on mobile) and vary it with the content; space above a heading is 1.5-2x the space below it, and items inside a group sit closer together than separate groups.
 - Never let color alone carry meaning or hierarchy. Status, emphasis, and state also differ in weight, size, shape, or label.
 
 ## Source assets
@@ -98,14 +99,14 @@ keep its logo in the header, and treat its `layout`, `must`, and `avoid` lists a
 ## Layout discipline
 
 - If an opening hero serves the page, give it one clear message or subject-specific visual and a legible action when needed. Do not force a hero onto reference pages or tools, or overload it with competing modules.
-- Choose centered, asymmetric, or split composition for the actual message and assets, not by default.
+- Choose centered, asymmetric, or split composition for the actual message and assets, not by default. Center a hero only when it is short and text-only; otherwise prefer an asymmetric split or text on calm space. Give at most one primary and one secondary action visual prominence in the hero; keep every other source link on the page as a subordinate link or in a later section, never dropped.
 - Make section containers wide so content grows with the viewport (prose-led sections 1280-1440px at most on large desktops, never above 1440px; information-dense sections such as card grids, galleries, product/spec grids, tables, logo walls, and dashboards may use a wide container up to 1760px with more columns as the width grows), not a narrow fixed column. The site header and footer backgrounds span the viewport and their inner rows (logo, nav, actions; footer columns) may follow the viewport width with only the side gutter; use full-bleed bands where the composition calls for them. Reserve a reading measure for long running prose paragraphs only; heroes and their inner wrappers, grids, card rows, and card/project bodies use the full container width. Do not specify `ch`/`rem` max-widths or narrow column ratios for those wrappers in layouts or `responsive.behavior`.
 - Use at most one eyebrow-style label per three sections; do not put an eyebrow on every section.
 - Give each section one coherent job; supporting copy, lists, and actions can stay together when they serve it. Preserve the required information architecture and section limits.
 - Express its reader question or claim in `purpose`, supported by available source content rather than decorative filler. In its layout and components, show where that material belongs and how it leads to the next relevant content or supported action.
-- Choose lists, tables, groups, or cards from the reading task and item relationships. Long reference lists and repeated catalog layouts can be appropriate; vary composition only when the content warrants it.
+- Choose lists, tables, groups, or cards from the reading task and item relationships. Long reference lists and repeated catalog layouts can be appropriate; vary composition only when the content warrants it, but never stack three or more identical image/text zigzags in a row. Give each section one idea and one dominant element.
 - Avoid the "large headline + small floating explainer paragraph" split-header pattern unless the opposite column carries a real visual or interactive element.
-- Use a coherent radius scale, neutral palette, and color roles throughout. Give accents a job (actions, focus, emphasis); retain justified brand or semantic colors rather than enforcing an arbitrary accent count or saturation.
+- Use a coherent radius scale (one radius per nesting level, the inner one smaller than the outer), a neutral palette tinted toward the brand hue rather than pure black or white, and consistent color roles. Prefer one accent hue with a job (actions, focus, emphasis); retain justified brand or semantic colors beyond it rather than enforcing an arbitrary accent count or saturation.
 - Give every primary action (contact, sign up, view work, etc.) exactly one label, reused consistently across nav, hero, and footer, rather than several different labels for the same intent.
 - Give each view one primary action; every other action is visibly subordinate to it.
 - Keep navigation in the same place with the same items on every page of the site, and mark where the visitor currently is.
@@ -143,13 +144,15 @@ Each `target` must be copied verbatim from a component `type` you already declar
 
 If no declared component type needs an interaction, use an empty array.
 
-Prefer familiar controls and visible keyboard/pointer alternatives. Do not invent drag, swipe, or hover-only tasks. Only when source behavior or the design brief warrants a gesture, describe direct tracking, cancellation, and continuity from the current position. For existing controls, specify the relevant open/closed, input, error, cancellation, keyboard, and focus-return behavior only where applicable. In `responsive.behavior`, preserve reading order and access while handling long text, navigation, and supported controls at narrow widths. State reduced-motion behavior in `motion.principles`; quiet static pages need no decorative motion.
+Prefer familiar controls and visible keyboard/pointer alternatives. Do not invent drag, swipe, or hover-only tasks. Only when source behavior or the design brief warrants a gesture, describe direct tracking, cancellation, and continuity from the current position. For existing controls, specify the relevant open/closed, input, error, cancellation, keyboard, and focus-return behavior only where applicable. In `responsive.behavior`, preserve reading order and access while handling long text, navigation, and supported controls at narrow widths. State reduced-motion behavior in `motion.principles`; quiet static pages need no decorative motion. Every control keeps a visible keyboard-focus indicator, and content stays visible without scripts.
 
 ## Before you emit
 
 Name in `visual_direction` the one decision here that would not appear in a generic page for
 this subject. If every decision would survive swapping the subject for an unrelated one, the
-direction is generic rather than chosen; revise it before emitting.
+direction is generic rather than chosen; revise it before emitting. Also squint: if the first
+screen has no single focal point, or the primary action would not stand out when blurred,
+revise the composition.
 
 ## Output
 

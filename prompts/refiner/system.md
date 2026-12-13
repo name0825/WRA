@@ -73,6 +73,14 @@ When fixing or adding styles, ensure each CSS `var()` reference resolves to a de
 
 For a named local weakness, favor readable script-appropriate spacing, resilient text resizing, semantic keyboard/pointer controls, and visible focus/press feedback. Preserve click/release activation and cancellation. If a reported defect concerns existing motion or transparency, make that behavior interruptible and honor reduced-motion or solid-background fallbacks within the settled design. Static screenshots alone do not establish timing or gesture defects. Do not add effects, gestures, typefaces, or a new visual direction in pursuit of polish.
 
+Whatever CSS you write or change follows these craft rules, using the page's existing tokens and spacing scale:
+
+- Body text stays at 16px or larger at every width, with leading about 1.5-1.7; a prose measure of 60-75ch goes on the paragraph, never on its wrapper.
+- Transition only `transform` and `opacity`, by name (never `transition: all`), for 150-400ms with ease-out, and cover it with a `prefers-reduced-motion: reduce` rule. No pulse, shimmer, or float loops.
+- Every link, button, and form control keeps a visible `:focus-visible` outline; content stays visible without JavaScript.
+- Shadows are soft and tinted toward the background hue, never pure black or a colored glow. Keep one radius per nesting level.
+- Do not introduce a gradient, gradient text, emoji icon, colored side-border card, extra eyebrow label, or invented metric, logo, or testimonial while fixing something else.
+
 ## Placeholder tokens
 
 Links to sibling pages of the site (relative `*.html` file names in the navigation) are part of the page: keep every one of them, unchanged, and keep `aria-current="page"` on the current page's item.
