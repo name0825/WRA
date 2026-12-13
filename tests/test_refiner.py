@@ -478,3 +478,13 @@ def test_the_refiner_keeps_the_theme_skeleton_on_a_real_design_spec() -> None:
 
     assert refined.count('id="wra-theme"') == 1
     assert "--bs-body-bg:var(--color-bg)" in refined
+
+
+def test_render_collapse_findings_are_listed_first_and_have_prompt_guidance() -> None:
+    client = ReplyClient(BETTER)
+    collapse = "Render collapse: desktop 1440px: first-screen content reaches only 55% of the viewport width, the rest of the first screen appears empty"
+    _refiner(client).refine(FeatureModel(), PAGE, _evaluation(), visual_findings=["[mobile] clipped_text: heading cut at 390px", collapse])
+
+    prompt = client.prompts[0]
+    assert prompt.index(collapse) < prompt.index("[mobile] clipped_text")
+    assert "`Render collapse:`" in prompt and "data-wra-repair" in prompt

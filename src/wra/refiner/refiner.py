@@ -17,6 +17,7 @@ from wra.generator.edge_repair import repair_edge_hugging_text
 from wra.generator.overflow_repair import repair_horizontal_overflow
 from wra.generator.table_wrap_repair import repair_wide_tables
 from wra.generator.script_repair import repair_script_mixing
+from .script_fallback import repair_stubborn_script_mixing
 from wra.generator.skiplink_repair import repair_protruding_skip_link
 from wra.generator.theme_repair import repair_overridden_root_theme
 from wra.generator.theme_tokens import ensure_theme_skeleton
@@ -27,6 +28,7 @@ from wra.utils.placeholders import protect_features, protect_text, restore
 from wra.validator.anchors import repair_broken_anchors, repair_doubled_url_schemes
 from wra.validator.tokens import repair_corrupted_tokens, repair_dropped_numerals, repair_translated_proper_nouns
 from wra.validator.html import validate_html
+from wra.validator.visual import RENDER_COLLAPSE_PREFIX
 from wra.validator.language import output_language_rule
 
 logger = logging.getLogger(__name__)
@@ -44,6 +46,8 @@ class RefinerError(ValueError):
 
 
 def _visual_rank(finding: str) -> int:
+    if finding.startswith(RENDER_COLLAPSE_PREFIX):
+        return -1
     match = _VISUAL_KIND_RE.search(finding)
     kind = match.group(1) if match else ""
     return _VISUAL_KIND_ORDER.index(kind) if kind in _VISUAL_KIND_ORDER else len(_VISUAL_KIND_ORDER)
@@ -134,6 +138,9 @@ class HTMLRefiner:
                 refined, script_rewrites = repair_script_mixing(refined, features, self._llm_client, selected_model, think=selected_think, timeout=selected_timeout)
                 if script_rewrites:
                     logger.info("Repaired script-mixing tokens: %s", script_rewrites)
+                refined, stubborn_rewrites = repair_stubborn_script_mixing(refined, features, self._llm_client, selected_model, think=selected_think, timeout=selected_timeout)
+                if stubborn_rewrites:
+                    logger.info("Repaired stubborn script-mixing tokens: %s", stubborn_rewrites)
                 refined, record_repairs = sync_brief_records(refined, features.records, self._content_freedom)
                 if record_repairs:
                     logger.info("Synced brief records: %s", record_repairs)
