@@ -112,11 +112,17 @@ _PATH_SETTINGS = (
     (LoggingConfig, "logging", "directory", "logging.directory"),
     (ViewerConfig, "viewer", "output_root", "viewer.output_root"),
 )
+_PROTECTED_CODE_DIRS = ("src", "prompts", "scripts", "tests")
+
+
+def _overlaps(first: Path, second: Path) -> bool:
+    return first == second or first in second.parents or second in first.parents
 
 
 def _validate_path_settings(raw: dict) -> None:
     repo_root = CONFIG_DIR.resolve().parent
     config_dir = CONFIG_DIR.resolve()
+    code_dirs = tuple((repo_root / name).resolve() for name in _PROTECTED_CODE_DIRS)
     for model_cls, section, key, label in _PATH_SETTINGS:
         value = getattr(model_cls.model_validate(raw.get(section) or {}), key)
         # Relative to the repository root, the same base a relative CONFIG_DIR
@@ -124,10 +130,24 @@ def _validate_path_settings(raw: dict) -> None:
         # coincide when nothing has pointed CONFIG_DIR elsewhere.
         resolved = (repo_root / value).resolve()
         outside_repo = resolved != repo_root and repo_root not in resolved.parents
-        overlaps_config = resolved == config_dir or resolved in config_dir.parents or config_dir in resolved.parents
+        overlaps_config = _overlaps(resolved, config_dir)
+        overlaps_code = any(_overlaps(resolved, protected) for protected in code_dirs)
         hidden = any(part.startswith(".") for part in resolved.relative_to(repo_root).parts) if not outside_repo else False
-        if outside_repo or overlaps_config or hidden:
-            raise ValueError(f"{label} 는 저장소 안, config 디렉터리 밖의 경로여야 하며 점(.)으로 시작하는 디렉터리를 포함할 수 없습니다: {value}")
+        if outside_repo or overlaps_config or overlaps_code or hidden:
+            raise ValueError(f"{label} 는 저장소 안, config 및 코드 디렉터리 밖의 경로여야 하며 점(.)으로 시작하는 디렉터리를 포함할 수 없습니다: {value}")
+
+    vision_cache = InputConfig.model_validate(raw.get("input") or {}).vision.cache_directory
+    cache_resolved = (repo_root / vision_cache).resolve()
+    cache_outside = cache_resolved != repo_root and repo_root not in cache_resolved.parents
+    cache_parts = cache_resolved.relative_to(repo_root).parts if not cache_outside else ()
+    if (
+        cache_outside
+        or cache_resolved == repo_root
+        or _overlaps(cache_resolved, config_dir)
+        or any(_overlaps(cache_resolved, protected) for protected in code_dirs)
+        or ".git" in cache_parts
+    ):
+        raise ValueError(f"input.vision.cache_directory 는 저장소 안의 안전한 캐시 경로여야 합니다: {vision_cache}")
 
 
 def save(name: str, text: str) -> Path:

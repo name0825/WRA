@@ -520,9 +520,10 @@ class IterationEngine:
             site_page_iteration = output_manager.page_iteration(state.page.slug) if output_manager.site_iteration is not None else None
             chosen = state.results.get(site_page_iteration) or state.best
             if chosen is None or not chosen.validation.valid:
-                message = "No candidate passed visual inspection" if state.last.visual_check_failed else "No candidate passed HTML validation"
-                self.failed_pages[state.page.slug] = message
-                output_manager.record_failure(state.page.slug, message)
+                if state.page.slug not in self.failed_pages:
+                    message = "No candidate passed visual inspection" if state.last.visual_check_failed else "No candidate passed HTML validation"
+                    self.failed_pages[state.page.slug] = message
+                    output_manager.record_failure(state.page.slug, message)
                 continue
             violations = _floor_violations(chosen)
             if violations:

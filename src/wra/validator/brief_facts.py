@@ -137,7 +137,7 @@ def _list_items(brief: str) -> list[str]:
         flow = _FLOW_LIST_RE.search(line)
         if flow:
             key = line.split(":", 1)[0].strip().lower()
-            if not _is_directive(key) and not (has_sections and level < 2):
+            if not _is_directive(key) and not _is_directive(context) and not (has_sections and level < 2):
                 items.extend(member.strip() for member in flow.group(1).split(",") if member.strip())
             continue
         match = _LIST_ITEM_RE.match(line)

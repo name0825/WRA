@@ -2,6 +2,8 @@ from dataclasses import dataclass, field
 import logging
 import re
 
+from pydantic import BaseModel
+
 from wra.core.models import ContentFreedom, FeatureModel, FrameworkConfig, coverage_is_enforced
 from wra.designer.schema import DesignSpec
 
@@ -14,8 +16,8 @@ class DesignValidationResult:
     errors: list[str] = field(default_factory=list)
 
 
-_PATH_PART_RE = re.compile(r"^(?P<name>[^\[\]]+)(?P<indexes>(?:\[\d+\])*)$")
-_INDEX_RE = re.compile(r"\[(\d+)\]")
+_PATH_PART_RE = re.compile(r"^(?P<name>[^\[\]]+)(?P<indexes>(?:\[[0-9]+\])*)$")
+_INDEX_RE = re.compile(r"\[([0-9]+)\]")
 _FORM_TYPE_RE = re.compile(r"(?<![a-z])forms?(?![a-z])")
 
 
@@ -71,7 +73,7 @@ def _resolve_path(value: object, path: str) -> object | None:
         name = match.group("name")
         indexes = _INDEX_RE.findall(match.group("indexes"))
 
-        if isinstance(current, list) and name.isdigit() and not indexes:
+        if isinstance(current, list) and name.isascii() and name.isdigit() and not indexes:
             # Planners write list indexes as `media.images.0` as often as
             # `media.images[0]`; both name the same item.
             index = int(name)
@@ -80,12 +82,22 @@ def _resolve_path(value: object, path: str) -> object | None:
             current = current[index]
             continue
 
+        if name.startswith("_"):
+            return None
+
         if isinstance(current, dict):
             if name not in current:
                 return None
             current = current[name]
-        elif hasattr(current, name):
+        elif isinstance(current, BaseModel):
+            if name not in type(current).model_fields:
+                return None
             current = getattr(current, name)
+        elif hasattr(current, name):
+            attr = getattr(current, name)
+            if callable(attr):
+                return None
+            current = attr
         else:
             return None
 

@@ -882,3 +882,75 @@ def test_the_login_throttle_forgets_addresses_idle_past_the_retention() -> None:
     throttle.record_failure("3.3.3.3")
     assert set(throttle._seen) == {"2.2.2.2", "3.3.3.3"}
     assert throttle.retry_after("2.2.2.2") > 0
+
+
+def test_admin_responses_include_clickjacking_and_nosniff_headers(console) -> None:
+    client, _ = console()
+    home = client.get("/admin/", environ_overrides=LOOPBACK)
+    assert home.headers["X-Frame-Options"] == "DENY"
+    assert home.headers["Content-Security-Policy"] == "frame-ancestors 'none'"
+    assert home.headers["X-Content-Type-Options"] == "nosniff"
+
+    pw_client, _ = console(password="secret")
+    login_page = pw_client.get("/admin/login", environ_overrides=LOOPBACK)
+    assert login_page.headers["X-Frame-Options"] == "DENY"
+    assert login_page.headers["Content-Security-Policy"] == "frame-ancestors 'none'"
+    assert login_page.headers["X-Content-Type-Options"] == "nosniff"
+
+
+@pytest.mark.parametrize("value", ["src", "src/wra", "prompts", "scripts", "tests"])
+def test_a_path_setting_pointed_at_code_directories_is_refused(tmp_path: Path, monkeypatch, value: str) -> None:
+    _isolate_config(tmp_path, monkeypatch)
+    original = settings.read_text("config.yaml")
+    with pytest.raises(ValueError, match="코드 디렉터리"):
+        settings.save("config.yaml", original.replace('directory: "input"', f'directory: "{value}"'))
+    assert 'directory: "input"' in settings.read_text("config.yaml")
+
+
+@pytest.mark.parametrize("value", ["../outside", "config", "src", ".git/hooks", "."])
+def test_vision_cache_directory_rejects_unsafe_paths(tmp_path: Path, monkeypatch, value: str) -> None:
+    _isolate_config(tmp_path, monkeypatch)
+    original = settings.read_text("config.yaml")
+    with pytest.raises(ValueError, match="input.vision.cache_directory"):
+        settings.save("config.yaml", original.replace('cache_directory: ".cache/vision"', f'cache_directory: "{value}"'))
+    assert 'cache_directory: ".cache/vision"' in settings.read_text("config.yaml")
+
+
+def test_login_throttle_attempt_blocks_concurrent_bursts_atomically(console) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    throttle = security.LoginThrottle(free_attempts=5)
+    barrier = Barrier(12)
+    checks = 0
+
+    def slow_fail() -> bool:
+        nonlocal checks
+        checks += 1
+        time.sleep(0.01)
+        return False
+
+    def worker(_: int):
+        barrier.wait()
+        return throttle.attempt("1.2.3.4", slow_fail)
+
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        results = list(pool.map(worker, range(12)))
+
+    assert checks <= 6
+    assert any(wait > 0 for _, wait in results)
+
+    client, _ = console(password="secret")
+    for _ in range(6):
+        client.post("/admin/login", data={"password": "wrong"}, environ_overrides=LOOPBACK, headers=SAME_ORIGIN)
+    blocked = client.post("/admin/login", data={"password": "wrong"}, environ_overrides=LOOPBACK, headers=SAME_ORIGIN)
+    assert blocked.status_code == 429
+    assert int(blocked.headers["Retry-After"]) > 0
+
+
+def test_child_env_strips_admin_password(monkeypatch) -> None:
+    from wra.viewer.process import _child_env
+
+    monkeypatch.setenv(security.PASSWORD_ENV, "top-secret")
+    env = _child_env()
+    assert security.PASSWORD_ENV not in env

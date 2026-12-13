@@ -130,3 +130,9 @@ def test_a_fact_present_only_in_an_attribute_counts_as_present() -> None:
 
 def test_a_year_led_line_is_not_a_numbered_list_item() -> None:
     assert find_dropped_brief_facts("<p>x</p>", "## 경력\n2022. 입사 확정\n") == []
+
+
+def test_flow_list_under_directive_heading_is_ignored() -> None:
+    brief = "## Design Guidelines\nfonts: [Pretendard, Inter]\n## Stack\n- Python\n"
+
+    assert find_dropped_brief_facts("<p>Python</p>", brief) == []

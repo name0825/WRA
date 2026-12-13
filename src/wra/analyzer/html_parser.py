@@ -22,6 +22,8 @@ _CLOSED_BY.update({
 })
 # Auto-closing never reaches past one of these, so an `li` inside a nested list
 # cannot close the `li` that holds that list.
+_VOID_TAGS = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"}
+_FOREIGN_ROOT_TAGS = {"svg", "math"}
 _SCOPE_BOUNDARY_TAGS = {"ul", "ol", "table", "tbody", "thead", "tfoot", "tr", "select", "dl", "form", "div", "body", "document"}
 _TEXT_SEPARATING_TAGS = _P_CLOSING_TAGS | {
     "li", "dt", "dd", "tr", "td", "th", "thead", "tbody", "tfoot", "caption", "figure", "figcaption",
@@ -90,10 +92,24 @@ class WRAHTMLParser(HTMLParser):
         node = HTMLNode(tag, {key: value or "" for key, value in attrs})
         self._stack[-1].children.append(node)
         self._stack[-1].parts.append(node)
-        if tag not in {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"}:
+        if tag not in _VOID_TAGS:
             self._stack.append(node)
 
+    def _in_foreign_content(self) -> bool:
+        for node in reversed(self._stack):
+            if node.tag == "foreignobject":
+                return False
+            if node.tag in _FOREIGN_ROOT_TAGS:
+                return True
+        return False
+
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in _VOID_TAGS or tag in _FOREIGN_ROOT_TAGS or self._in_foreign_content():
+            self._close_implied(tag)
+            node = HTMLNode(tag, {key: value or "" for key, value in attrs})
+            self._stack[-1].children.append(node)
+            self._stack[-1].parts.append(node)
+            return
         self.handle_starttag(tag, attrs)
 
     def handle_endtag(self, tag: str) -> None:

@@ -499,3 +499,26 @@ def test_semantic_merge_keeps_the_extracted_native_brand_name() -> None:
     analyzer._merge_semantic_analysis(features, {"site": {"type": "lab", "brand": {"voice": "calm"}}})
 
     assert features.site.brand == {"voice": "calm", "native_name": "지능형 시스템 및 상호작용 연구실"}
+
+
+def test_self_closing_non_void_tags_do_not_swallow_following_text() -> None:
+    root = parse_html('<div><script src="app.js" /><p>Visible text</p><svg><path d="M0 0"/><rect /></svg><p>After svg</p></div>')
+
+    assert root.text_content() == "Visible text After svg"
+
+
+def test_self_closing_slash_on_an_html_div_leaves_it_open() -> None:
+    root = parse_html("<section><div/><p>Inside div</p></section><p>After</p>")
+
+    div = root.children[0].children[0]
+    assert div.tag == "div"
+    assert [child.tag for child in div.children] == ["p"]
+
+
+def test_self_closing_slash_inside_foreign_object_leaves_html_open() -> None:
+    root = parse_html("<svg><foreignObject><div/><p>Inside</p></foreignObject></svg>")
+
+    foreign = root.children[0].children[0]
+    div = foreign.children[0]
+    assert div.tag == "div"
+    assert [child.tag for child in div.children] == ["p"]

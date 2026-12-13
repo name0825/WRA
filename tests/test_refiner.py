@@ -18,7 +18,7 @@ from test_generator import make_spec
 
 @pytest.fixture(autouse=True)
 def _skip_browser_repairs(monkeypatch):
-    for name in ("repair_low_contrast", "repair_oversized_header_logo", "repair_trapped_fixed",
+    for name in ("repair_low_contrast", "repair_oversized_header_logo", "repair_trapped_fixed", "repair_squeezed_text",
                  "repair_horizontal_overflow", "repair_wide_tables", "repair_edge_hugging_text", "repair_protruding_skip_link",
                  "repair_overridden_root_theme", "repair_unknown_apply_utilities"):
         monkeypatch.setattr(f"wra.refiner.refiner.{name}", lambda html, asset_root=None: (html, []))
@@ -488,3 +488,30 @@ def test_render_collapse_findings_are_listed_first_and_have_prompt_guidance() ->
     prompt = client.prompts[0]
     assert prompt.index(collapse) < prompt.index("[mobile] clipped_text")
     assert "`Render collapse:`" in prompt and "data-wra-repair" in prompt
+
+
+def test_extract_html_ignores_closing_html_inside_script() -> None:
+    page = PAGE.replace("</head>", '<script>const snippet = "</html>";</script></head>')
+    extracted = HTMLRefiner._extract_html(f"Here is the page:\n```html\n{page}\n```\nDone.")
+    assert extracted == page
+
+
+def test_extract_html_unwraps_fenced_html_with_prose_and_no_doctype() -> None:
+    html = "<html><head><title>T</title></head><body><main><p>본문</p></main></body></html>"
+    extracted = HTMLRefiner._extract_html(f"Updated page:\n```html\n{html}\n```\nHope this helps.")
+    assert extracted == html
+
+
+def test_refine_isolates_failing_repair_pass(monkeypatch) -> None:
+    def boom(html, *args, **kwargs):
+        raise RuntimeError("repair pass crashed")
+
+    monkeypatch.setattr("wra.refiner.refiner.repair_hangul_heading_wrap", boom)
+    refined = _refiner(ReplyClient(BETTER)).refine(FeatureModel(), PAGE, _evaluation())
+    assert "고쳐진 본문" in refined
+
+
+def test_refine_runs_newly_synced_repair_missing_main() -> None:
+    no_main = '<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><title>T</title></head><body><section><h1>제목</h1><p>고쳐진 본문</p></section></body></html>'
+    refined = _refiner(ReplyClient(no_main)).refine(FeatureModel(), PAGE, _evaluation())
+    assert "<main>" in refined and "</main>" in refined

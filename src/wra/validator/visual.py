@@ -159,9 +159,13 @@ def find_contrast_defects(browser_result: BrowserEvaluationResult | None) -> lis
     failures = {}
     for viewport in browser_result.viewports:
         for failure in viewport.contrast_failures:
-            failures.setdefault((failure.foreground, failure.background, failure.text), failure)
+            if failure.ratio >= _SEVERE_CONTRAST_RATIO:
+                continue
+            key = (failure.foreground, failure.background, failure.text)
+            if key not in failures or failure.ratio < failures[key].ratio:
+                failures[key] = failure
     worst = sorted(failures.values(), key=lambda failure: failure.ratio)
-    if not worst or worst[0].ratio >= _SEVERE_CONTRAST_RATIO:
+    if not worst:
         return []
     examples = "; ".join(f'"{failure.text}" {failure.ratio:.2f}:1 ({failure.foreground} on {failure.background})' for failure in worst[:3])
     return [f"{LOW_CONTRAST_PREFIX} {len(worst)} rendered text element(s) fall below the WCAG contrast minimum, e.g. {examples}"]

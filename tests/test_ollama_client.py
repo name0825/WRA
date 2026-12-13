@@ -468,3 +468,13 @@ def test_redact_url_hides_userinfo_and_keeps_endpoint():
     assert "pass" not in redacted and "user" not in redacted
     assert redacted == "http://host.example:11434/api"
     assert redact_url("http://localhost:11434") == "http://localhost:11434"
+
+
+def test_describe_exception_redacts_at_password_and_query_string():
+    from wra.llm.ollama import describe_exception
+
+    message = describe_exception(RuntimeError("failed http://user:p@ss@host.example:11434/api?token=secret#frag"))
+    assert "user" not in message
+    assert "p@ss" not in message
+    assert "secret" not in message
+    assert "http://host.example:11434/api" in message

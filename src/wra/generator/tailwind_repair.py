@@ -16,7 +16,7 @@ _CONFIG_ASSIGN_RE = re.compile(r"tailwind\s*\.\s*config\s*=")
 _CONFIG_GUARD = "window.tailwind = window.tailwind || {};"
 _THEME_BLOCK_RE = re.compile(r"@theme\s*\{")
 _STYLE_TAILWINDCSS_RE = re.compile(r'<style\s+type\s*=\s*(["\'])text/tailwindcss\1[^>]*>.*?</style\s*>', re.IGNORECASE | re.DOTALL)
-_APPLY_LINE_RE = re.compile(r"(?P<indent>[ \t]*)@apply\s+(?P<tokens>[^;]+);(?P<trail>[ \t]*\r?\n?)")
+_APPLY_LINE_RE = re.compile(r"(?P<indent>[ \t]*)@apply\s+(?P<tokens>[^;{}]+)(?P<semi>;?)(?P<trail>[ \t]*\r?\n?)")
 _UNKNOWN_UTILITY_RE = re.compile(r"Cannot apply unknown utility class `(?P<cls>[^`]+)`")
 _V4_UTILITY_RENAMES = {
     "overflow-wrap-anywhere": "wrap-anywhere",
@@ -408,7 +408,9 @@ def _remove_apply_token(html: str, token: str) -> str:
             new_tokens = [t for t in tokens if t != token]
         if not new_tokens:
             return ""
-        return f"{match.group('indent')}@apply {' '.join(new_tokens)};{match.group('trail')}"
+        semi = match.group("semi")
+        end_ws = "" if semi else match.group("tokens")[len(match.group("tokens").rstrip()):]
+        return f"{match.group('indent')}@apply {' '.join(new_tokens)}{semi}{end_ws}{match.group('trail')}"
 
     def _replace_style_block(style_match: re.Match[str]) -> str:
         return _APPLY_LINE_RE.sub(_replace_apply, style_match.group(0))

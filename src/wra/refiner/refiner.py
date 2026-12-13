@@ -6,12 +6,15 @@ from pathlib import Path
 from wra.core.models import LOCAL_DIMENSIONS, ContentFreedom, EvaluationResult, FeatureModel
 from wra.designer.schema import DesignSpec
 from wra.generator.contrast_repair import repair_low_contrast
-from wra.generator.fixed_trap_repair import repair_trapped_fixed
+from wra.generator.fixed_trap_repair import mask_raw_text, repair_trapped_fixed
+from wra.generator.generator import _guarded
 from wra.generator.js_repair import repair_js_syntax
 from wra.generator.logo_repair import repair_oversized_header_logo
+from wra.generator.main_repair import repair_missing_main
 from wra.generator.hangul_wrap import repair_hangul_heading_wrap
 from wra.generator.record_sync import sync_brief_records
 from wra.generator.reveal_repair import repair_js_off_hidden
+from wra.generator.squeeze_repair import repair_squeezed_text
 from wra.generator.tailwind_repair import repair_tailwind_v3_remnants, repair_unknown_apply_utilities
 from wra.generator.edge_repair import repair_edge_hugging_text
 from wra.generator.overflow_repair import repair_horizontal_overflow
@@ -26,7 +29,7 @@ from wra.llm.context import COMPACT_JSON, estimate_num_ctx
 from wra.core.defects import defect_history_block
 from wra.utils.placeholders import protect_features, protect_text, restore
 from wra.validator.anchors import repair_broken_anchors, repair_doubled_url_schemes
-from wra.validator.tokens import repair_corrupted_tokens, repair_dropped_numerals, repair_translated_proper_nouns
+from wra.validator.tokens import repair_corrupted_tokens, repair_dropped_numerals, repair_email_substitutions, repair_mid_token_substitutions, repair_particle_swaps, repair_translated_proper_nouns
 from wra.validator.html import validate_html
 from wra.validator.visual import RENDER_COLLAPSE_PREFIX
 from wra.validator.language import output_language_rule
@@ -34,7 +37,6 @@ from wra.validator.language import output_language_rule
 logger = logging.getLogger(__name__)
 
 _FENCE_RE = re.compile(r"```(?:html)?\s*(.*?)\s*```", re.IGNORECASE | re.DOTALL)
-_DOCUMENT_RE = re.compile(r"<!DOCTYPE html.*?</html>", re.IGNORECASE | re.DOTALL)
 _FINDING_RE = re.compile(r"corrupted source token: '(?P<source>[^']*)' rendered as '(?P<rendered>[^']*)'")
 _CONTEXT_WIDTH = 45
 _VISUAL_KIND_RE = re.compile(r"\]\s*([a-z_]+):")
@@ -120,71 +122,86 @@ class HTMLRefiner:
                 response = self._llm_client.generate(prompt=prompt, model=selected_model, options={"num_ctx": num_ctx}, think=selected_think, timeout=selected_timeout)
                 refined = self._extract_html(response)
                 refined, _ = restore(refined, placeholder_map)
-                refined, anchor_rewrites = repair_broken_anchors(refined)
+                refined, anchor_rewrites = _guarded(repair_broken_anchors, refined)
                 if anchor_rewrites:
                     logger.info("Repaired broken anchors: %s", anchor_rewrites)
-                refined, url_scheme_rewrites = repair_doubled_url_schemes(refined)
+                refined, url_scheme_rewrites = _guarded(repair_doubled_url_schemes, refined)
                 if url_scheme_rewrites:
                     logger.info("Repaired doubled URL schemes: %s", url_scheme_rewrites)
-                refined, translated_noun_rewrites = repair_translated_proper_nouns(refined, features)
+                refined, main_repairs = _guarded(repair_missing_main, refined)
+                if main_repairs:
+                    logger.info("Repaired missing main element: %s", main_repairs)
+                refined, translated_noun_rewrites = _guarded(repair_translated_proper_nouns, refined, features)
                 if translated_noun_rewrites:
                     logger.info("Repaired translated proper nouns: %s", translated_noun_rewrites)
-                refined, dropped_numeral_rewrites = repair_dropped_numerals(refined, features)
+                refined, dropped_numeral_rewrites = _guarded(repair_dropped_numerals, refined, features)
                 if dropped_numeral_rewrites:
                     logger.info("Repaired dropped numerals: %s", dropped_numeral_rewrites)
-                refined, corrupted_token_rewrites = repair_corrupted_tokens(refined, features)
+                refined, corrupted_token_rewrites = _guarded(repair_corrupted_tokens, refined, features)
                 if corrupted_token_rewrites:
                     logger.info("Repaired corrupted tokens: %s", corrupted_token_rewrites)
-                refined, script_rewrites = repair_script_mixing(refined, features, self._llm_client, selected_model, think=selected_think, timeout=selected_timeout)
+                refined, particle_swap_rewrites = _guarded(repair_particle_swaps, refined, features)
+                if particle_swap_rewrites:
+                    logger.info("Repaired particle swaps: %s", particle_swap_rewrites)
+                refined, mid_token_rewrites = _guarded(repair_mid_token_substitutions, refined, features)
+                if mid_token_rewrites:
+                    logger.info("Repaired mid-token substitutions: %s", mid_token_rewrites)
+                refined, email_rewrites = _guarded(repair_email_substitutions, refined, features)
+                if email_rewrites:
+                    logger.info("Repaired email substitutions: %s", email_rewrites)
+                refined, script_rewrites = _guarded(repair_script_mixing, refined, features, self._llm_client, selected_model, think=selected_think, timeout=selected_timeout)
                 if script_rewrites:
                     logger.info("Repaired script-mixing tokens: %s", script_rewrites)
-                refined, stubborn_rewrites = repair_stubborn_script_mixing(refined, features, self._llm_client, selected_model, think=selected_think, timeout=selected_timeout)
+                refined, stubborn_rewrites = _guarded(repair_stubborn_script_mixing, refined, features, self._llm_client, selected_model, think=selected_think, timeout=selected_timeout)
                 if stubborn_rewrites:
                     logger.info("Repaired stubborn script-mixing tokens: %s", stubborn_rewrites)
-                refined, record_repairs = sync_brief_records(refined, features.records, self._content_freedom)
+                refined, record_repairs = _guarded(sync_brief_records, refined, features.records, self._content_freedom)
                 if record_repairs:
                     logger.info("Synced brief records: %s", record_repairs)
                 if isinstance(design_spec, DesignSpec):
-                    refined, theme_skeleton = ensure_theme_skeleton(refined, design_spec)
+                    refined, theme_skeleton = _guarded(ensure_theme_skeleton, refined, design_spec)
                     if theme_skeleton:
                         logger.info("Ensured theme skeleton: %s", theme_skeleton)
-                refined, js_repairs = repair_js_syntax(refined, self._llm_client, selected_model, think=selected_think, timeout=selected_timeout)
+                refined, js_repairs = _guarded(repair_js_syntax, refined, self._llm_client, selected_model, think=selected_think, timeout=selected_timeout)
                 if js_repairs:
                     logger.info("Repaired JS syntax errors: %s", js_repairs)
-                refined, tailwind_repairs = repair_tailwind_v3_remnants(refined)
+                refined, tailwind_repairs = _guarded(repair_tailwind_v3_remnants, refined)
                 if tailwind_repairs:
                     logger.info("Repaired Tailwind v3 remnants: %s", tailwind_repairs)
-                refined, apply_repairs = repair_unknown_apply_utilities(refined, asset_root=asset_root)
+                refined, apply_repairs = _guarded(repair_unknown_apply_utilities, refined, asset_root=asset_root)
                 if apply_repairs:
                     logger.info("Repaired unknown @apply utilities: %s", apply_repairs)
-                refined, logo_repairs = repair_oversized_header_logo(refined, asset_root=asset_root)
+                refined, logo_repairs = _guarded(repair_oversized_header_logo, refined, asset_root=asset_root)
                 if logo_repairs:
                     logger.info("Repaired oversized header logo: %s", logo_repairs)
-                refined, fixed_trap_repairs = repair_trapped_fixed(refined, asset_root=asset_root)
+                refined, fixed_trap_repairs = _guarded(repair_trapped_fixed, refined, asset_root=asset_root)
                 if fixed_trap_repairs:
                     logger.info("Repaired trapped fixed elements: %s", fixed_trap_repairs)
-                refined, reveal_repairs = repair_js_off_hidden(refined, asset_root=asset_root)
+                refined, reveal_repairs = _guarded(repair_js_off_hidden, refined, asset_root=asset_root)
                 if reveal_repairs:
                     logger.info("Repaired JS-off hidden content: %s", reveal_repairs)
-                refined, hangul_wrap_repairs = repair_hangul_heading_wrap(refined)
+                refined, hangul_wrap_repairs = _guarded(repair_hangul_heading_wrap, refined)
                 if hangul_wrap_repairs:
                     logger.info("Repaired Hangul heading wrapping: %s", hangul_wrap_repairs)
-                refined, overflow_repairs = repair_horizontal_overflow(refined, asset_root=asset_root)
+                refined, squeeze_repairs = _guarded(repair_squeezed_text, refined, asset_root=asset_root)
+                if squeeze_repairs:
+                    logger.info("Repaired squeezed text: %s", squeeze_repairs)
+                refined, overflow_repairs = _guarded(repair_horizontal_overflow, refined, asset_root=asset_root)
                 if overflow_repairs:
                     logger.info("Repaired horizontal overflow: %s", overflow_repairs)
-                refined, table_repairs = repair_wide_tables(refined, asset_root=asset_root)
+                refined, table_repairs = _guarded(repair_wide_tables, refined, asset_root=asset_root)
                 if table_repairs:
                     logger.info("Repaired wide tables: %s", table_repairs)
-                refined, edge_repairs = repair_edge_hugging_text(refined, asset_root=asset_root)
+                refined, edge_repairs = _guarded(repair_edge_hugging_text, refined, asset_root=asset_root)
                 if edge_repairs:
                     logger.info("Repaired edge-hugging text: %s", edge_repairs)
-                refined, skip_link_repairs = repair_protruding_skip_link(refined, asset_root=asset_root)
+                refined, skip_link_repairs = _guarded(repair_protruding_skip_link, refined, asset_root=asset_root)
                 if skip_link_repairs:
                     logger.info("Repaired protruding skip link: %s", skip_link_repairs)
-                refined, theme_repairs = repair_overridden_root_theme(refined, asset_root=asset_root)
+                refined, theme_repairs = _guarded(repair_overridden_root_theme, refined, asset_root=asset_root)
                 if theme_repairs:
                     logger.info("Repaired overridden root theme: %s", theme_repairs)
-                refined, contrast_repairs = repair_low_contrast(refined, asset_root=asset_root)
+                refined, contrast_repairs = _guarded(repair_low_contrast, refined, asset_root=asset_root)
                 if contrast_repairs:
                     logger.info("Repaired low contrast: %s", contrast_repairs)
                 validation = validate_html(refined, features, content_freedom=self._content_freedom)
@@ -261,12 +278,25 @@ class HTMLRefiner:
     @staticmethod
     def _extract_html(response: str) -> str:
         text = response.strip()
-        fenced = _FENCE_RE.fullmatch(text)
-        if fenced:
-            text = fenced.group(1).strip()
-        document = _DOCUMENT_RE.search(text)
-        if document:
-            return document.group(0).strip()
+        for fenced in re.finditer(r"```(?:html)?[^\S\n]*\n(.*?)```", text, flags=re.IGNORECASE | re.DOTALL):
+            if "<html" in fenced.group(1).lower() and "</html" in fenced.group(1).lower():
+                text = fenced.group(1).strip()
+                break
+        else:
+            fenced = _FENCE_RE.fullmatch(text)
+            if fenced:
+                text = fenced.group(1).strip()
+        masked = mask_raw_text(text)
+        lower = masked.lower()
+        start = lower.find("<!doctype html")
+        if start < 0:
+            start = lower.find("<html")
+        if start >= 0:
+            html_start = lower.find("<html", start)
+            search_from = html_start if html_start >= 0 else start
+            close = re.compile(r"</html\s*>", flags=re.IGNORECASE).search(masked, search_from)
+            if close:
+                return text[start:close.end()].strip()
         if not text:
             raise RefinerError("The refiner returned an empty response")
         return text

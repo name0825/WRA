@@ -61,13 +61,13 @@ def build_vision_analyzer(config: WRAConfig, llm_client) -> VisionAnalyzer | Non
         return None
     spec = ModelSelector.select(config.models.vision, "vision")
     logger.info("Vision model selected: %s think=%s timeout=%s", spec.name, spec.think, spec.timeout)
-    num_ctx = config.models.single.num_ctx if config.models.single.enabled else None
+    num_ctx = config.models.single.num_ctx if config.models.single.enabled and "vision" not in config.models.single.exclude_roles else None
     llm_options = {**config.ollama.as_dict(), **spec.as_dict()}
     return VisionAnalyzer(llm_client=llm_client, model=spec.name, config=config.input.vision, think=spec.think, timeout=spec.timeout, num_ctx=num_ctx, llm_options=llm_options)
 
 
 def build_visual_inspector(config: WRAConfig, llm_client) -> VisualInspector:
-    if config.models.single.enabled and config.models.single.num_ctx is not None:
+    if config.models.single.enabled and "evaluator" not in config.models.single.exclude_roles and config.models.single.num_ctx is not None:
         return VisualInspector(llm_client, num_ctx=config.models.single.num_ctx, screenshot_max_pixels=config.browser.evaluation_max_pixels)
     return VisualInspector(llm_client, screenshot_max_pixels=config.browser.evaluation_max_pixels)
 
@@ -173,7 +173,7 @@ def _run() -> None:
             logger.info("Single-model mode: num_ctx is unpinned, so the window is still sized per prompt")
         else:
             logger.info("Single-model mode: num_ctx pinned to %d for every request", config.models.single.num_ctx)
-        if config.input.vision.enabled:
+        if config.input.vision.enabled and "vision" not in config.models.single.exclude_roles:
             logger.warning("Single-model mode: %s also serves as the vision model, so it must be multimodal", config.models.single.name)
     if not input_dir.is_dir():
         logger.error("Input directory not found: %s", input_dir)

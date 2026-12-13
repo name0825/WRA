@@ -77,22 +77,29 @@ def create_admin_blueprint(config: ViewerConfig, output_root: Path) -> Blueprint
             return redirect("/admin/login")
         return render_template_string(DENIED_TEMPLATE, css=css, reason=access.reason), 403
 
+    @blueprint.after_request
+    def security_headers(response):
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Content-Security-Policy", "frame-ancestors 'none'")
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        return response
+
     @blueprint.route("/login", methods=["GET", "POST"])
     def login():
         if not security.admin_password(config):
             return redirect("/admin")
         error, status = None, 200
         if request.method == "POST":
-            wait = throttle.retry_after(request.remote_addr)
+            ok, wait = throttle.attempt(
+                request.remote_addr,
+                lambda: security.password_matches(config, request.form.get("password", "")),
+            )
             if wait:
-                error, status = f"로그인 시도가 너무 잦습니다. {wait}초 뒤에 다시 시도하세요.", 429
-            elif security.password_matches(config, request.form.get("password", "")):
-                throttle.record_success(request.remote_addr)
+                return render_template_string(LOGIN_TEMPLATE, css=css, error=f"로그인 시도가 너무 잦습니다. {wait}초 뒤에 다시 시도하세요."), 429, {"Retry-After": str(wait)}
+            if ok:
                 security.start_session(config)
                 return redirect("/admin")
-            else:
-                throttle.record_failure(request.remote_addr)
-                error, status = "비밀번호가 맞지 않습니다.", 401
+            error, status = "비밀번호가 맞지 않습니다.", 401
         return render_template_string(LOGIN_TEMPLATE, css=css, error=error), status
 
     @blueprint.route("/logout", methods=["POST"])

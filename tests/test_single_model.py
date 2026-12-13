@@ -90,3 +90,15 @@ def test_an_excluded_role_keeps_its_own_pool() -> None:
 def test_an_unknown_exclude_role_is_rejected() -> None:
     with pytest.raises(ValidationError):
         _config(exclude_roles=["bogus"])
+
+
+def test_excluded_vision_and_evaluator_do_not_pin_single_num_ctx() -> None:
+    from wra.cli import build_vision_analyzer, build_visual_inspector
+
+    excluded = _config(num_ctx=16384, exclude_roles=["vision", "evaluator"])
+    assert build_vision_analyzer(excluded, llm_client=None)._num_ctx is None
+    assert build_visual_inspector(excluded, llm_client=None)._num_ctx == 32768
+
+    included = _config(num_ctx=16384)
+    assert build_vision_analyzer(included, llm_client=None)._num_ctx == 16384
+    assert build_visual_inspector(included, llm_client=None)._num_ctx == 16384

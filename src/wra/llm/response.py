@@ -36,19 +36,32 @@ def json_root_text(response: str) -> str:
     the caller asked for. A truncation check has to look past them: a response
     cut off mid-object still starts with "```json" or "Here is the spec".
     """
-    normalized = response.lstrip("﻿").strip()
+    normalized = response.lstrip("\ufeff").strip()
     normalized = _THINK_BLOCK_RE.sub("", normalized).strip()
     normalized = _THINK_OPEN_RE.sub("", normalized).strip()
 
-    fence = _JSON_FENCE_RE.search(normalized)
-    if fence:
-        return fence.group(1).strip()
-    if not normalized.startswith("{"):
-        # An unterminated fence keeps its opening line but never closes.
-        without_fence = re.sub(r"^```(?:json)?\s*", "", normalized, flags=re.IGNORECASE)
-        index = without_fence.find("{")
+    opening = None if normalized.startswith("{") else re.search(r"```(?:json)?[^\S\n]*\r?\n?", normalized, flags=re.IGNORECASE)
+    if opening:
+        after = normalized[opening.end():]
+        # Valid JSON strings cannot contain raw newlines, so a closing fence on
+        # its own line never appears inside a JSON string literal.
+        closing = re.search(r"(?:^|\r?\n)[ \t]*```", after)
+        if closing:
+            return after[:closing.start()].strip()
+        # Handle single-line fenced JSON like ```{"a": "```"}``` without
+        # stripping an incomplete string that happened to stop on ```.
+        trimmed = after.rstrip()
+        if trimmed.endswith("```") and trimmed[:-3].rstrip().endswith("}"):
+            return trimmed[:-3].strip()
+        index = after.find("{")
         if index >= 0:
-            return without_fence[index:].strip()
+            return after[index:].strip()
+        return after.strip()
+
+    if not normalized.startswith("{"):
+        index = normalized.find("{")
+        if index >= 0:
+            return normalized[index:].strip()
     return normalized
 
 

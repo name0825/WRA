@@ -662,3 +662,16 @@ def test_a_blocked_iteration_does_not_replace_a_higher_scoring_clean_best(tmp_pa
     manager.save_iteration(iteration=3, slug="index", html="<html>better</html>", score=7.8)
 
     assert (tmp_path / "index.html").read_text(encoding="utf-8") == "<html>better</html>"
+
+
+def test_a_blocked_iteration_is_not_published_on_a_multi_page_site(tmp_path: Path) -> None:
+    manager = _site_manager(tmp_path)
+    manager.save_iteration(iteration=1, slug="index", html="<html>index clean</html>", score=7.0, floor_violations=[])
+    manager.save_iteration(iteration=1, slug="about", html="<html>about 1</html>", score=7.0, floor_violations=[])
+    manager.complete_iteration(1)
+
+    manager.save_iteration(iteration=2, slug="index", html="<html>index blocked</html>", score=8.0, floor_violations=[], blocked=True)
+    manager.save_iteration(iteration=2, slug="about", html="<html>about 2</html>", score=9.0, floor_violations=[])
+    manager.complete_iteration(2)
+
+    assert _published(tmp_path) == ("<html>index clean</html>", "<html>about 2</html>")

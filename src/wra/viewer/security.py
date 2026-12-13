@@ -16,6 +16,7 @@ verbatim in the console's own editor, and a secret in it leaks by all three.
 
 import os
 import secrets
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from threading import Lock
@@ -170,6 +171,31 @@ class LoginThrottle:
     def record_success(self, remote_addr: str | None) -> None:
         with self._lock:
             self._seen.pop(remote_addr or "", None)
+
+    def attempt(self, remote_addr: str | None, check: Callable[[], bool]) -> tuple[bool, int]:
+        """Check block state, verify credentials, and update counters atomically."""
+        with self._lock:
+            key = remote_addr or ""
+            now = datetime.now()
+            entry = self._seen.get(key)
+            if entry is not None and entry.blocked_until is not None:
+                remaining = (entry.blocked_until - now).total_seconds()
+                wait = max(0, int(remaining + 0.999))
+                if wait:
+                    return False, wait
+            if check():
+                self._seen.pop(key, None)
+                return True, 0
+            horizon = now - timedelta(seconds=self.retention_seconds)
+            for addr in [addr for addr, seen in self._seen.items() if seen.last_failure is not None and seen.last_failure < horizon]:
+                del self._seen[addr]
+            entry = self._seen.setdefault(key, _Attempts())
+            entry.failures += 1
+            entry.last_failure = now
+            over = entry.failures - self.free_attempts
+            if over > 0:
+                entry.blocked_until = datetime.now() + timedelta(seconds=min(2 ** over, self.cap_seconds))
+            return False, 0
 
 
 def check_access(config: ViewerConfig, remote_addr: str | None) -> Access:

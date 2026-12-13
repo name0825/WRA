@@ -23,11 +23,19 @@ def redact_url(url: str) -> str:
         return "<unparseable url>"
 
 
-_USERINFO_RE = re.compile(r"(?<=://)[^/@\s]*@")
+_URL_RE = re.compile(r"https?://[^\s'\"<>]+")
+_USERINFO_RE = re.compile(r"(?<=://)[^/\s]*@")
 
 
 def describe_exception(exc: BaseException) -> str:
-    return f"{type(exc).__name__}: {_USERINFO_RE.sub('', str(exc))}"
+    def _redact_match(match: re.Match[str]) -> str:
+        raw = match.group(0)
+        stripped = raw.rstrip(".,;:)")
+        suffix = raw[len(stripped):]
+        return redact_url(stripped) + suffix
+
+    text = _URL_RE.sub(_redact_match, str(exc))
+    return f"{type(exc).__name__}: {_USERINFO_RE.sub('', text)}"
 
 
 # A model with no configured timeout would otherwise inherit the ollama client's

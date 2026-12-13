@@ -19,6 +19,7 @@ from threading import Lock
 from uuid import uuid4
 
 from wra.core.publication import RUN_STATE_ENV, is_slug, recover_publication
+from .security import PASSWORD_ENV
 
 DEFAULT_COMMAND = (sys.executable, "-m", "wra.cli")
 logger = logging.getLogger(__name__)
@@ -202,6 +203,7 @@ def _interrupt(popen: subprocess.Popen) -> None:
 
 def _child_env() -> dict[str, str]:
     env = dict(os.environ)
+    env.pop(PASSWORD_ENV, None)
     # The console reads the child's log file as UTF-8; a cp949 console would
     # otherwise mangle the Korean log lines on the way in.
     env.setdefault("PYTHONIOENCODING", "utf-8")

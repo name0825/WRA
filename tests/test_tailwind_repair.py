@@ -248,3 +248,21 @@ def test_malformed_config_is_left_untouched_without_raising() -> None:
 
     assert repaired == html
     assert applied == []
+
+
+def test_remove_apply_token_without_semicolon_does_not_swallow_following_rule() -> None:
+    html = '<style type="text/tailwindcss">.foo { @apply bg-opacity-20 }\n.bar { color: red; }</style>'
+
+    repaired = _remove_apply_token(html, "bg-opacity-20")
+
+    assert ".bar { color: red; }" in repaired
+    assert "@apply" not in repaired
+    assert repaired == '<style type="text/tailwindcss">.foo {}\n.bar { color: red; }</style>'
+
+
+def test_remove_apply_token_without_semicolon_keeps_remaining_utilities() -> None:
+    html = '<style type="text/tailwindcss">.foo { @apply flex bg-opacity-20 }\n.bar { color: red; }</style>'
+
+    repaired = _remove_apply_token(html, "bg-opacity-20")
+
+    assert repaired == '<style type="text/tailwindcss">.foo { @apply flex }\n.bar { color: red; }</style>'

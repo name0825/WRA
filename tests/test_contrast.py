@@ -151,3 +151,12 @@ def test_translucent_non_rgb_background_composites_over_its_parent(translucent: 
 
     assert [failure.text for failure in failures] == ["Failing pair"]
     assert failures[0].ratio == pytest.approx(contrast_ratio((255, 255, 255), (141.5, 156.0, 198.5)), abs=0.3)
+
+
+def test_find_contrast_defects_counts_only_severe_failures() -> None:
+    findings = find_contrast_defects(_result(_failure("Severe", 2.1), _failure("Mild 1", 3.5), _failure("Mild 2", 4.1)))
+
+    assert len(findings) == 1
+    assert "1 rendered text element(s)" in findings[0]
+    assert "Severe" in findings[0]
+    assert "Mild" not in findings[0]

@@ -601,3 +601,36 @@ def test_every_page_keeps_the_lead_pages_header_and_footer(tmp_path: Path, monke
     assert 'class="lead-a"' in saved["iter1/about.html"] and "side-b" not in saved["iter1/about.html"] and "lead-a footer" in saved["iter1/about.html"] and "<p>about</p>" in saved["iter1/about.html"]
     assert 'class="lead-a"' in saved["iter2/index.html"] and "lead-c" not in saved["iter2/index.html"] and "<p>home again</p>" in saved["iter2/index.html"]
     assert 'class="lead-a"' in saved["iter2/about.html"] and "side-d" not in saved["iter2/about.html"]
+
+
+def test_finalize_pages_preserves_recorded_exception_after_prior_invalid_iteration(tmp_path: Path) -> None:
+    pages, run_dir = _prepare(tmp_path, "pages")
+
+    class InvalidThenRaises(RecordingEngine):
+        def _run_one_iteration(self, state, iteration, site_context, output_manager, browser_tmp, models=None, design_system=None):
+            if state.page.slug == "about":
+                if iteration == 1:
+                    html = "<html><body><h1>bad</h1></body></html>"
+                    return SimpleNamespace(
+                        slug="about",
+                        iteration=1,
+                        html=html,
+                        evaluation=None,
+                        features=state.page.features,
+                        design_spec=None,
+                        validation=SimpleNamespace(valid=False),
+                        browser=None,
+                        html_path=None,
+                        validation_path=None,
+                        visual_check_failed=False,
+                    )
+                raise RuntimeError("boom on iter 2")
+            return super()._run_one_iteration(state, iteration, site_context, output_manager, browser_tmp, models, design_system)
+
+    engine = InvalidThenRaises(_capped(_config(mode="pages"), 2), [])
+    results = engine.run_pages(pages)
+
+    assert [result.slug for result in results] == ["index"]
+    assert engine.failed_pages == {"about": "boom on iter 2"}
+    recorded = json.loads((run_dir / "result.json").read_text(encoding="utf-8"))
+    assert recorded["failed_pages"] == {"about": "boom on iter 2"}

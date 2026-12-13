@@ -1,6 +1,6 @@
 from wra.core.models import FeatureModel, FrameworkConfig, Form, Heading, Image, Section
 from wra.designer.schema import DesignSpec
-from wra.validator.design import _validate_content_coverage, validate_design_spec
+from wra.validator.design import _resolve_path, _validate_content_coverage, validate_design_spec
 from tests.test_generator import make_spec
 
 
@@ -149,3 +149,17 @@ def test_design_validator_names_declared_types_on_invalid_interaction_target():
     result = validate_design_spec(spec, features, FrameworkConfig(), content_freedom="madmax")
 
     assert "invalid interaction target: cta; declared component types are: heading" in result.errors
+
+
+def test_resolve_path_rejects_methods_dunder_and_unicode_digits():
+    features = FeatureModel(
+        content={"headings": [Heading(level=1, text="Title")]},
+        media={"images": [Image(src="a.png", alt="a")]},
+    )
+
+    assert _resolve_path(features, "content.headings[0].text") == "Title"
+    assert _resolve_path(features, "media.images.0.src") == "a.png"
+    assert _resolve_path(features, "model_dump") is None
+    assert _resolve_path(features, "__class__") is None
+    assert _resolve_path(features, "content.__str__") is None
+    assert _resolve_path(features, "media.images.²") is None

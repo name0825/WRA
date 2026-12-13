@@ -133,3 +133,12 @@ def test_json_root_text_unwraps_what_the_model_put_in_front() -> None:
 def test_a_weight_given_as_a_number_or_list_is_flattened(weight, expected) -> None:
     design = dict(VALID["design"], typography={"heading": "Inter", "body": "Noto", "scale": "1.25", "weight": weight})
     assert _spec(design=design).design.typography.weight == expected
+
+
+def test_json_root_text_keeps_an_unfenced_object_whose_string_holds_a_fence() -> None:
+    text = '{"a": "use ``` fences", "b": {"c": 1}}'
+    assert json_root_text(text) == text
+
+
+def test_json_root_text_drops_text_after_the_closing_fence() -> None:
+    assert json_root_text('pre ```json\n{"a":1}\n``` post') == '{"a":1}'

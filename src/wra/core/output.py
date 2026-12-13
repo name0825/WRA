@@ -201,7 +201,8 @@ class OutputManager:
                     items["floor.json"] = {"passed": not floor_violations, "violations": list(floor_violations)}
                 evidence = {name: self._dump(value) for name, value in items.items() if value is not None}
             entry = _Best(iteration=iteration, score=score, html=html, browser_source=self._browser_source(browser), floor_violations=list(floor_violations) if floor_violations is not None else None, evidence=evidence)
-            self._history.setdefault(iteration, {})[slug] = entry
+            if best is None or repairs or not blocked:
+                self._history.setdefault(iteration, {})[slug] = entry
             if best is None or repairs or (not blocked and outranks(score, len(floor_violations or ()), best.score, len(best.floor_violations or ()))):
                 self._best[slug] = entry
                 logger.info("New best iteration for page '%s': iteration=%d score=%s", slug, iteration, score)

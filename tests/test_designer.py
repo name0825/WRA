@@ -809,3 +809,21 @@ def test_json_punctuation_tail_on_unknown_path_still_retries():
         planner.plan(features)
 
     assert len(client.calls) == 2
+
+
+def test_fenced_json_containing_literal_triple_backticks_parses_without_truncation_error():
+    data = make_design_spec()
+    data["design"]["visual_direction"] = "Use ```html``` code blocks in editorial notes"
+    fenced = f"```json\n{json.dumps(data)}\n```"
+
+    assert not DesignPlanner._has_unclosed_json_root(fenced)
+    spec = DesignPlanner._parse_response(fenced)
+    assert spec.design.visual_direction == data["design"]["visual_direction"]
+
+
+def test_truncated_fenced_json_with_literal_triple_backticks_still_detects_truncation():
+    truncated = '```json\n{"design":{"visual_direction":"Use ```html``` here"'
+
+    assert DesignPlanner._has_unclosed_json_root(truncated)
+    with pytest.raises(ValueError, match="truncated"):
+        DesignPlanner._parse_response(truncated)
