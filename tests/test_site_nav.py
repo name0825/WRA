@@ -218,9 +218,9 @@ def _with_pages(page):
 
 
 def test_the_engine_publishes_the_page_with_links_to_its_siblings(tmp_path: Path, monkeypatch) -> None:
-    from types import SimpleNamespace
+    from wra.validator.html import HTMLValidationResult
 
-    monkeypatch.setattr("wra.core.iteration.validate_html", lambda html, features, content_freedom="low": SimpleNamespace(valid=True, errors=[], warnings=[]))
+    monkeypatch.setattr("wra.core.iteration.validate_html", lambda html, features, content_freedom="low": HTMLValidationResult(valid=True))
     monkeypatch.setattr("wra.core.iteration.find_corrupted_tokens", lambda html, features, content_freedom="low": [])
     config = _config(patience=0)
     config = config.model_copy(update={"pipeline": config.pipeline.model_copy(update={"max_iterations": 1, "evaluation_threshold": 99.0, "revision": config.pipeline.revision.model_copy(update={"mode": "redesign"}), "output": config.pipeline.output.model_copy(update={"save_mode": "best"})})})

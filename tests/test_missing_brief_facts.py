@@ -1,6 +1,5 @@
 from dataclasses import replace
 from pathlib import Path
-from types import SimpleNamespace
 
 from test_generator import make_spec
 from test_hill_climbing import _config, _evaluation, _HtmlGenerator
@@ -10,6 +9,7 @@ from wra.core.iteration import IterationEngine, collect_fact_loss_findings, coll
 from wra.core.models import FeatureModel
 from wra.generator.generator import HTMLGenerator
 from wra.validator.brief_facts import MISSING_BRIEF_FACT_PREFIX, find_dropped_brief_facts, locate_brief_facts
+from wra.validator.html import HTMLValidationResult
 
 BRIEF = """sections:
   - id: education
@@ -116,7 +116,7 @@ class _SpyGenerator(_HtmlGenerator):
 
 
 def test_a_redesign_hands_the_generator_what_the_best_page_dropped(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setattr("wra.core.iteration.validate_html", lambda html, features, content_freedom="low": SimpleNamespace(valid=True, errors=[], warnings=[]))
+    monkeypatch.setattr("wra.core.iteration.validate_html", lambda html, features, content_freedom="low": HTMLValidationResult(valid=True))
     monkeypatch.setattr("wra.core.iteration.find_corrupted_tokens", lambda html, features, content_freedom="low": [])
     config = _config(patience=0)
     config = config.model_copy(update={
@@ -169,7 +169,7 @@ def _two_iteration_config(freedom: str):
 
 
 def _run_source_page(tmp_path: Path, monkeypatch, freedom: str, page) -> _SourceSpyGenerator:
-    monkeypatch.setattr("wra.core.iteration.validate_html", lambda html, features, content_freedom="low": SimpleNamespace(valid=True, errors=[], warnings=[]))
+    monkeypatch.setattr("wra.core.iteration.validate_html", lambda html, features, content_freedom="low": HTMLValidationResult(valid=True))
     monkeypatch.setattr("wra.core.iteration.find_corrupted_tokens", lambda html, features, content_freedom="low": [])
     generator = _SourceSpyGenerator([EMPTY_PAGE])
     engine = IterationEngine(config=_two_iteration_config(freedom), designer=_SpecDesigner(), generator=generator, evaluator=_RecordingEvaluator([_evaluation(7.0), _evaluation(7.0)]))

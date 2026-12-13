@@ -15,6 +15,7 @@ logger = logging.getLogger(__name__)
 
 DATA_DIRECTORY = "data"
 ITERATIONS_DIRECTORY = "iterations"
+EVIDENCE_FILES = ("design.json", "validation.json", "evaluation.json", "browser.json", "route.json", "feedback.json", "floor.json")
 
 # Generated pages address media as `<asset_directory>/<file>`, which only
 # resolves from the run directory itself. A copy saved deeper in the tree needs
@@ -52,6 +53,7 @@ class _Best:
     floor_violations: list[str] | None = None
     evaluation_stale: bool = False
     publication: str | None = None
+    evidence: dict[str, Any] | None = None
 
 
 def outranks(score: float | None, violations: int, best_score: float | None, best_violations: int) -> bool:
@@ -190,7 +192,15 @@ class OutputManager:
         # to the run root, so accepting it overwrites the good page with a
         # broken one -- and disagrees with the loop, which keeps the old best.
         if score is not None and adoptable:
-            entry = _Best(iteration=iteration, score=score, html=html, browser_source=self._browser_source(browser), floor_violations=list(floor_violations) if floor_violations is not None else None)
+            evidence = None
+            if self.save_mode == "best":
+                items = {"design.json": design_spec, "validation.json": validation, "evaluation.json": evaluation, "browser.json": browser, "feedback.json": feedback}
+                if path is not None:
+                    items["route.json"] = {"path": path, "refine_failed": refine_failed, "base_iteration": base_iteration, "reason": reason, "hard_regression": hard_regression, "fallback": fallback}
+                if floor_violations is not None:
+                    items["floor.json"] = {"passed": not floor_violations, "violations": list(floor_violations)}
+                evidence = {name: self._dump(value) for name, value in items.items() if value is not None}
+            entry = _Best(iteration=iteration, score=score, html=html, browser_source=self._browser_source(browser), floor_violations=list(floor_violations) if floor_violations is not None else None, evidence=evidence)
             self._history.setdefault(iteration, {})[slug] = entry
             if best is None or repairs or (not blocked and outranks(score, len(floor_violations or ()), best.score, len(best.floor_violations or ()))):
                 self._best[slug] = entry
@@ -265,6 +275,7 @@ class OutputManager:
         if multi:
             recover_publication(self.run_dir)
         for slug, entry in changed.items():
+            self._write_evidence(slug, entry)
             if multi:
                 if entry.publication is None:
                     entry.publication = snapshot_page(self.run_dir, slug, entry.html, entry.browser_source)
@@ -297,7 +308,10 @@ class OutputManager:
     def replace_best_html(self, slug: str, html: str, floor_violations: Sequence[str]) -> None:
         best = self._current(slug)
         if best is not None:
-            repaired = replace(best, html=html, floor_violations=list(floor_violations), evaluation_stale=True, publication=None)
+            evidence = best.evidence
+            if evidence is not None:
+                evidence = {**evidence, "floor.json": self._dump({"passed": not floor_violations, "violations": list(floor_violations)})}
+            repaired = replace(best, html=html, floor_violations=list(floor_violations), evaluation_stale=True, publication=None, evidence=evidence)
             if self._site is None:
                 self._best[slug] = repaired
             else:
@@ -376,11 +390,26 @@ class OutputManager:
         shutil.copytree(source, destination, dirs_exist_ok=True)
         return destination
 
+    def _write_evidence(self, slug: str, entry: _Best) -> None:
+        if self.save_mode != "best" or entry.iteration is None:
+            return
+        data_dir = self.page_data_dir(slug)
+        data_dir.mkdir(parents=True, exist_ok=True)
+        for name in EVIDENCE_FILES:
+            (data_dir / name).unlink(missing_ok=True)
+        for name, text in (entry.evidence or {}).items():
+            (data_dir / name).write_text(text, encoding="utf-8")
+
     @staticmethod
-    def _write_json(path: Path, value: Any) -> None:
+    def _dump(value: Any) -> str:
         if hasattr(value, "model_dump"):
             value = value.model_dump(mode="json")
         elif hasattr(value, "__dataclass_fields__"):
             value = asdict(value)
+        return json.dumps(value, ensure_ascii=False, indent=2)
+
+    @staticmethod
+    def _write_json(path: Path, value: Any) -> None:
+        text = OutputManager._dump(value)
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
+        path.write_text(text, encoding="utf-8")

@@ -313,6 +313,17 @@ def _invented_form_findings(page: PreparedPage, html: str) -> list[str]:
 
 def _describe_setback(rejected: IterationResult, best: IterationResult | None, regressions: Sequence[str] = (), adopted: bool = False) -> dict:
     """What the discarded attempt got wrong, for the next attempt to avoid."""
+    if getattr(rejected, "visual_check_failed", False):
+        return {
+            "iteration": rejected.iteration,
+            "score": None,
+            "best_score": round(best.evaluation.overall_score, 2) if best and best.evaluation else None,
+            "visual_check_failed": True,
+            "instruction": (
+                "An attempt from this same starting point could not be visually inspected and was discarded without a "
+                "score; you are revising the better page again, not that one."
+            ),
+        }
     note: dict = {
         "iteration": rejected.iteration,
         "score": round(rejected.evaluation.overall_score, 2) if rejected.evaluation else None,
@@ -443,7 +454,7 @@ class IterationEngine:
                         logger.info("Page '%s' improved at iteration %d: best=%s", state.page.slug, iteration, f"{state.best_score:.2f}" if state.best_score is not None else "n/a")
                     else:
                         logger.info("Page '%s' did not improve at iteration %d (%s vs best %s%s); %s", state.page.slug, iteration,
-                                    f"{result.evaluation.overall_score:.2f}" if result.evaluation else "invalid", f"{state.best_score:.2f}" if state.best_score is not None else "n/a",
+                                    "visual check failed" if getattr(result, "visual_check_failed", False) else f"{result.evaluation.overall_score:.2f}" if result.evaluation else "invalid", f"{state.best_score:.2f}" if state.best_score is not None else "n/a",
                                     f", {len(regressions)} regression(s)" if regressions else "",
                                     f"hard regression ({state.hard_regression}): the base stays iteration {state.base.iteration if state.base else 'none'}" if state.hard_regression else f"the base stays iteration {state.base.iteration if state.base else 'none'}")
                     if self._should_terminate(iteration, state):

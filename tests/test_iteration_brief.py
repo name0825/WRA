@@ -1,5 +1,4 @@
 from pathlib import Path
-from types import SimpleNamespace
 
 from test_generator import make_spec
 from test_hill_climbing import _config, _evaluation, _NoteDesigner, _HtmlGenerator, _ScriptedEvaluator
@@ -9,6 +8,7 @@ from wra.core.models import FeatureModel
 from wra.core.preparation import PreparedPage
 from wra.validator.adherence import DIRECTIVE_PREFIX
 from wra.validator.brief_facts import MISSING_BRIEF_FACT_PREFIX
+from wra.validator.html import HTMLValidationResult
 from wra.validator.language import find_language_drift
 
 BRIEF = "# Profile\n\n## Stack\n\n- Fastify\n- PostgreSQL\n"
@@ -84,7 +84,7 @@ class _SpecDesigner(_NoteDesigner):
 
 
 def test_directive_language_and_brief_fact_findings_reach_the_evaluator_and_the_spec_is_enforced(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setattr("wra.core.iteration.validate_html", lambda html, features, content_freedom="low": SimpleNamespace(valid=True, errors=[], warnings=[]))
+    monkeypatch.setattr("wra.core.iteration.validate_html", lambda html, features, content_freedom="low": HTMLValidationResult(valid=True))
     monkeypatch.setattr("wra.core.iteration.find_corrupted_tokens", lambda html, features, content_freedom="low": [])
     config = _config(patience=0)
     config = config.model_copy(update={

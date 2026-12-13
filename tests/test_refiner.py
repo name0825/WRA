@@ -11,7 +11,9 @@ from wra.core.output import OutputManager
 from wra.core.preparation import PreparedPage
 from wra.generator.hangul_wrap import repair_hangul_heading_wrap
 from wra.refiner.refiner import HTMLRefiner, RefinerError
+from wra.validator.html import HTMLValidationResult
 from support import sample_config_data
+from test_generator import make_spec
 
 
 @pytest.fixture(autouse=True)
@@ -227,11 +229,11 @@ class _Designer:
 
     def plan(self, features, design_constraints, model, think=None, timeout=None, allow_forms=True):
         self.plans += 1
-        return SimpleNamespace(sections=[])
+        return make_spec()
 
     def revise(self, features, previous_design_spec, previous_html, evaluation, design_constraints, model, think=None, timeout=None, allow_forms=True):
         self.revisions += 1
-        return SimpleNamespace(sections=[])
+        return make_spec()
 
 
 class _Generator:
@@ -275,7 +277,7 @@ class _Refiner:
 
 
 def _run(engine_refiner, monkeypatch, tmp_path, scores, **refine):
-    monkeypatch.setattr("wra.core.iteration.validate_html", lambda html, features, content_freedom="low":SimpleNamespace(valid=True, errors=[], warnings=[]))
+    monkeypatch.setattr("wra.core.iteration.validate_html", lambda html, features, content_freedom="low": HTMLValidationResult(valid=True))
     monkeypatch.setattr("wra.core.iteration.find_corrupted_tokens", lambda html, features, content_freedom="low": [])
     config = _config(**{"mode": "refine", **refine})
     pipeline = config.pipeline.model_copy(update={

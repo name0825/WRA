@@ -17,6 +17,7 @@ from wra.generator.generator import HTMLGenerator
 from wra.generator.record_sync import sync_brief_records
 from wra.refiner.refiner import HTMLRefiner
 from wra.validator.brief_facts import find_dropped_brief_facts
+from wra.validator.html import HTMLValidationResult
 from wra.validator.tokens import extract_visible_text
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -431,7 +432,7 @@ def test_the_refiner_restores_a_record_the_model_dropped(monkeypatch) -> None:
 
 
 def _gate_engine(tmp_path: Path, monkeypatch, brief: str, html: str):
-    monkeypatch.setattr("wra.core.iteration.validate_html", lambda html, features, content_freedom="low": SimpleNamespace(valid=True, errors=[], warnings=[]))
+    monkeypatch.setattr("wra.core.iteration.validate_html", lambda html, features, content_freedom="low": HTMLValidationResult(valid=True))
     monkeypatch.setattr("wra.core.iteration.find_corrupted_tokens", lambda html, features, content_freedom="low": [])
     config = _config(patience=0)
     pipeline = config.pipeline.model_copy(update={

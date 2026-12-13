@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from wra.browser.models import BrowserEvaluationResult, BrowserViewportResult
 from wra.core.models import InputConfig
 from wra.core.output import OutputManager, _Best, reroot_assets, select_site_iteration
 from wra.core.publication import published_html_path, recover_publication, replace_text
@@ -333,6 +334,65 @@ def test_floor_json_is_written_per_iteration_in_all_mode_only(tmp_path: Path) ->
     assert not (tmp_path / "best" / "iterations").exists()
 
 
+def _evidence_names(tmp_path: Path, slug: str = "index") -> set[str]:
+    data_dir = tmp_path / "data" / slug
+    return {path.name for path in data_dir.glob("*.json")} & {"design.json", "validation.json", "evaluation.json", "browser.json", "route.json", "feedback.json", "floor.json"}
+
+
+def test_best_mode_keeps_the_adopted_attempts_metadata(tmp_path: Path) -> None:
+    manager = OutputManager(tmp_path, "best")
+    manager.register_pages(["index"])
+    manager.save_iteration(iteration=1, slug="index", html="<html>1</html>", design_spec={"d": 1}, validation={"valid": True}, evaluation={"overall_score": 7.0}, score=7.0, path="redesign", floor_violations=["a"], feedback={"f": 1})
+    data_dir = tmp_path / "data" / "index"
+    assert json.loads((data_dir / "evaluation.json").read_text(encoding="utf-8")) == {"overall_score": 7.0}
+    assert json.loads((data_dir / "floor.json").read_text(encoding="utf-8")) == {"passed": False, "violations": ["a"]}
+    assert json.loads((data_dir / "route.json").read_text(encoding="utf-8"))["path"] == "redesign"
+    assert _evidence_names(tmp_path) == {"design.json", "validation.json", "evaluation.json", "route.json", "feedback.json", "floor.json"}
+
+    manager.save_iteration(iteration=2, slug="index", html="<html>2</html>", evaluation={"overall_score": 9.0}, validation={"valid": True, "n": 2}, score=9.0)
+    assert json.loads((data_dir / "evaluation.json").read_text(encoding="utf-8")) == {"overall_score": 9.0}
+    assert _evidence_names(tmp_path) == {"validation.json", "evaluation.json"}
+
+    manager.save_iteration(iteration=3, slug="index", html="<html>3</html>", evaluation={"overall_score": 5.0}, score=5.0)
+    assert json.loads((data_dir / "evaluation.json").read_text(encoding="utf-8")) == {"overall_score": 9.0}
+    result = json.loads((tmp_path / "result.json").read_text(encoding="utf-8"))
+    assert result["pages"]["index"]["best_iteration"] == 2
+    assert not (tmp_path / "iterations").exists()
+
+
+def test_a_repaired_best_refreshes_floor_json(tmp_path: Path) -> None:
+    manager = OutputManager(tmp_path, "best")
+    manager.register_pages(["index"])
+    manager.save_iteration(iteration=1, slug="index", html="<html>1</html>", evaluation={"overall_score": 7.0}, score=7.0, floor_violations=["a", "b"])
+    manager.replace_best_html("index", "<html>fixed</html>", ["b"])
+    manager.finalize("index")
+    floor = json.loads((tmp_path / "data" / "index" / "floor.json").read_text(encoding="utf-8"))
+    assert floor == {"passed": False, "violations": ["b"]}
+    assert json.loads((tmp_path / "result.json").read_text(encoding="utf-8"))["pages"]["index"]["floor_violations"] == ["b"]
+
+    manager.replace_best_html("index", "<html>clean</html>", [])
+    manager.finalize("index")
+    assert json.loads((tmp_path / "data" / "index" / "floor.json").read_text(encoding="utf-8")) == {"passed": True, "violations": []}
+
+
+def test_best_mode_evidence_follows_the_site_iteration(tmp_path: Path) -> None:
+    manager = OutputManager(tmp_path, "best")
+    manager.register_pages(["index", "about"])
+    for iteration, score in ((1, 9.0), (2, 6.0)):
+        for slug in ("index", "about"):
+            manager.save_iteration(iteration=iteration, slug=slug, html=f"<html>{slug}{iteration}</html>", evaluation={"overall_score": score, "iteration": iteration}, score=score)
+        manager.complete_iteration(iteration)
+    for slug in ("index", "about"):
+        assert json.loads((tmp_path / "data" / slug / "evaluation.json").read_text(encoding="utf-8"))["iteration"] == 1
+
+
+def test_all_mode_writes_no_run_level_evidence(tmp_path: Path) -> None:
+    manager = OutputManager(tmp_path, "all")
+    manager.register_pages(["index"])
+    manager.save_iteration(iteration=1, slug="index", html="<html>1</html>", evaluation={"overall_score": 7.0}, score=7.0)
+    assert _evidence_names(tmp_path) == set()
+
+
 # --- one site iteration for every page ---------------------------------------
 
 def _entry(iteration: int, score: float, violations: list[str] | None = None) -> _Best:
@@ -549,10 +609,10 @@ def test_site_prefers_the_round_preserving_shared_source_facts(tmp_path: Path) -
     assert _floor_result(tmp_path)["shared_source_findings"] == ["dropped fact"]
 
 
-def _browser_run(directory: Path) -> SimpleNamespace:
+def _browser_run(directory: Path) -> BrowserEvaluationResult:
     directory.mkdir(parents=True)
     (directory / "shot.png").write_bytes(b"png")
-    return SimpleNamespace(enabled=True, viewports=[SimpleNamespace(screenshot_path=str(directory / "shot.png"))])
+    return BrowserEvaluationResult(enabled=True, viewports=[BrowserViewportResult(name="desktop", width=1, height=1, screenshot_path=str(directory / "shot.png"))])
 
 
 def test_a_best_without_browser_artifacts_clears_the_previous_ones(tmp_path: Path) -> None:

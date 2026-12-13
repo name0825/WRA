@@ -9,6 +9,7 @@ from test_hill_climbing import FULL, PHONE, _HtmlGenerator, _NoteDesigner, _Scri
 from wra.browser.models import BrowserEvaluationResult
 from wra.core.iteration import IterationEngine, _focus_dimensions
 from wra.core.models import FeatureModel, WRAConfig
+from wra.validator.html import HTMLValidationResult
 from wra.core.output import OutputManager
 from wra.core.preparation import PreparedPage
 from wra.generator.generator import GeneratorContextError
@@ -135,7 +136,7 @@ class _FailingRefiner:
 
 
 def _run(tmp_path: Path, monkeypatch, mode: str, generator, refiner=None, evaluations=None, threshold: float = 99.0):
-    monkeypatch.setattr("wra.core.iteration.validate_html", lambda html, features, content_freedom="low": SimpleNamespace(valid=True, errors=[], warnings=[]))
+    monkeypatch.setattr("wra.core.iteration.validate_html", lambda html, features, content_freedom="low": HTMLValidationResult(valid=True))
     monkeypatch.setattr("wra.core.iteration.find_corrupted_tokens", lambda html, features, content_freedom="low": [])
     monkeypatch.setattr(OutputManager, "_write_json", lambda self, path, value: path.write_text(json.dumps(value, ensure_ascii=False, default=lambda item: getattr(item, "__dict__", str(item))), encoding="utf-8"))
     config = _config(patience=0)

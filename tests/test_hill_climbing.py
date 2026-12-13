@@ -10,7 +10,9 @@ from wra.core.iteration import IterationEngine, _PageRun
 from wra.core.models import EvaluationResult, FeatureModel, WRAConfig
 from wra.core.preparation import PreparedPage
 from wra.llm.ollama import LLMTransportError
+from wra.validator.html import HTMLValidationResult
 from support import sample_config_data
+from test_generator import make_spec
 
 
 def _evaluation(score: float, **dimensions) -> EvaluationResult:
@@ -50,6 +52,21 @@ def test_failed_visual_inspection_cannot_become_best_or_stop_at_the_threshold() 
     assert state.best is None
     assert state.results == {}
     assert not engine._should_terminate(1, state)
+
+
+def test_failed_visual_inspection_setback_carries_no_score() -> None:
+    state = _state()
+    state.record(_result(1, _evaluation(8.0)))
+    result = _result(2, _evaluation(9.5))
+    result.visual_check_failed = True
+    assert not state.record(result)
+    assert state.best.iteration == 1
+    assert state.base.iteration == 1
+    assert state.hard_regression == "unpublishable"
+    assert state.setback["score"] is None
+    assert state.setback["visual_check_failed"] is True
+    assert state.setback["best_score"] == pytest.approx(8.0)
+    assert "regressed" not in state.setback
 
 
 def test_a_better_result_replaces_the_base() -> None:
@@ -188,11 +205,11 @@ class _Designer:
         self.revised_from: list[str] = []
 
     def plan(self, features, design_constraints, model, think=None, timeout=None, allow_forms=True):
-        return SimpleNamespace(sections=[], design=None, responsive=None, interaction=None)
+        return make_spec()
 
     def revise(self, features, previous_design_spec, previous_html, evaluation, design_constraints, model, think=None, timeout=None, allow_forms=True):
         self.revised_from.append(previous_html)
-        return SimpleNamespace(sections=[], design=None, responsive=None, interaction=None)
+        return make_spec()
 
 
 class _Generator:
@@ -237,7 +254,7 @@ class _LostInspector:
 
 
 def test_a_failed_evaluation_still_saves_the_iteration_then_raises(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setattr("wra.core.iteration.validate_html", lambda html, features, content_freedom="low": SimpleNamespace(valid=True, errors=[], warnings=[]))
+    monkeypatch.setattr("wra.core.iteration.validate_html", lambda html, features, content_freedom="low": HTMLValidationResult(valid=True))
     monkeypatch.setattr("wra.core.iteration.find_corrupted_tokens", lambda html, features, content_freedom="low": [])
 
     designer, generator = _Designer(), _Generator()
@@ -271,7 +288,7 @@ def test_a_failed_evaluation_still_saves_the_iteration_then_raises(tmp_path: Pat
 
 
 def test_a_lost_visual_inspection_still_saves_the_iteration_then_raises(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setattr("wra.core.iteration.validate_html", lambda html, features, content_freedom="low": SimpleNamespace(valid=True, errors=[], warnings=[]))
+    monkeypatch.setattr("wra.core.iteration.validate_html", lambda html, features, content_freedom="low": HTMLValidationResult(valid=True))
     monkeypatch.setattr("wra.core.iteration.find_corrupted_tokens", lambda html, features, content_freedom="low": [])
 
     designer, generator = _Designer(), _Generator()
@@ -305,7 +322,7 @@ def test_a_lost_visual_inspection_still_saves_the_iteration_then_raises(tmp_path
 
 
 def test_the_engine_revises_the_best_page_not_the_last(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setattr("wra.core.iteration.validate_html", lambda html, features, content_freedom="low": SimpleNamespace(valid=True, errors=[], warnings=[]))
+    monkeypatch.setattr("wra.core.iteration.validate_html", lambda html, features, content_freedom="low": HTMLValidationResult(valid=True))
     monkeypatch.setattr("wra.core.iteration.find_corrupted_tokens", lambda html, features, content_freedom="low": [])
 
     designer, generator = _Designer(), _Generator()
@@ -325,7 +342,7 @@ def test_the_engine_revises_the_best_page_not_the_last(tmp_path: Path, monkeypat
 
 
 def test_the_engine_revises_from_best_after_a_noise_level_dip(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setattr("wra.core.iteration.validate_html", lambda html, features, content_freedom="low": SimpleNamespace(valid=True, errors=[], warnings=[]))
+    monkeypatch.setattr("wra.core.iteration.validate_html", lambda html, features, content_freedom="low": HTMLValidationResult(valid=True))
     monkeypatch.setattr("wra.core.iteration.find_corrupted_tokens", lambda html, features, content_freedom="low": [])
 
     designer, generator = _Designer(), _Generator()
@@ -429,7 +446,7 @@ class _NoteRefiner:
 
 
 def _run_engine(tmp_path: Path, monkeypatch, pages, evaluations, max_iterations=3, refiner=None, browsers=None, designer=None):
-    monkeypatch.setattr("wra.core.iteration.validate_html", lambda html, features, content_freedom="low": SimpleNamespace(valid=True, errors=[], warnings=[]))
+    monkeypatch.setattr("wra.core.iteration.validate_html", lambda html, features, content_freedom="low": HTMLValidationResult(valid=True))
     monkeypatch.setattr("wra.core.iteration.find_corrupted_tokens", lambda html, features, content_freedom="low": [])
     config = _config(patience=0)
     pipeline = config.pipeline.model_copy(update={
@@ -636,7 +653,7 @@ class _FloorGenerator(_HtmlGenerator):
 
 
 def _run_floor_engine(tmp_path: Path, monkeypatch, pages, evaluations, created=True):
-    monkeypatch.setattr("wra.core.iteration.validate_html", lambda html, features, content_freedom="low": SimpleNamespace(valid=True, errors=[], warnings=[]))
+    monkeypatch.setattr("wra.core.iteration.validate_html", lambda html, features, content_freedom="low": HTMLValidationResult(valid=True))
     monkeypatch.setattr("wra.core.iteration.find_corrupted_tokens", lambda html, features, content_freedom="low": [])
     config = _config(patience=0)
     pipeline = config.pipeline.model_copy(update={
@@ -703,7 +720,7 @@ def test_a_page_run_keeps_every_result_by_iteration() -> None:
 def test_a_multi_page_run_publishes_every_page_from_one_iteration(tmp_path: Path, monkeypatch) -> None:
     import json
 
-    monkeypatch.setattr("wra.core.iteration.validate_html", lambda html, features, content_freedom="low": SimpleNamespace(valid=True, errors=[], warnings=[]))
+    monkeypatch.setattr("wra.core.iteration.validate_html", lambda html, features, content_freedom="low": HTMLValidationResult(valid=True))
     monkeypatch.setattr("wra.core.iteration.find_corrupted_tokens", lambda html, features, content_freedom="low": [])
     config = _config(patience=0)
     pipeline = config.pipeline.model_copy(update={

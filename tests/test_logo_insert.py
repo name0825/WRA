@@ -1,11 +1,11 @@
 from pathlib import Path
-from types import SimpleNamespace
 
 from test_hill_climbing import _config, _evaluation, _HtmlGenerator
 from test_iteration_brief import DIRECTIVES, _RecordingEvaluator, _SpecDesigner, _page
 from wra.core.iteration import IterationEngine
 from wra.generator.logo_insert import insert_missing_logo
 from wra.validator.adherence import DIRECTIVE_PREFIX
+from wra.validator.html import HTMLValidationResult
 
 LOGO = "assets/logo.svg"
 
@@ -67,7 +67,7 @@ def test_a_document_without_a_body_is_left_alone() -> None:
 
 
 def test_the_engine_inserts_the_brief_logo_into_the_generated_page(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setattr("wra.core.iteration.validate_html", lambda html, features, content_freedom="low": SimpleNamespace(valid=True, errors=[], warnings=[]))
+    monkeypatch.setattr("wra.core.iteration.validate_html", lambda html, features, content_freedom="low": HTMLValidationResult(valid=True))
     monkeypatch.setattr("wra.core.iteration.find_corrupted_tokens", lambda html, features, content_freedom="low": [])
     config = _config(patience=0)
     config = config.model_copy(update={"pipeline": config.pipeline.model_copy(update={"max_iterations": 1, "evaluation_threshold": 99.0, "revision": config.pipeline.revision.model_copy(update={"mode": "redesign"}), "output": config.pipeline.output.model_copy(update={"save_mode": "best"})})})
