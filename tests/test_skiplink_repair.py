@@ -1,4 +1,5 @@
 import importlib.util
+import re
 
 import pytest
 
@@ -260,9 +261,9 @@ def test_drops_stale_block_when_link_becomes_visible() -> None:
     original = _hidden_skip_link_html()
     repaired, _ = repair_protruding_skip_link(original)
     assert 'data-wra-repair="skip-link"' in repaired
-    visible = original.replace("position: absolute; top: -40px; left: 0;", "display: block;")
+    visible = original.replace("position: absolute; top: -40px; left: 0;", "display: block;").replace('href="#main"', 'href="/main"')
     assert visible != original
-    stale = repaired.replace("position: absolute; top: -40px; left: 0;", "display: block;")
+    stale = repaired.replace("position: absolute; top: -40px; left: 0;", "display: block;").replace('href="#main"', 'href="/main"')
 
     again, again_repairs = repair_protruding_skip_link(stale)
 
@@ -365,3 +366,91 @@ def test_ignores_unfocusable_elements_before_the_skip_link(build) -> None:
     assert repairs == ["a.skip-link +1.6px"]
     rest, _ = _rest_and_focused(repaired, "a.skip-link")
     assert rest["bottom"] <= 0
+
+
+def _visible_skip_link_html(link: str = '<a class="skip-link" href="#main">Skip to content</a>') -> str:
+    return f"""<!DOCTYPE html>
+<html>
+<head>
+<style>
+  body {{ margin: 0; line-height: 25.6px; }}
+  .skip-link, .to-top {{ display: block; padding: 8px; background: #000; color: #fff; }}
+</style>
+</head>
+<body>
+{link}
+<main id="main"><p>content</p></main>
+</body>
+</html>"""
+
+
+def test_hides_skip_link_visible_on_load_and_keeps_focus_reveal() -> None:
+    html = _visible_skip_link_html()
+    before_rest, before_focused = _rest_and_focused(html, "a.skip-link")
+    assert before_rest["bottom"] > 0 and before_rest["width"] > 1
+
+    repaired, repairs = repair_protruding_skip_link(html)
+
+    assert repairs == ["a.skip-link visible at rest"]
+    for width in (390, 768, 1440):
+        rest, focused = _rest_and_focused(repaired, "a.skip-link", width)
+        assert rest["width"] <= 1 and rest["height"] <= 1
+        _assert_same_focused_rect(before_focused, focused)
+
+
+def test_visible_skip_link_repair_is_idempotent() -> None:
+    repaired, repairs = repair_protruding_skip_link(_visible_skip_link_html())
+    assert repairs
+
+    again, again_repairs = repair_protruding_skip_link(repaired)
+
+    assert again == repaired
+    assert again_repairs == []
+
+
+def test_leaves_visible_anchor_that_is_not_a_skip_link_unchanged() -> None:
+    html = _visible_skip_link_html('<a class="to-top" href="#top">Top</a>')
+
+    repaired, repairs = repair_protruding_skip_link(html)
+
+    assert repaired == html
+    assert repairs == []
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        '<a class="to-top" href="#reserve">예약 바로가기</a>',
+        '<a class="to-top" href="#menu">Jump to menu</a>',
+    ],
+)
+def test_leaves_visible_navigation_link_unchanged(link: str) -> None:
+    html = _visible_skip_link_html(link).replace('<main id="main">', '<section id="reserve"></section><section id="menu"></section><main id="main">')
+
+    repaired, repairs = repair_protruding_skip_link(html)
+
+    assert repaired == html
+    assert repairs == []
+
+
+def test_hides_korean_main_content_skip_link() -> None:
+    html = _visible_skip_link_html('<a class="skip-link" href="#content">본문 바로가기</a>').replace('<main id="main">', '<main id="content">')
+
+    repaired, repairs = repair_protruding_skip_link(html)
+
+    assert repairs == ["a.skip-link visible at rest"]
+
+
+def test_replaces_protruding_block_when_link_becomes_visible_on_load() -> None:
+    repaired, repairs = repair_protruding_skip_link(_hidden_skip_link_html())
+    assert "translateY(-100%)" in repaired
+    visible_page = _visible_skip_link_html()
+    stale = visible_page.replace("</head>", re.search(r'<style data-wra-repair="skip-link">.*?</style>\n?', repaired, re.DOTALL).group(0) + "</head>")
+    assert "translateY(-100%)" in stale
+
+    again, again_repairs = repair_protruding_skip_link(stale)
+
+    assert again_repairs == ["a.skip-link visible at rest"]
+    assert again.count('data-wra-repair="skip-link"') == 1
+    assert "translateY" not in again
+    assert "clip-path: inset(50%)" in again

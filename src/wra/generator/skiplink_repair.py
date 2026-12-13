@@ -58,14 +58,26 @@ _FIND_SCRIPT = """() => {
       return !keyframes || keyframes.some(frame => moving.some(name => name in frame));
     });
   }
+  function looksLikeSkipLink(node) {
+    const label = `${node.textContent} ${node.getAttribute('aria-label') || ''}`;
+    if (/skip\\s+(to|navigation|nav)\\b|main content|본문|콘텐츠/i.test(label)) return true;
+    const target = document.getElementById(decodeURIComponent(node.getAttribute('href').slice(1)));
+    const mainTarget = !!target && (target.matches('main, [role="main"]') || ['main', 'content', 'main-content'].includes(target.id));
+    return mainTarget && /skip/i.test(`${node.id} ${node.className}`);
+  }
   const el = Array.from(document.querySelectorAll('a[href], button, input, select, textarea, summary, [tabindex]')).find(isFocusable);
   if (!el || !el.matches('a[href^="#"]')) return null;
   const style = getComputedStyle(el);
-  if (style.position !== 'absolute' && style.position !== 'fixed') return null;
   if (style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity) === 0) return null;
   if (style.clipPath !== 'none' || (style.clip !== 'auto' && style.clip !== '')) return null;
   const rect = el.getBoundingClientRect();
-  if (rect.width <= 1 || !(rect.top < 0 && rect.bottom > 0 && rect.bottom < rect.height / 2)) return null;
+  if (rect.width <= 1 || rect.height <= 1) return null;
+  const pinned = style.position === 'absolute' || style.position === 'fixed';
+  const protrudes = pinned && rect.top < 0 && rect.bottom > 0 && rect.bottom < rect.height / 2;
+  const shown = Math.min(rect.bottom, document.documentElement.clientHeight) - Math.max(rect.top, 0);
+  const onScreen = shown > rect.height / 2 && rect.right > 0 && rect.left < document.documentElement.clientWidth;
+  const visible = !protrudes && onScreen && looksLikeSkipLink(el);
+  if (!protrudes && !visible) return null;
   for (let node = el; node; node = node.parentElement) {
     if (movesBox(node)) return null;
     if (node === el || node === document.documentElement || node === document.body) continue;
@@ -73,7 +85,7 @@ _FIND_SCRIPT = """() => {
     if (['absolute', 'fixed', 'sticky'].includes(position) && node.getBoundingClientRect().top < 0) return null;
   }
   const selector = uniqueSelector(el);
-  return selector ? { selector, bottom: rect.bottom } : null;
+  return selector ? { selector, bottom: rect.bottom, visible } : null;
 }"""
 
 # Reads the selector's rect at rest, then its rect while focused (with
@@ -108,6 +120,7 @@ def _find(page, html: str, load) -> dict | None:
         if found:
             candidate = candidate or found
             candidate["bottom"] = max(candidate["bottom"], found["bottom"])
+            candidate["visible"] = candidate["visible"] or found["visible"]
     return candidate
 
 
@@ -124,19 +137,27 @@ def _same_rect(before: dict, after: dict) -> bool:
     return all(abs(before[key] - after[key]) <= _TOLERANCE for key in ("top", "left", "height"))
 
 
-def _verified(baseline: dict[int, dict], trial: dict[int, dict]) -> bool:
+def _verified(baseline: dict[int, dict], trial: dict[int, dict], visible: bool = False) -> bool:
     for width in _VIEWPORTS:
         rest, focused = trial[width]["rest"], trial[width]["focused"]
         before = baseline[width]["focused"]
         if rest is None or focused is None or before is None:
             return False
-        if rest["bottom"] > 0 or not _same_rect(before, focused):
+        hidden = rest["width"] <= 1 and rest["height"] <= 1 if visible else rest["bottom"] <= 0
+        if not hidden or not _same_rect(before, focused):
             return False
     return True
 
 
 def _style_rule(candidate: dict) -> str:
-    return f"{candidate['selector']}:not(:focus):not(:focus-within) {{ transform: translateY(-100%) !important; }}"
+    selector = f"{candidate['selector']}:not(:focus):not(:focus-within)"
+    if candidate.get("visible"):
+        return (
+            f"{selector} {{ position: absolute !important; width: 1px !important; height: 1px !important; "
+            "margin: -1px !important; padding: 0 !important; border: 0 !important; overflow: hidden !important; "
+            "clip: rect(0 0 0 0) !important; clip-path: inset(50%) !important; white-space: nowrap !important; }"
+        )
+    return f"{selector} {{ transform: translateY(-100%) !important; }}"
 
 
 def repair_protruding_skip_link(html: str, asset_root: str | Path | None = None) -> tuple[str, list[str]]:
@@ -173,7 +194,7 @@ def repair_protruding_skip_link(html: str, asset_root: str | Path | None = None)
                 baseline = _measure(page, stripped, candidate["selector"], load)
                 repaired = _inject_style(stripped, rule, "skip-link")
                 trial = _measure(page, repaired, candidate["selector"], load)
-                if not _verified(baseline, trial):
+                if not _verified(baseline, trial, bool(candidate.get("visible"))):
                     logger.warning("Skip-link repair did not verify, leaving HTML as-is")
                     return stripped, []
             finally:
@@ -184,4 +205,6 @@ def repair_protruding_skip_link(html: str, asset_root: str | Path | None = None)
 
     if existing == [rule]:
         return html, []
+    if candidate.get("visible"):
+        return repaired, [f"{candidate['selector']} visible at rest"]
     return repaired, [f"{candidate['selector']} +{candidate['bottom']:.1f}px"]
