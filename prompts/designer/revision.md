@@ -68,7 +68,12 @@ Apply supplied `Design Constraints` when they do not conflict with fidelity, usa
 
 When `Design Constraints` carries `defect_history`, it lists the defects found on the previous page and whether each one persists, is new, was reintroduced, or was fixed. Change the decisions behind the open ones. When it has no `variation_policy`, the page is being edited rather than redesigned: change only the decisions behind the listed defects and keep every other decision of the previous `DesignSpec` as it is.
 
-When `Design Constraints` carries `focus_dimensions` (one entry with the dimension `name` and its `score`), this revision exists to raise that dimension: make at least one concrete design decision on that axis, based on its feedback in `evaluation_result`. The Priority order above still applies; never trade away FeatureModel fidelity or the setback/regression restore instructions for it.
+When `Design Constraints` carries `focus_dimensions` (one entry with the dimension `name` and its `score`), this revision exists to raise that dimension: make at least one concrete structural or compositional design decision on that axis, based on its feedback in `evaluation_result`, rather than a cosmetic tweak (such as adding hover shadows or rewording descriptions).
+
+- When focusing on `visual_hierarchy`: fix the concrete focal, weight, or pacing weakness—such as subordinating a competing hero panel/lead copy so the headline and primary action clearly lead, tightening excessive inter-section gap bands, strengthening surface/scale separation between adjacent sections, or giving each section a single dominant focal anchor.
+- When focusing on `originality`: break template monotony structurally—replace an interchangeable uniform card grid or repeated vertical stack in at least one middle section with a subject-native layout pattern (for example, an asymmetric feature split, an indexed specification ledger, a ruled editorial list, or a contrast-banded spotlight) that extends `visual_direction` beyond the hero without inventing content or adding decorative clutter.
+
+The Priority order above still applies; never trade away FeatureModel fidelity or the setback/regression restore instructions for it.
 
 ## Output
 
