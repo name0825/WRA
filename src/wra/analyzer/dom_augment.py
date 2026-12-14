@@ -71,7 +71,7 @@ def merge_rendered_dom(static: FeatureModel, dom: FeatureModel, known_assets: se
         pair = (_key(link.text), link.href)
         if link.text.strip() and pair not in link_pairs:
             link_pairs.add(pair)
-            static.content.links.append(Link(text=link.text, href=link.href))
+            static.content.links.append(Link(text=link.text, href=link.href, label=link.label, section=link.section))
             added += 1
 
     new_texts = new_headings + new_paragraphs + new_list_items + new_labels

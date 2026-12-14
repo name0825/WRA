@@ -921,3 +921,34 @@ def test_link_restoration_is_never_adopted_with_regressions_or_more_floor_violat
     assert not state.record(_with_link(2, 9.0), ["regression: x"])
     assert not state.record(_with_link(3, 9.0, ["brief fact missing from page: A"]))
     assert state.best.iteration == 1
+
+
+def test_a_candidate_that_fixes_an_inherited_link_misplacement_is_adopted_within_tolerance() -> None:
+    features = FeatureModel(content={"links": [
+        {"text": "a", "href": "https://x.io/dmw", "section": "DMW"}, {"text": "a", "href": "https://x.io/wra", "section": "WRA"}]})
+    page = PreparedPage(slug="index", relative="index.html", html="", features=features, run_root=Path("."), data_dir=Path("."), is_entry=True)
+    state = _PageRun(page=page)
+    shifted = '<h3>DMW</h3><a href="https://x.io/wra">a</a><h3>WRA</h3><a href="https://x.io/dmw">a</a>'
+    correct = '<h3>DMW</h3><a href="https://x.io/dmw">a</a><h3>WRA</h3><a href="https://x.io/wra">a</a>'
+    best = _result(1, _evaluation(8.0))
+    best.html = shifted
+    state.record(best)
+    fixed = _result(2, _evaluation(7.8))
+    fixed.html = correct
+
+    assert state.restores_source_links(fixed, 7.8, 0, [])
+    assert not state.restores_source_links(best, 7.8, 0, [])
+
+
+def test_a_candidate_that_only_renames_the_heading_does_not_restore_a_misplaced_link() -> None:
+    features = FeatureModel(content={"links": [
+        {"text": "a", "href": "https://x.io/dmw", "section": "DMW"}, {"text": "a", "href": "https://x.io/wra", "section": "WRA"}]})
+    page = PreparedPage(slug="index", relative="index.html", html="", features=features, run_root=Path("."), data_dir=Path("."), is_entry=True)
+    state = _PageRun(page=page)
+    best = _result(1, _evaluation(8.0))
+    best.html = '<h3>DMW</h3><a href="https://x.io/wra">a</a><h3>WRA</h3><a href="https://x.io/dmw">a</a>'
+    state.record(best)
+    renamed = _result(2, _evaluation(7.8))
+    renamed.html = '<h3>Data</h3><a href="https://x.io/dmw">a</a><h3>Web</h3><a href="https://x.io/wra">a</a>'
+
+    assert not state.restores_source_links(renamed, 7.8, 0, [])

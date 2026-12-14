@@ -3,6 +3,8 @@ import unicodedata
 from html import unescape
 from urllib.parse import unquote
 
+from wra.analyzer.extractor import iter_nodes
+from wra.analyzer.html_parser import HTMLNode, parse_html
 from wra.browser.models import BrowserEvaluationResult
 from wra.core.models import FeatureModel
 from wra.validator.claims import find_meta_notes
@@ -111,6 +113,127 @@ def missing_source_links(html: str, features: FeatureModel) -> set[str]:
     return {key for key in (_normalize_href(link) for link in _source_key_links(features)) if key not in hrefs}
 
 
+def _sectioned_source_links(features: FeatureModel) -> dict[str, tuple[str, str]]:
+    key_links = {link.strip() for link in _source_key_links(features)}
+    counts: dict[str, int] = {}
+    for item in features.content.links:
+        if item.href:
+            key = _normalize_href(item.href)
+            counts[key] = counts.get(key, 0) + 1
+    found: dict[str, tuple[str, str]] = {}
+    for link in features.content.links:
+        if not link.href or not link.section or link.href.strip() not in key_links:
+            continue
+        key = _normalize_href(link.href)
+        if counts[key] == 1 and normalize_for_match(link.section):
+            found[key] = (link.href.strip(), link.section)
+    return found
+
+
+def _heading_text(node: HTMLNode) -> str:
+    return normalize_for_match(node.text_content()) if len(node.tag) == 2 and node.tag[0] == "h" and "1" <= node.tag[1] <= "6" else ""
+
+
+def _subtree_ids(node: HTMLNode, cache: dict) -> set[int]:
+    key = ("ids", id(node))
+    if key not in cache:
+        found = {id(node)}
+        for child in node.children:
+            found |= _subtree_ids(child, cache)
+        cache[key] = found
+    return cache[key]
+
+
+def _neutral_headings(features: FeatureModel, sections: set[str]) -> set[str]:
+    outline: list[tuple[int, str]] = []
+    states: dict[str, list[bool]] = {}
+    for heading in features.content.headings:
+        text = normalize_for_match(heading.text)
+        if not text:
+            continue
+        while outline and outline[-1][0] >= heading.level:
+            outline.pop()
+        states.setdefault(text, []).append(text not in sections and bool(outline) and outline[-1][1] in sections)
+        outline.append((heading.level, text))
+    return {text for text, flags in states.items() if all(flags)}
+
+
+def _competing_headings(root: HTMLNode, names: set[str], neutral: set[str]) -> set[int]:
+    return {id(node) for node in iter_nodes(root) if _heading_text(node) in names - neutral}
+
+
+def _subtree_headings(node: HTMLNode, cache: dict, competing: set[int]) -> set[str]:
+    if id(node) not in cache:
+        found = {text for text in (_heading_text(node),) if text and id(node) in competing}
+        for child in node.children:
+            found |= _subtree_headings(child, cache, competing)
+        cache[id(node)] = found
+    return cache[id(node)]
+
+
+def _collect_anchors(node: HTMLNode, chain: tuple[HTMLNode, ...], preceding: list[tuple[HTMLNode, str]], competing: set[int], anchors: dict[str, list[tuple[tuple[HTMLNode, ...], tuple[tuple[HTMLNode, str], ...]]]]) -> None:
+    for child in node.children:
+        if id(child) in competing:
+            preceding.append((child, _heading_text(child)))
+        below = (*chain, child)
+        if child.tag == "a" and child.attrs.get("href"):
+            anchors.setdefault(_normalize_href(child.attrs["href"]), []).append((below, tuple(preceding)))
+        _collect_anchors(child, below, preceding, competing, anchors)
+
+
+def _placed_under(chain: tuple[HTMLNode, ...], preceding: tuple[tuple[HTMLNode, str], ...], expected: str, competing: set[int], cache: dict) -> bool | None:
+    for ancestor in reversed(chain):
+        inside = _subtree_headings(ancestor, cache, competing)
+        if inside == {expected}:
+            return True
+        if inside and expected not in inside:
+            return False
+        if inside:
+            ids = _subtree_ids(ancestor, cache)
+            seen = [text for node, text in preceding if id(node) in ids]
+            return not seen or seen[-1] == expected
+        if ancestor.tag in ("footer", "nav"):
+            return None
+    return None
+
+
+def _source_link_verdicts(html: str, features: FeatureModel) -> dict[str, tuple[str, str, bool | None]]:
+    sectioned = _sectioned_source_links(features)
+    if not sectioned:
+        return {}
+    sections = {normalize_for_match(section) for _, section in sectioned.values()}
+    names = sections | {normalize_for_match(heading.text) for heading in features.content.headings} - {""}
+    root, cache = parse_html(html), {}
+    competing = _competing_headings(root, names, _neutral_headings(features, sections))
+    anchors: dict[str, list[tuple[tuple[HTMLNode, ...], tuple[tuple[HTMLNode, str], ...]]]] = {}
+    _collect_anchors(root, (root,), [], competing, anchors)
+    headings = _subtree_headings(root, cache, competing)
+    verdicts: dict[str, tuple[str, str, bool | None]] = {}
+    for key, (href, section) in sectioned.items():
+        expected = normalize_for_match(section)
+        if key not in anchors:
+            continue
+        placed = [_placed_under(chain, preceding, expected, competing, cache) for chain, preceding in anchors[key]] if expected in headings else [None]
+        verdicts[key] = (href, section, True if True in placed else False if False in placed else None)
+    return verdicts
+
+
+def _misplaced_source_links(html: str, features: FeatureModel) -> dict[str, tuple[str, str]]:
+    return {key: (href, section) for key, (href, section, placed) in _source_link_verdicts(html, features).items() if placed is False}
+
+
+def undecidable_source_links(html: str, features: FeatureModel) -> set[str]:
+    return {key for key, (_, _, placed) in _source_link_verdicts(html, features).items() if placed is None}
+
+
+def misplaced_source_links(html: str, features: FeatureModel) -> set[str]:
+    return set(_misplaced_source_links(html, features))
+
+
+def source_link_defects(html: str, features: FeatureModel) -> set[str]:
+    return missing_source_links(html, features) | {"misplaced:" + href for href in misplaced_source_links(html, features)}
+
+
 def find_regressions(base_html: str, base_browser: BrowserEvaluationResult | None, html: str, browser: BrowserEvaluationResult | None, features: FeatureModel, check_brief_facts: bool = False, check_source_items: bool = False, allow_rewording: bool = False) -> list[str]:
     """What a candidate lost or broke that the page it was derived from did not."""
     found: list[str] = []
@@ -128,6 +251,11 @@ def find_regressions(base_html: str, base_browser: BrowserEvaluationResult | Non
         key = _normalize_href(link)
         if key in base_hrefs and key not in hrefs:
             found.append(f"{PREFIX} source link no longer on the page: {link}")
+
+    base_misplaced = _misplaced_source_links(base_html, features)
+    for key, (link, section) in _misplaced_source_links(html, features).items():
+        if key not in base_misplaced:
+            found.append(f"{PREFIX} source link moved away from its section: {link} (expected under '{section}')")
 
     source_text = unicodedata.normalize("NFKC", all_source_text(features)).casefold()
     for item in sorted(_placeholders(html) - _placeholders(base_html)):

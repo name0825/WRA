@@ -64,6 +64,9 @@ _TRAILING_ELLIPSIS = re.compile(r"(?:\s*(?:\.{3}|…))+\s*$")
 _PUNCTUATION = re.compile(r"[^\w]")
 
 
+_LINK_PAIRING_FIELDS = {"content": {"links": {"__all__": {"label", "section"}}}}
+
+
 def _drop_in_page_anchor_hrefs(feature_model_dump: dict) -> dict:
     content = feature_model_dump.get("content", {})
     for entry in [*content.get("links", []), *content.get("buttons", [])]:
@@ -659,7 +662,7 @@ class LLMEvaluator:
             raise ValueError("Evaluator model is not configured")
         logger.info("Evaluation started: model=%s html_chars=%d browser_enabled=%s think=%s timeout=%s", selected_model, len(html), bool(browser_result and browser_result.enabled), selected_think, selected_timeout)
         payload = {
-            "feature_model": _drop_in_page_anchor_hrefs(features.model_dump(mode="json")),
+            "feature_model": _drop_in_page_anchor_hrefs(features.model_dump(mode="json", exclude=_LINK_PAIRING_FIELDS)),
             "design_spec": design_spec.model_dump(mode="json"),
             "generated_html": html,
             "browser_evaluation": browser_result.model_dump(mode="json", exclude={"wide_text_width_median": True, "wide_text_width_limiters": True, "wide_text_width_overwide": True, "wide_text_width_overwide_limiters": True, "craft": True,"viewports": {"__all__": {"screenshot_path"}}}) if browser_result is not None else None,
@@ -712,7 +715,7 @@ class LLMEvaluator:
                     # The level is the pipeline's, not the model's to report.
                     parsed["content_freedom"] = self._content_freedom
                     _apply_deterministic_caps(parsed, ux_findings or [], visual_findings or [])
-                    _verify_content_gate(parsed, html, content_findings or [], self._content_freedom, normalize_for_match(" ".join(_feature_strings(features.model_dump(mode="json")))))
+                    _verify_content_gate(parsed, html, content_findings or [], self._content_freedom, normalize_for_match(" ".join(_feature_strings(features.model_dump(mode="json", exclude=_LINK_PAIRING_FIELDS)))))
                     _enforce_factual_caps(parsed, content_findings or [])
                     _drop_refuted_claims(parsed, html, browser_result, visual_findings or [])
                     _apply_fact_loss_penalty(parsed, fact_loss_findings or [], self._content_freedom)

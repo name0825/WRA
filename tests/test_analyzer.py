@@ -522,3 +522,120 @@ def test_self_closing_slash_inside_foreign_object_leaves_html_open() -> None:
     div = foreign.children[0]
     assert div.tag == "div"
     assert [child.tag for child in div.children] == ["p"]
+
+
+def test_links_carry_their_aria_label_and_nearest_preceding_heading() -> None:
+    features = HTMLAnalyzer().analyze(
+        '<html><body><h1>Me</h1><a href="/me">GitHub</a><h3>DMW</h3><a href="/dmw" aria-label="DMW source">GitHub</a>'
+        '<a href="/same" aria-label="GitHub">GitHub</a><a href="/title" title=" Token  repo ">GitHub</a></body></html>'
+    )
+
+    assert [(link.href, link.label, link.section) for link in features.content.links] == [
+        ("/me", None, "Me"), ("/dmw", "DMW source", "DMW"), ("/same", None, "DMW"), ("/title", "Token repo", "DMW"),
+    ]
+
+
+def test_link_section_follows_the_enclosing_card_when_the_link_precedes_its_heading() -> None:
+    from wra.validator.regression import misplaced_source_links
+
+    html = (
+        '<html><body><h2>Projects</h2><div><a href="https://github.com/me/dmw"><img src="a.png"></a><h3>DMW</h3></div>'
+        '<div><a href="https://github.com/me/wra"><img src="b.png"></a><h3>WRA</h3></div>'
+        '<div><h3>One</h3><h3>Two</h3><a href="https://github.com/me/two">t</a></div></body></html>'
+    )
+    features = HTMLAnalyzer().analyze(html)
+
+    assert [(link.href, link.section) for link in features.content.links] == [
+        ("https://github.com/me/dmw", "DMW"), ("https://github.com/me/wra", "WRA"), ("https://github.com/me/two", "Two"),
+    ]
+    assert misplaced_source_links(html, features) == set()
+
+
+def test_link_before_a_title_and_subtitle_belongs_to_that_card() -> None:
+    from wra.validator.regression import find_regressions, misplaced_source_links
+
+    dmw, wra = "https://github.com/me/dmw", "https://github.com/me/WRA"
+    source = (
+        f'<html><body><h2>Projects</h2><div><a href="{dmw}"><img src="a.png"></a><h3>DMW</h3><h4>Personal project</h4></div>'
+        f'<div><a href="{wra}"><img src="b.png"></a><h3>WRA</h3><h4>Team project</h4></div></body></html>'
+    )
+    redesign = (
+        f'<html><body><h2>Projects</h2><div><h3>DMW</h3><h4>Personal project</h4><a href="{dmw}">g</a></div>'
+        f'<div><h3>WRA</h3><h4>Team project</h4><a href="{wra}">g</a></div></body></html>'
+    )
+    swapped = redesign.replace(dmw, "TMP").replace(wra, dmw).replace("TMP", wra)
+    features = HTMLAnalyzer().analyze(source)
+
+    assert [(link.href, link.section) for link in features.content.links] == [(dmw, "DMW"), (wra, "WRA")]
+    assert misplaced_source_links(source, features) == set()
+    assert misplaced_source_links(redesign, features) == set()
+    assert misplaced_source_links(swapped, features) == {dmw, wra}
+    assert find_regressions(redesign, None, swapped, None, features) != []
+
+
+def test_repeated_subtitles_do_not_leak_between_cards() -> None:
+    from wra.validator.regression import misplaced_source_links
+
+    dmw, wra = "https://github.com/me/dmw", "https://github.com/me/WRA"
+    source = (
+        f'<html><body><h2>Projects</h2><div><a href="{dmw}"><img src="a.png"></a><h3>DMW</h3><h4>Stack</h4></div>'
+        f'<div><a href="{wra}"><img src="b.png"></a><h3>WRA</h3><h4>Stack</h4></div></body></html>'
+    )
+    features = HTMLAnalyzer().analyze(source)
+    swapped = source.replace(dmw, "TMP").replace(wra, dmw).replace("TMP", wra)
+
+    assert misplaced_source_links(source, features) == set()
+    assert misplaced_source_links(swapped, features) == {dmw, wra}
+
+
+def test_footer_duplicates_do_not_hide_a_misplaced_link() -> None:
+    from wra.validator.regression import misplaced_source_links
+
+    dmw, wra = "https://github.com/me/dmw", "https://github.com/me/WRA"
+    source = f'<html><body><div><h3>DMW</h3><a href="{dmw}">g</a></div><div><h3>WRA</h3><a href="{wra}">g</a></div></body></html>'
+    features = HTMLAnalyzer().analyze(source)
+    footer = f'<footer><a href="{dmw}">d</a><a href="{wra}">w</a></footer>'
+    shifted = f'<html><body><div><h3>DMW</h3><a href="{wra}">g</a></div><div><h3>WRA</h3><a href="{dmw}">g</a></div>{footer}</body></html>'
+    correct = source.replace("</body>", f"{footer}</body>")
+
+    assert misplaced_source_links(shifted, features) == {dmw, wra}
+    assert misplaced_source_links(correct, features) == set()
+
+
+def test_an_unrelated_source_heading_nested_under_the_section_does_not_misplace_a_link() -> None:
+    from wra.validator.regression import misplaced_source_links
+
+    mail = "mailto:hello@example.com"
+    source = f'<html><body><h1>Hi</h1><h2>Contact</h2><a href="{mail}">m</a><h3>Email</h3><p>about email</p></body></html>'
+    features = HTMLAnalyzer().analyze(source)
+
+    assert misplaced_source_links(f'<h2>Contact</h2><div><h3>Email</h3><a href="{mail}">m</a></div>', features) == set()
+    assert misplaced_source_links(f'<h2>Contact</h2><a href="{mail}">m</a><h2>Email</h2>', features) == set()
+
+
+def test_extract_content_survives_a_superscript_digit_heading_tag() -> None:
+    from wra.analyzer.extractor import extract_content
+
+    assert extract_content(parse_html("<html><body><h²>x</h²><h2>y</h2></body></html>")).headings[-1].text == "y"
+
+
+def test_a_section_heading_under_an_unchecked_parent_still_competes() -> None:
+    from wra.validator.regression import misplaced_source_links
+
+    mail = "mailto:hello@example.com"
+    source = f'<html><body><h1>Jane</h1><section><h2>About</h2><p>x</p></section><section><h2>Contact</h2><a href="{mail}">m</a></section></body></html>'
+    features = HTMLAnalyzer().analyze(source)
+    candidate = f'<header><h1>Jane</h1></header><main><section><h2>About</h2><a href="{mail}">m</a></section><section><h2>Contact</h2><p>x</p></section></main>'
+
+    assert misplaced_source_links(source, features) == set()
+    assert misplaced_source_links(candidate, features) == {mail}
+
+
+def test_a_subtitle_promoted_to_the_section_level_stays_neutral() -> None:
+    from wra.validator.regression import misplaced_source_links
+
+    dmw = "https://github.com/me/dmw"
+    source = f'<html><body><article><h3>DMW</h3><a href="{dmw}">g</a><h4>Stack</h4></article></body></html>'
+    features = HTMLAnalyzer().analyze(source)
+
+    assert misplaced_source_links(f'<article><h3>DMW</h3><h3>Stack</h3><a href="{dmw}">g</a></article>', features) == set()

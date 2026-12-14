@@ -2,7 +2,7 @@
 
 from wra.browser.models import BrowserEvaluationResult, BrowserViewportResult
 from wra.core.models import FeatureModel
-from wra.validator.regression import find_regressions, missing_source_links
+from wra.validator.regression import find_regressions, misplaced_source_links, missing_source_links, source_link_defects, undecidable_source_links
 
 PHONE = "02-1234-5678"
 MAIL = "mailto:hello@example.com"
@@ -260,3 +260,89 @@ def test_missing_source_links_names_the_links_absent_from_the_page() -> None:
 
     assert missing_source_links("<p>none</p>", features) == {source}
     assert missing_source_links(f'<a href="{source}/">x</a>', features) == set()
+
+
+_PROJECTS = FeatureModel(content={"links": [
+    {"text": "GitHub", "href": "https://github.com/me", "section": "Hero"},
+    {"text": "GitHub", "href": "https://github.com/me/dmw", "section": "DMW"},
+    {"text": "GitHub", "href": "https://github.com/me/WRA", "section": "WRA"},
+    {"text": "GitHub", "href": "https://github.com/me", "section": "Contact"},
+]})
+_CORRECT = (
+    '<h1>Hero</h1><a href="https://github.com/me">g</a>'
+    '<h3>DMW</h3><a href="https://github.com/me/dmw">g</a>'
+    '<h3>WRA</h3><a href="https://github.com/me/WRA">g</a>'
+)
+_SHIFTED = (
+    '<h1>Hero</h1><h3>DMW</h3><a href="https://github.com/me">g</a>'
+    '<h3>WRA</h3><a href="https://github.com/me/dmw">g</a>'
+    '<h3>Token</h3><a href="https://github.com/me/WRA">g</a>'
+)
+
+
+def test_misplaced_source_links_flags_links_under_the_wrong_heading() -> None:
+    shifted = '<h3>DMW</h3><a href="https://github.com/me/WRA">g</a><h3>WRA</h3><a href="https://github.com/me/dmw">g</a>'
+
+    assert misplaced_source_links(shifted, _PROJECTS) == {"https://github.com/me/dmw", "https://github.com/me/WRA"}
+    assert misplaced_source_links(_CORRECT, _PROJECTS) == set()
+    assert source_link_defects(shifted, _PROJECTS) == {"https://github.com/me", "misplaced:https://github.com/me/dmw", "misplaced:https://github.com/me/WRA"}
+
+
+def test_misplaced_source_links_skips_reworded_headings_and_repeated_links() -> None:
+    renamed = '<h3>Data</h3><a href="https://github.com/me/WRA">g</a><h3>Web</h3><a href="https://github.com/me/dmw">g</a>'
+
+    assert misplaced_source_links(renamed, _PROJECTS) == set()
+    assert misplaced_source_links('<h3>DMW</h3><a href="https://github.com/me">g</a>', _PROJECTS) == set()
+
+
+def test_find_regressions_blames_only_newly_misplaced_source_links() -> None:
+    blamed = find_regressions(_CORRECT, None, _SHIFTED, None, _PROJECTS)
+
+    assert any("source link moved away from its section: https://github.com/me/dmw (expected under 'DMW')" in item for item in blamed)
+    assert find_regressions(_SHIFTED, None, _SHIFTED, None, _PROJECTS) == []
+
+
+def test_misplaced_source_links_follows_the_enclosing_container_not_only_the_preceding_heading() -> None:
+    contact = FeatureModel(content={"links": [{"text": "mail", "href": MAIL, "section": "Contact"}]})
+    nested = f'<h2>Contact</h2><div><h3>Email</h3><a href="{MAIL}">m</a></div>'
+    cards = '<div><h3>DMW</h3><a href="https://github.com/me/dmw">g</a></div><div><a href="https://github.com/me/WRA"><img src="a.png"></a><h3>WRA</h3></div>'
+    flat_swapped = '<h3>DMW</h3><h3>WRA</h3><a href="https://github.com/me/dmw">g</a><a href="https://github.com/me/WRA">g</a>'
+
+    assert misplaced_source_links(nested, contact) == set()
+    assert misplaced_source_links(cards, _PROJECTS) == set()
+    assert misplaced_source_links(flat_swapped, _PROJECTS) == {"https://github.com/me/dmw"}
+
+
+def test_undecidable_source_links_are_not_misplaced_and_buttons_do_not_hide_a_link() -> None:
+    renamed = '<h3>Data</h3><a href="https://github.com/me/WRA">g</a><h3>Web</h3><a href="https://github.com/me/dmw">g</a>'
+    assert undecidable_source_links(renamed, _PROJECTS) == {"https://github.com/me/dmw", "https://github.com/me/WRA"}
+    assert undecidable_source_links(_CORRECT, _PROJECTS) == set()
+
+    with_button = FeatureModel(content={
+        "links": [{"text": "g", "href": "https://github.com/me/dmw", "section": "DMW"}, {"text": "g", "href": "https://github.com/me/WRA", "section": "WRA"}],
+        "buttons": [{"text": "g", "href": "https://github.com/me/dmw"}],
+    })
+    shifted = '<h3>DMW</h3><a href="https://github.com/me/WRA">g</a><h3>WRA</h3><a href="https://github.com/me/dmw">g</a>'
+    assert misplaced_source_links(shifted, with_button) == {"https://github.com/me/dmw", "https://github.com/me/WRA"}
+
+
+def test_misplaced_source_links_flags_every_shifted_link_even_under_a_heading_the_source_has_no_link_for() -> None:
+    features = FeatureModel(content={
+        "links": [
+            {"text": "g", "href": "https://github.com/me", "section": "Hero"},
+            {"text": "g", "href": "https://github.com/me/dmw", "section": "DMW"},
+            {"text": "g", "href": "https://github.com/me/WRA", "section": "WRA"},
+            {"text": "g", "href": "https://github.com/me", "section": "Contact"},
+        ],
+        "headings": [{"level": 1, "text": "Hero"}, {"level": 3, "text": "DMW"}, {"level": 3, "text": "WRA"}, {"level": 3, "text": "Token"}],
+    })
+    cards = (
+        '<h1>Hero</h1><div><h3>DMW</h3><a href="https://github.com/me">g</a></div>'
+        '<div><h3>WRA</h3><a href="https://github.com/me/dmw">g</a></div><div><h3>Token</h3><a href="https://github.com/me/WRA">g</a></div>'
+    )
+    flat = '<h3>DMW</h3><a href="https://github.com/me">g</a><h3>WRA</h3><a href="https://github.com/me/dmw">g</a><h3>Token</h3><a href="https://github.com/me/WRA">g</a>'
+    expected = {"https://github.com/me/dmw", "https://github.com/me/WRA"}
+
+    assert misplaced_source_links(cards, features) == expected
+    assert misplaced_source_links(flat, features) == expected
+    assert len([item for item in find_regressions(_CORRECT, None, cards, None, features) if "moved away" in item]) == 2

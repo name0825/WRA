@@ -579,6 +579,8 @@ class Heading(BaseModel):
 class Link(BaseModel):
     text: str
     href: str | None = None
+    label: str | None = None
+    section: str | None = None
 
 
 class Image(BaseModel):

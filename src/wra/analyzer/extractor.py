@@ -68,10 +68,56 @@ def extract_metadata(root: HTMLNode) -> Metadata:
     )
 
 
+def _link_sections(root: HTMLNode) -> dict[int, str | None]:
+    order = {id(node): index for index, node in enumerate(iter_nodes(root))}
+    inside_cache: dict[int, list[tuple[int, str]]] = {}
+
+    def inside(node: HTMLNode) -> list[tuple[int, str]]:
+        if id(node) not in inside_cache:
+            text = node.text_content() if node is not root and len(node.tag) == 2 and node.tag[0] == "h" and "1" <= node.tag[1] <= "6" else ""
+            found = [(order[id(node)], text)] if text else []
+            for child in node.children:
+                found += inside(child)
+            inside_cache[id(node)] = found
+        return inside_cache[id(node)]
+
+    def section_of(anchor: HTMLNode, chain: tuple[HTMLNode, ...]) -> str | None:
+        position = order[id(anchor)]
+        for ancestor in reversed(chain):
+            found = inside(ancestor)
+            if not found:
+                continue
+            if len(found) == 1:
+                return found[0][1]
+            before = [text for index, text in found if index < position]
+            if before:
+                return before[-1]
+            return found[0][1]
+        preceding = [text for index, text in inside(root) if index < position]
+        return preceding[-1] if preceding else None
+
+    sections: dict[int, str | None] = {}
+
+    def walk(node: HTMLNode, chain: tuple[HTMLNode, ...]) -> None:
+        for child in node.children:
+            below = (*chain, child)
+            if child.tag == "a":
+                sections[id(child)] = section_of(child, below)
+            walk(child, below)
+
+    walk(root, (root,))
+    return sections
+
+
 def extract_content(root: HTMLNode) -> Content:
-    headings = [Heading(level=int(node.tag[1]), text=node.text_content()) for node in iter_nodes(root) if len(node.tag) == 2 and node.tag[0] == "h" and node.tag[1].isdigit()]
+    headings = [Heading(level=int(node.tag[1]), text=node.text_content()) for node in iter_nodes(root) if len(node.tag) == 2 and node.tag[0] == "h" and "1" <= node.tag[1] <= "6"]
     paragraphs = [node.text_content() for node in find_nodes(root, "p") if node.text_content()]
-    links = [Link(text=node.text_content(), href=node.attrs.get("href") or None) for node in find_nodes(root, "a")]
+    sections = _link_sections(root)
+    links: list[Link] = []
+    for node in find_nodes(root, "a"):
+        text = node.text_content()
+        label = " ".join((node.attrs.get("aria-label") or node.attrs.get("title") or "").split())
+        links.append(Link(text=text, href=node.attrs.get("href") or None, label=label if label and label != text else None, section=sections[id(node)]))
     buttons: list[Button] = []
     for node in find_nodes(root, "button"):
         buttons.append(Button(text=node.text_content(), href=node.attrs.get("formaction") or None))

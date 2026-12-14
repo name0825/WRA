@@ -31,7 +31,7 @@ from wra.validator.facts import find_missing_business_facts
 from wra.validator.forms import find_invented_forms
 from wra.validator.html import HTMLValidationResult, validate_html
 from wra.validator.language import find_language_drift, output_language_rule
-from wra.validator.regression import find_regressions, missing_source_links
+from wra.validator.regression import find_regressions, source_link_defects, undecidable_source_links
 from wra.validator.syntax import find_syntax_defects
 from wra.validator.tokens import find_corrupted_tokens
 from wra.validator.visual import browser_craft_metrics, find_refinable_browser_defects, find_stuck_reveal_defects, find_visual_defects
@@ -122,7 +122,9 @@ class _PageRun:
         best_html, html = getattr(self.best, "html", None), getattr(result, "html", None)
         if best_html is None or html is None:
             return False
-        if not missing_source_links(html, self.page.features) < missing_source_links(best_html, self.page.features):
+        before = source_link_defects(best_html, self.page.features)
+        undecided = {"misplaced:" + key for key in undecidable_source_links(html, self.page.features)} & before
+        if not source_link_defects(html, self.page.features) | undecided < before:
             return False
         return score >= self.repair_floor() and violations <= len(_floor_violations(self.best))
 

@@ -1670,3 +1670,11 @@ def test_evaluator_does_not_schema_retry_a_raw_transport_error(tmp_path, error):
         evaluator.evaluate(FeatureModel(), make_spec(), "<html></html>")
 
     assert len(client.calls) == 1
+
+
+def test_link_pairing_fields_stay_out_of_the_evaluator_feature_model():
+    from wra.evaluator.llm import _LINK_PAIRING_FIELDS
+
+    features = FeatureModel(content={"links": [{"text": "g", "href": "https://x.io", "label": "aria", "section": "DMW"}]})
+
+    assert features.model_dump(mode="json", exclude=_LINK_PAIRING_FIELDS)["content"]["links"] == [{"text": "g", "href": "https://x.io"}]
