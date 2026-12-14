@@ -155,7 +155,7 @@ def _neutral_headings(features: FeatureModel, sections: set[str]) -> set[str]:
             outline.pop()
         states.setdefault(text, []).append(text not in sections and bool(outline) and outline[-1][1] in sections)
         outline.append((heading.level, text))
-    return {text for text, flags in states.items() if all(flags)}
+    return {text for text, flags in states.items() if all(flags) or (len(flags) > 1 and text not in sections)}
 
 
 def _competing_headings(root: HTMLNode, names: set[str], neutral: set[str]) -> set[int]:

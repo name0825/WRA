@@ -1,4 +1,5 @@
 import re
+from collections import Counter
 from collections.abc import Iterable
 
 from wra.analyzer.html_parser import HTMLNode
@@ -81,18 +82,23 @@ def _link_sections(root: HTMLNode) -> dict[int, str | None]:
             inside_cache[id(node)] = found
         return inside_cache[id(node)]
 
+    counts = Counter(text for _, text in inside(root))
+
     def section_of(anchor: HTMLNode, chain: tuple[HTMLNode, ...]) -> str | None:
         position = order[id(anchor)]
+        fallback = None
         for ancestor in reversed(chain):
             found = inside(ancestor)
             if not found:
                 continue
-            if len(found) == 1:
-                return found[0][1]
-            before = [text for index, text in found if index < position]
-            if before:
-                return before[-1]
-            return found[0][1]
+            texts = [text for index, text in found if index < position] or [found[0][1]]
+            if fallback is None:
+                fallback = texts[-1]
+            for text in reversed(texts):
+                if counts[text] == 1:
+                    return text
+        if fallback is not None:
+            return fallback
         preceding = [text for index, text in inside(root) if index < position]
         return preceding[-1] if preceding else None
 

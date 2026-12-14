@@ -551,6 +551,21 @@ def test_link_section_follows_the_enclosing_card_when_the_link_precedes_its_head
     assert misplaced_source_links(html, features) == set()
 
 
+def test_repeated_subheading_does_not_become_the_link_section() -> None:
+    cards = "".join(
+        f'<article><div><h3>{title}</h3><p>d</p><div><h4>주요 기능</h4><ul><li>a</li></ul></div><div><h4>기술 스택</h4><ul><li>b</li></ul></div>'
+        f'<a href="https://github.com/me/{repo}">g</a></div></article>'
+        for title, repo in (("DMW", "dmw"), ("WRA", "WRA"), ("Token Monitor", "Token-Monitor"))
+    )
+    html = f'<html><body><h2>기술 스택</h2><ul><li>Python</li></ul><h2>프로젝트</h2>{cards}</body></html>'
+
+    assert [link.section for link in HTMLAnalyzer().analyze(html).content.links] == ["DMW", "WRA", "Token Monitor"]
+
+    all_repeated = "".join(f'<div><h4>기능</h4><h4>스택</h4><a href="https://github.com/me/{repo}">g</a></div>' for repo in ("a", "b"))
+
+    assert [link.section for link in HTMLAnalyzer().analyze(f'<html><body>{all_repeated}</body></html>').content.links] == ["스택", "스택"]
+
+
 def test_link_before_a_title_and_subtitle_belongs_to_that_card() -> None:
     from wra.validator.regression import find_regressions, misplaced_source_links
 

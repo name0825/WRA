@@ -346,3 +346,42 @@ def test_misplaced_source_links_flags_every_shifted_link_even_under_a_heading_th
     assert misplaced_source_links(cards, features) == expected
     assert misplaced_source_links(flat, features) == expected
     assert len([item for item in find_regressions(_CORRECT, None, cards, None, features) if "moved away" in item]) == 2
+
+
+def _repeated_subheading_page(links: tuple[str, str, str], flat: bool) -> str:
+    me = "https://github.com/me"
+    titles = ("DMW", "WRA", "Token Monitor")
+    details = '<h4>주요 기능</h4><ul><li>a</li></ul><h4>기술 스택</h4><ul><li>b</li></ul>'
+    if flat:
+        cards = "".join(f'<article><div class="flex"><h3>{title}</h3><a href="{href}">g</a></div><div>{details}</div></article>' for title, href in zip(titles, links))
+    else:
+        cards = "".join(f'<article><div><h3>{title}</h3><p>d</p><div>{details}</div><a href="{href}">g</a></div></article>' for title, href in zip(titles, links))
+    return f'<html><body><h1>Me</h1><a href="{me}">hero</a><h2>기술 스택</h2><ul><li>Python</li></ul><h2>프로젝트</h2>{cards}<h2>Contact</h2><a href="{me}">c</a></body></html>'
+
+
+def test_repeated_subheadings_per_card_neither_hide_nor_fake_a_moved_link() -> None:
+    from wra.analyzer.analyzer import HTMLAnalyzer
+
+    me = "https://github.com/me"
+    dmw, wra, token = f"{me}/dmw", f"{me}/WRA", f"{me}/Token-Monitor"
+    source = _repeated_subheading_page((dmw, wra, token), flat=False)
+    features = HTMLAnalyzer().analyze(source)
+    candidate_ok = _repeated_subheading_page((dmw, wra, token), flat=True)
+    shifted = _repeated_subheading_page((me, dmw, wra), flat=True)
+
+    assert misplaced_source_links(source, features) == set()
+    assert misplaced_source_links(candidate_ok, features) == set()
+    assert not [item for item in find_regressions(source, None, candidate_ok, None, features) if "moved away" in item]
+    assert misplaced_source_links(shifted, features) == {dmw, wra}
+    assert len([item for item in find_regressions(source, None, shifted, None, features) if "moved away" in item]) == 2
+
+
+def test_link_stored_under_a_repeated_heading_is_undecidable_not_misplaced() -> None:
+    repo = "https://github.com/me/dmw"
+    features = FeatureModel(content={
+        "links": [{"text": "g", "href": repo, "section": "기술 스택"}],
+        "headings": [{"level": 4, "text": "기술 스택"}, {"level": 4, "text": "기술 스택"}],
+    })
+    html = f'<div><h4>기술 스택</h4><a href="{repo}">g</a></div><div><h4>기술 스택</h4></div>'
+
+    assert repo not in misplaced_source_links(html, features)
