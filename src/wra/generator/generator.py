@@ -18,6 +18,7 @@ from wra.validator.tokens import repair_corrupted_tokens, repair_dropped_numeral
 from wra.validator.structure import repair_structure
 from .contrast_repair import repair_low_contrast
 from .fixed_trap_repair import find_head_close, mask_raw_text, repair_trapped_fixed
+from .font_link_repair import repair_google_pretendard
 from .js_repair import repair_js_syntax
 from .logo_repair import repair_oversized_header_logo
 from .main_repair import repair_missing_main
@@ -175,6 +176,9 @@ class HTMLGenerator:
                 html, fixed_trap_repairs = _guarded(repair_trapped_fixed, html, asset_root=asset_root)
                 if fixed_trap_repairs:
                     logger.info("Repaired trapped fixed elements: %s", fixed_trap_repairs)
+                html, font_link_repairs = _guarded(repair_google_pretendard, html)
+                if font_link_repairs:
+                    logger.info("Repaired Pretendard font links: %s", font_link_repairs)
                 html, reveal_repairs = _guarded(repair_js_off_hidden, html, asset_root=asset_root)
                 if reveal_repairs:
                     logger.info("Repaired JS-off hidden content: %s", reveal_repairs)

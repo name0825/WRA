@@ -7,6 +7,7 @@ from wra.core.models import LOCAL_DIMENSIONS, ContentFreedom, EvaluationResult, 
 from wra.designer.schema import DesignSpec
 from wra.generator.contrast_repair import repair_low_contrast
 from wra.generator.fixed_trap_repair import mask_raw_text, repair_trapped_fixed
+from wra.generator.font_link_repair import repair_google_pretendard
 from wra.generator.generator import _guarded
 from wra.generator.js_repair import repair_js_syntax
 from wra.generator.logo_repair import repair_oversized_header_logo
@@ -177,6 +178,9 @@ class HTMLRefiner:
                 refined, fixed_trap_repairs = _guarded(repair_trapped_fixed, refined, asset_root=asset_root)
                 if fixed_trap_repairs:
                     logger.info("Repaired trapped fixed elements: %s", fixed_trap_repairs)
+                refined, font_link_repairs = _guarded(repair_google_pretendard, refined)
+                if font_link_repairs:
+                    logger.info("Repaired Pretendard font links: %s", font_link_repairs)
                 refined, reveal_repairs = _guarded(repair_js_off_hidden, refined, asset_root=asset_root)
                 if reveal_repairs:
                     logger.info("Repaired JS-off hidden content: %s", reveal_repairs)
