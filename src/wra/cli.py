@@ -41,10 +41,16 @@ OUTPUT_ROOT = Path("output")
 
 
 def create_run_directory() -> Path:
+    OUTPUT_ROOT.mkdir(parents=True, exist_ok=True)
     timestamp = datetime.now().strftime("run_%Y%m%d_%H%M%S")
-    run_dir = OUTPUT_ROOT / timestamp
-    run_dir.mkdir(parents=True, exist_ok=False)
-    return run_dir
+    for suffix in ["", *(f"_{number}" for number in range(1, 100))]:
+        run_dir = OUTPUT_ROOT / f"{timestamp}{suffix}"
+        try:
+            run_dir.mkdir(exist_ok=False)
+        except FileExistsError:
+            continue
+        return run_dir
+    raise FileExistsError(f"no free run directory for {timestamp}")
 
 
 def _role_client(llm_client, pool, role: str):
