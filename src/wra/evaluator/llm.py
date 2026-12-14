@@ -204,6 +204,11 @@ _WEAK_NAME_FORMS = (
     re.compile(rf"(?<![가-힣])({_LONE_SURNAME})\s+{_TITLE}{_NOT_PRODUCT_WORD}(?:님)?(?:{_PARTICLE})?(?![가-힣])"),
 )
 _ORDINAL_PREFIX = re.compile(r"^\s*\d{1,3}[.)]\s+")
+_LINK_TEXT = re.compile(r"(?i:\b(?:https?://|www\.)|^\s*[\w.-]+\.[a-z]{2,}/)|^\s*(?i:tel:\+?[\d(][\d\-()]*|mailto:\S+)\s*$")
+
+
+def _is_link_text(text: str) -> bool:
+    return _LINK_TEXT.search(text) is not None
 _VOID_TAGS = frozenset({"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"})
 _NEVER_SHOWN_TAGS = frozenset({"script", "style", "template", "noscript", "title"})
 _HIDING_DECLARATION = re.compile(r"(?<![\w-])(?:display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse))", re.IGNORECASE)
@@ -388,6 +393,8 @@ def _refute_content_defect(defect: dict, visible_text: str, shown_text: str, con
         source_text = _PUNCTUATION.sub("", normalize_for_match(_TRAILING_ELLIPSIS.sub("", _ORDINAL_PREFIX.sub("", raw_source_text))))
         return len(source_text) >= _MIN_MISSING_SOURCE_LENGTH and source_text in _PUNCTUATION.sub("", shown_text)
     if kind == "altered":
+        if _is_link_text(raw_source_text) or _is_link_text(str(defect.get("rendered_text") or "")):
+            return rendered_text == source_text
         if not rendered_text or rendered_text == source_text or rendered_text not in visible_text:
             return True
         if rendered_text == normalize_for_match(_ORDINAL_PREFIX.sub("", raw_source_text)):

@@ -108,6 +108,39 @@ def _gated(source_text: str, rendered_text: str, haystack: str) -> dict:
     return parsed
 
 
+def test_altered_link_defects_whose_urls_live_in_hrefs_do_not_lift_the_gate() -> None:
+    defects = [
+        {"kind": "altered", "source_text": "WRA project link", "rendered_text": "https://github.com/name0825/dmw"},
+        {"kind": "altered", "source_text": "Token Monitor project link", "rendered_text": "https://github.com/name0825/WRA"},
+    ]
+    parsed = {"content_preservation": {"score": 4.0, "feedback": ""}, "content_defects": defects}
+    html = '<a href="https://github.com/name0825/dmw">WRA</a><a href="https://github.com/name0825/WRA">Token Monitor</a>'
+    _verify_content_gate(parsed, html, [], "madmax", normalize_for_match("WRA project link Token Monitor project link"))
+    assert parsed["content_preservation"]["score"] == 4.0
+    assert len(parsed["content_defects"]) == 2
+
+
+@pytest.mark.parametrize("source_text", ["Tel: 02-1234-5678", "tel: 02-1234-5678"])
+def test_an_altered_phone_label_is_not_treated_as_a_link_and_is_lifted_when_the_rendered_text_is_absent(source_text: str) -> None:
+    parsed = {
+        "content_preservation": {"score": 4.0, "feedback": ""},
+        "content_defects": [{"kind": "altered", "source_text": source_text, "rendered_text": "연락처 02-1234-5678"}],
+    }
+    _verify_content_gate(parsed, "<p>전화 02-1234-5678</p>", [], "madmax", normalize_for_match(source_text))
+    assert parsed["content_preservation"]["score"] > CONTENT_GATE_THRESHOLD
+    assert parsed["content_defects"] == []
+
+
+def test_a_bare_tel_uri_is_treated_as_a_link_and_does_not_lift_the_gate() -> None:
+    parsed = {
+        "content_preservation": {"score": 4.0, "feedback": ""},
+        "content_defects": [{"kind": "altered", "source_text": "TEL:+8221234", "rendered_text": "연락처 02-1234"}],
+    }
+    _verify_content_gate(parsed, "<p>전화 02-1234</p>", [], "madmax", normalize_for_match("TEL:+8221234"))
+    assert parsed["content_preservation"]["score"] == 4.0
+    assert len(parsed["content_defects"]) == 1
+
+
 def test_a_rewording_that_names_terms_from_elsewhere_in_the_source_is_lifted() -> None:
     parsed = _gated(_HERO_SOURCE, _HERO_RENDERED, "화면 분석 후 llm으로 새 HTML을 만든다 Windows 오버레이 앱")
     assert parsed["content_preservation"]["score"] > CONTENT_GATE_THRESHOLD
