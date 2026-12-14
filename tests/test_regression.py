@@ -2,7 +2,7 @@
 
 from wra.browser.models import BrowserEvaluationResult, BrowserViewportResult
 from wra.core.models import FeatureModel
-from wra.validator.regression import find_regressions
+from wra.validator.regression import find_regressions, missing_source_links
 
 PHONE = "02-1234-5678"
 MAIL = "mailto:hello@example.com"
@@ -252,3 +252,11 @@ def test_a_bracket_label_is_matched_as_a_whole_word_in_the_source() -> None:
         assert find_regressions("<p>hi</p>", None, f"<p>[{label}]</p>", None, features), label
     features = FeatureModel(content={"text": ["Read more"]})
     assert find_regressions("<p>hi</p>", None, "<p>[Read more]</p>", None, features) == []
+
+
+def test_missing_source_links_names_the_links_absent_from_the_page() -> None:
+    source = "https://github.com/name0825/Token-Monitor"
+    features = FeatureModel(content={"links": [{"text": "x", "href": source}]})
+
+    assert missing_source_links("<p>none</p>", features) == {source}
+    assert missing_source_links(f'<a href="{source}/">x</a>', features) == set()

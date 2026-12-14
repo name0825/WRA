@@ -106,6 +106,11 @@ def _lost_source_items(base_html: str, html: str, features: FeatureModel, allow_
     return found[:_MAX_LOST_ITEMS]
 
 
+def missing_source_links(html: str, features: FeatureModel) -> set[str]:
+    hrefs = {_normalize_href(href) for href in _HREF_RE.findall(html)}
+    return {key for key in (_normalize_href(link) for link in _source_key_links(features)) if key not in hrefs}
+
+
 def find_regressions(base_html: str, base_browser: BrowserEvaluationResult | None, html: str, browser: BrowserEvaluationResult | None, features: FeatureModel, check_brief_facts: bool = False, check_source_items: bool = False, allow_rewording: bool = False) -> list[str]:
     """What a candidate lost or broke that the page it was derived from did not."""
     found: list[str] = []

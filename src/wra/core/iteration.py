@@ -31,7 +31,7 @@ from wra.validator.facts import find_missing_business_facts
 from wra.validator.forms import find_invented_forms
 from wra.validator.html import HTMLValidationResult, validate_html
 from wra.validator.language import find_language_drift, output_language_rule
-from wra.validator.regression import find_regressions
+from wra.validator.regression import find_regressions, missing_source_links
 from wra.validator.syntax import find_syntax_defects
 from wra.validator.tokens import find_corrupted_tokens
 from wra.validator.visual import browser_craft_metrics, find_refinable_browser_defects, find_stuck_reveal_defects, find_visual_defects
@@ -84,6 +84,7 @@ class _PageRun:
     page: PreparedPage
     last: IterationResult | None = None
     best: IterationResult | None = None
+    peak: float | None = None
     base: IterationResult | None = None
     stalled: int = 0
     setback: dict | None = None
@@ -109,7 +110,21 @@ class _PageRun:
             return False
         if not find_stuck_reveal_defects(getattr(self.best, "browser", None)) or find_stuck_reveal_defects(browser):
             return False
-        return score >= self.best.evaluation.overall_score - REPAIR_TOLERANCE and violations <= len(_floor_violations(self.best))
+        return score >= self.repair_floor() and violations <= len(_floor_violations(self.best))
+
+    def repair_floor(self) -> float:
+        best_score = self.best.evaluation.overall_score
+        return (best_score if self.peak is None else max(self.peak, best_score)) - REPAIR_TOLERANCE
+
+    def restores_source_links(self, result: IterationResult, score: float | None, violations: int, regressions: Sequence[str]) -> bool:
+        if regressions or score is None or self.best is None or self.best.evaluation is None:
+            return False
+        best_html, html = getattr(self.best, "html", None), getattr(result, "html", None)
+        if best_html is None or html is None:
+            return False
+        if not missing_source_links(html, self.page.features) < missing_source_links(best_html, self.page.features):
+            return False
+        return score >= self.repair_floor() and violations <= len(_floor_violations(self.best))
 
     def reintroduces_stuck_reveal(self, score: float | None, browser: BrowserEvaluationResult | None) -> bool:
         if score is None or self.best is None or self.best.evaluation is None:
@@ -145,13 +160,19 @@ class _PageRun:
         violations = len(_floor_violations(result))
         best_violations = len(_floor_violations(self.best)) if self.best is not None else 0
         outranked = self.best is None or outranks(score, violations, self.best_score, best_violations)
-        repaired = not outranked and self.repairs_stuck_reveal(score, violations, getattr(result, "browser", None))
+        reveal_repaired = not outranked and self.repairs_stuck_reveal(score, violations, getattr(result, "browser", None))
+        links_restored = not outranked and not reveal_repaired and self.restores_source_links(result, score, violations, regressions)
+        repaired = reveal_repaired or links_restored
         blocked = self.reintroduces_stuck_reveal(score, getattr(result, "browser", None))
         improved = publishable and not blocked and (outranked or repaired) and self.adopts(violations, regressions)
         if improved:
-            if repaired:
+            if reveal_repaired:
                 logger.info("Page '%s' iteration %d repairs stuck reveal content: adopted at %.2f vs best %.2f", self.page.slug, result.iteration, score, self.best_score)
+            elif links_restored:
+                logger.info("Page '%s' iteration %d restores source links the best lacked: adopted at %.2f vs best %.2f", self.page.slug, result.iteration, score, self.best_score)
             self.best = result
+            if score is not None and (self.peak is None or score > self.peak):
+                self.peak = score
             self.stalled = 0
         else:
             self.stalled += 1

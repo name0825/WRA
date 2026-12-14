@@ -850,3 +850,74 @@ def test_a_stuck_result_beyond_the_tolerance_replaces_a_clean_best() -> None:
 
     assert state.record(_candidate(7.8, forced_visible=1))
     assert state.best.iteration == 2
+
+
+SOURCE_LINK = "https://github.com/name0825/Token-Monitor"
+
+
+def _link_state(best_score: float, best_violations: list[str] | None = None) -> _PageRun:
+    page = PreparedPage(slug="index", relative="index.html", html="", run_root=Path("."), data_dir=Path("."), is_entry=True,
+                        features=FeatureModel(content={"links": [{"text": "source", "href": SOURCE_LINK}]}))
+    state = _PageRun(page=page)
+    best = _result(1, _evaluation(best_score))
+    best.floor_violations = best_violations or []
+    state.record(best)
+    return state
+
+
+def _with_link(iteration: int, score: float, violations: list[str] | None = None) -> SimpleNamespace:
+    result = _result(iteration, _evaluation(score))
+    result.html = f'<a href="{SOURCE_LINK}">source</a>'
+    result.floor_violations = violations or []
+    return result
+
+
+def test_a_candidate_restoring_a_lost_source_link_within_tolerance_becomes_the_best() -> None:
+    state = _link_state(9.25)
+    candidate = _with_link(2, 9.0)
+
+    assert state.record(candidate)
+    assert state.best is candidate
+
+
+def test_a_candidate_restoring_a_lost_source_link_beyond_tolerance_is_not_adopted() -> None:
+    state = _link_state(9.25)
+
+    assert not state.record(_with_link(2, 8.5))
+    assert state.best.iteration == 1
+
+
+def test_successive_link_restorations_cannot_drift_below_the_tolerance_of_the_peak() -> None:
+    other_link = "https://github.com/name0825/WRA"
+    page = PreparedPage(slug="index", relative="index.html", html="", run_root=Path("."), data_dir=Path("."), is_entry=True,
+                        features=FeatureModel(content={"links": [{"text": "source", "href": SOURCE_LINK}, {"text": "wra", "href": other_link}]}))
+    state = _PageRun(page=page)
+    state.record(_result(1, _evaluation(9.25)))
+    first = _result(2, _evaluation(8.9))
+    first.html = f'<a href="{SOURCE_LINK}">source</a>'
+    second = _result(3, _evaluation(8.6))
+    second.html = f'<a href="{SOURCE_LINK}">source</a><a href="{other_link}">wra</a>'
+
+    assert state.record(first)
+    assert not state.record(second)
+    assert state.best is first
+
+
+def test_a_reveal_repair_cannot_stack_its_tolerance_on_a_link_restoration_below_the_peak() -> None:
+    state = _link_state(9.25)
+    state.best.browser = _browser(1)
+    restored = _with_link(2, 8.75)
+    restored.browser = _browser(1)
+    repaired = _with_link(3, 8.25)
+    repaired.browser = _browser(0)
+
+    assert state.record(restored)
+    assert not state.record(repaired)
+    assert state.best is restored
+
+
+def test_link_restoration_is_never_adopted_with_regressions_or_more_floor_violations() -> None:
+    state = _link_state(9.25)
+    assert not state.record(_with_link(2, 9.0), ["regression: x"])
+    assert not state.record(_with_link(3, 9.0, ["brief fact missing from page: A"]))
+    assert state.best.iteration == 1
