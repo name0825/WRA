@@ -842,6 +842,11 @@ class EvaluationResult(BaseModel):
     # Points taken off the graded mean for source facts the page dropped.
     # Supplied by the evaluator from deterministic findings, never by the model.
     fact_loss_penalty: float = Field(0, ge=0)
+    pre_gate_score: float | None = None
+
+    @property
+    def content_gated(self) -> bool:
+        return self.pre_gate_score is not None and self.overall_score < self.pre_gate_score
 
     @model_validator(mode="before")
     @classmethod
@@ -903,12 +908,14 @@ class EvaluationResult(BaseModel):
             if penalty:
                 logger.info("Fact-loss penalty applied: overall=%.2f->%.2f penalty=%.2f", mean, max(0.0, mean - penalty), penalty)
             self.overall_score = max(0.0, mean - penalty)
+            self.pre_gate_score = None
             return self
 
         mean = sum(dimension.score for dimension in graded) / len(graded)
         score = max(0.0, mean - penalty)
         if penalty:
             logger.info("Fact-loss penalty applied: overall=%.2f->%.2f penalty=%.2f", mean, score, penalty)
+        self.pre_gate_score = score
         if self.content_preservation.score < CONTENT_GATE_THRESHOLD:
             capped = min(score, self.content_preservation.score)
             if capped < score:

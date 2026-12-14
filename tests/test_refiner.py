@@ -134,6 +134,14 @@ def test_the_repairs_reach_the_prompt_with_their_context() -> None:
     assert '"with":"취급품목"' in prompt
 
 
+def test_source_page_facts_reach_the_prompt_with_their_source_line() -> None:
+    client = ReplyClient(BETTER)
+    _refiner(client).refine(FeatureModel(), PAGE, _evaluation(), missing_brief_facts=[{"fact": "2023.05.10", "source_line": "Grand Prize 2023.05.10"}])
+    prompt = client.prompts[0]
+    assert "missing_brief_facts" in prompt
+    assert '"source_line":"Grand Prize 2023.05.10"' in prompt
+
+
 def test_only_the_weakest_dimensions_are_targeted() -> None:
     refiner = _refiner(ReplyClient(BETTER), weakest=2)
     weakest = refiner.weakest_dimensions(_evaluation(ux=4.0, readability=5.0, originality=6.0))

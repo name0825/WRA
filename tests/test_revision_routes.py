@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -7,8 +8,9 @@ import pytest
 from support import sample_config_data
 from test_hill_climbing import FULL, PHONE, _HtmlGenerator, _NoteDesigner, _ScriptedEvaluator, _config, _evaluation, _refining_engine, _result, _state
 from wra.browser.models import BrowserEvaluationResult
-from wra.core.iteration import IterationEngine, _focus_dimensions
-from wra.core.models import FeatureModel, WRAConfig
+from wra.core.iteration import IterationEngine, _dropped_source_facts, _focus_dimensions, _restorable_dates
+from wra.validator.dates import MISPAIRED_DATE_PREFIX
+from wra.core.models import EvaluationResult, FeatureModel, WRAConfig
 from wra.validator.html import HTMLValidationResult
 from wra.core.output import OutputManager
 from wra.core.preparation import PreparedPage
@@ -135,7 +137,7 @@ class _FailingRefiner:
         raise RuntimeError("refiner failed")
 
 
-def _run(tmp_path: Path, monkeypatch, mode: str, generator, refiner=None, evaluations=None, threshold: float = 99.0):
+def _run(tmp_path: Path, monkeypatch, mode: str, generator, refiner=None, evaluations=None, threshold: float = 99.0, page_html: str = "", created: bool = True):
     monkeypatch.setattr("wra.core.iteration.validate_html", lambda html, features, content_freedom="low": HTMLValidationResult(valid=True))
     monkeypatch.setattr("wra.core.iteration.find_corrupted_tokens", lambda html, features, content_freedom="low": [])
     monkeypatch.setattr(OutputManager, "_write_json", lambda self, path, value: path.write_text(json.dumps(value, ensure_ascii=False, default=lambda item: getattr(item, "__dict__", str(item))), encoding="utf-8"))
@@ -149,7 +151,7 @@ def _run(tmp_path: Path, monkeypatch, mode: str, generator, refiner=None, evalua
     designer = _NoteDesigner()
     engine = IterationEngine(config=config, designer=designer, generator=generator, evaluator=_ScriptedEvaluator(evaluations or [_evaluation(7.0), _evaluation(7.5)]), refiner=refiner)
     features = FeatureModel(business={"phone": [PHONE]})
-    page = PreparedPage(slug="index", relative="index.html", html="", features=features, run_root=tmp_path, data_dir=tmp_path / "data" / "index", is_entry=True, created=True)
+    page = PreparedPage(slug="index", relative="index.html", html=page_html, features=features, run_root=tmp_path, data_dir=tmp_path / "data" / "index", is_entry=True, created=created)
     engine.run_pages([page])
     route = json.loads((tmp_path / "iterations" / "iter2" / "data" / "index" / "route.json").read_text(encoding="utf-8"))
     return route, designer
@@ -220,3 +222,123 @@ def test_redesign_mode_keeps_the_variation_policy(tmp_path, monkeypatch):
     route, designer = _run(tmp_path, monkeypatch, "redesign", _HtmlGenerator([FULL]))
     assert route["path"] == "redesign"
     assert "variation_policy" in designer.constraints[0]
+
+
+_GATE_SOURCE = "<html><body><ul><li>Grand Prize 2023.05.10</li></ul></body></html>"
+_GATE_BASE = "<html><body><ul><li>Grand Prize</li></ul></body></html>"
+
+
+def _gated_evaluation(pre_gate: float = 8.0, freedom: str = "madmax"):
+    payload = {
+        name: {"score": 4.0 if name == "content_preservation" else pre_gate, "feedback": ""}
+        for name in ("design_completeness", "visual_hierarchy", "design_consistency", "content_preservation",
+                     "ux", "readability", "responsive_design", "originality", "html_quality")
+    }
+    return EvaluationResult.model_validate({**payload, "overall_score": 0.0, "summary": "", "content_freedom": freedom})
+
+
+def _gated_result(iteration: int, pre_gate: float = 8.0, html: str = _GATE_BASE):
+    return SimpleNamespace(iteration=iteration, evaluation=_gated_evaluation(pre_gate), browser=BrowserEvaluationResult(enabled=False), html=html, design_spec=None, slug="index")
+
+
+def _gated_state(pre_gate: float = 8.0, source: str = _GATE_SOURCE, **fields):
+    state = _state()
+    state.page = PreparedPage(slug="index", relative="index.html", html=source, features=FeatureModel(), run_root=Path("."), data_dir=Path("."), is_entry=True)
+    state.best = state.base = _gated_result(1, pre_gate)
+    state.results = {1: state.base}
+    for name, value in fields.items():
+        setattr(state, name, value)
+    return state
+
+
+def test_a_gated_evaluation_remembers_its_pre_gate_score():
+    gated = _gated_evaluation(8.0)
+    assert (gated.overall_score, gated.pre_gate_score, gated.content_gated) == (4.0, 8.0, True)
+    compliant = EvaluationResult.model_validate({**gated.model_dump(), "content_preservation": {"score": 9.0, "feedback": ""}})
+    assert compliant.content_gated is False and compliant.pre_gate_score == 8.0
+    assert _gated_evaluation(8.0, freedom="low").pre_gate_score is None
+    assert _gated_evaluation(8.0, freedom="low").content_gated is False
+
+
+def test_dropped_source_facts_pair_each_dropped_date_with_its_source_line():
+    page = _gated_state().page
+    assert _dropped_source_facts(page, _GATE_BASE) == [{"fact": "2023.05.10", "source_line": "Grand Prize 2023.05.10"}]
+    assert _dropped_source_facts(page, _GATE_SOURCE) == []
+    assert _dropped_source_facts(replace(page, created=True), _GATE_BASE) == []
+
+
+def test_a_mispaired_date_is_not_a_restore_fact_and_stays_a_content_finding(tmp_path, monkeypatch):
+    finding = f"{MISPAIRED_DATE_PREFIX}: '2023.05.10' should go with 'Grand Prize'"
+    monkeypatch.setattr("wra.core.iteration._dropped_date_findings", lambda page, html: [finding])
+    assert _dropped_source_facts(_gated_state().page, _GATE_BASE) == []
+    refiner = _RecordingRefiner(FULL)
+    _run(tmp_path, monkeypatch, "refine", _HtmlGenerator([FULL]), refiner=refiner, page_html=f"{FULL}<p>Grand Prize 2023.05.10</p>", created=False)
+    assert finding in refiner.kwargs["content_findings"]
+    assert "missing_brief_facts" not in refiner.kwargs
+
+
+def test_a_dropped_date_with_no_source_line_stays_a_content_finding(monkeypatch):
+    page = _gated_state().page
+    finding = "dropped source date: '1999.01.01' is in the source but not on the page"
+    monkeypatch.setattr("wra.core.iteration._dropped_date_findings", lambda page, html: [finding])
+    assert _dropped_source_facts(page, _GATE_BASE) == []
+    assert list(_restorable_dates(page, _GATE_BASE)) == []
+
+
+def test_a_gated_page_with_confirmed_dropped_facts_is_refined_not_redesigned():
+    route, reason = _refining_engine()._choose_route(_gated_state())
+    assert route == "refine" and "content gate" in reason
+
+
+def test_the_gate_fix_falls_back_to_redesign_after_the_stall_budget():
+    assert _route(_gated_state(stalled=1)) == "refine"
+    assert _route(_gated_state(stalled=2)) == "redesign"
+    assert _route(_gated_state(stalled=1), redesign_after_stalls=0) == "refine"
+    assert _route(_gated_state(stalled=2), redesign_after_stalls=0) == "redesign"
+
+
+def test_the_gate_fix_needs_a_good_pre_gate_score_and_a_deterministic_finding():
+    assert _route(_gated_state(pre_gate=5.0)) == "redesign"
+    assert _route(_gated_state(source=_GATE_BASE)) == "redesign"
+    engine = _refining_engine()
+    engine._refiner = None
+    assert engine._choose_route(_gated_state())[0] != "refine"
+
+
+def test_the_gate_fix_leaves_created_pages_alone():
+    state = _gated_state()
+    state.page = replace(state.page, created=True)
+    assert _route(state) == "redesign"
+
+
+def test_the_gate_fix_does_not_override_a_hard_regression():
+    assert _route(_gated_state(hard_regression="score_drop")) == "redesign"
+
+
+def test_a_gated_first_page_is_refined_twice_then_redesigned():
+    engine = _refining_engine()
+    state = _gated_state()
+    state.results = {}
+    state.best = state.base = None
+    routes = []
+    for iteration in (1, 2, 3):
+        state.record(_gated_result(iteration))
+        routes.append(engine._choose_route(state)[0])
+    assert routes == ["refine", "refine", "redesign"]
+
+
+class _RecordingRefiner:
+    def __init__(self, html):
+        self.html = html
+        self.kwargs = None
+
+    def refine(self, *args, **kwargs):
+        self.kwargs = kwargs
+        return self.html
+
+
+def test_the_refine_call_gets_dropped_dates_as_restore_facts_and_not_as_repairs(tmp_path, monkeypatch):
+    refiner = _RecordingRefiner(FULL)
+    _run(tmp_path, monkeypatch, "refine", _HtmlGenerator([FULL]), refiner=refiner, page_html=f"{FULL}<p>Grand Prize 2023.05.10</p>", created=False)
+    assert refiner.kwargs["missing_brief_facts"] == [{"fact": "2023.05.10", "source_line": "Grand Prize 2023.05.10"}]
+    assert not any("2023.05.10" in finding for finding in refiner.kwargs["content_findings"])

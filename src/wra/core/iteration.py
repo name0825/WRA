@@ -24,7 +24,7 @@ from wra.validator.brief_facts import find_dropped_brief_facts, locate_brief_fac
 from wra.validator.browser_errors import find_browser_errors
 from wra.validator.claims import find_unsupported_claims
 from wra.validator.craft import find_refinable_craft_defects
-from wra.validator.dates import find_dropped_dates
+from wra.validator.dates import DROPPED_DATE_PREFIX, find_dropped_dates
 from wra.validator.quantities import find_dropped_questions, find_dropped_quantities
 from wra.validator.names import find_dropped_identity_name, find_misnamed_people
 from wra.validator.facts import find_missing_business_facts
@@ -33,7 +33,7 @@ from wra.validator.html import HTMLValidationResult, validate_html
 from wra.validator.language import find_language_drift, output_language_rule
 from wra.validator.regression import find_regressions, source_link_defects, undecidable_source_links
 from wra.validator.syntax import find_syntax_defects
-from wra.validator.tokens import find_corrupted_tokens
+from wra.validator.tokens import extract_visible_text, find_corrupted_tokens
 from wra.validator.visual import browser_craft_metrics, find_refinable_browser_defects, find_stuck_reveal_defects, find_visual_defects
 from wra.llm.model_selector import ModelSelector
 
@@ -43,6 +43,7 @@ LEAD_GATE_ATTEMPTS = 2
 NOISE_DROP = 1.0
 REPAIR_TOLERANCE = 0.5
 REDESIGN_GAP = 2.0
+GATE_FIX_ATTEMPTS = 2
 
 
 @dataclass(frozen=True)
@@ -260,6 +261,31 @@ def collect_missing_brief_facts(page: PreparedPage, html: str, freedom: ContentF
     if coverage_is_enforced(freedom) or not (page.created and page.brief and page.is_entry):
         return []
     return locate_brief_facts(page.brief, find_dropped_brief_facts(html, page.brief, limit=_MAX_MISSING_BRIEF_FACTS))
+
+
+_DROPPED_DATE_RE = re.compile(rf"^{re.escape(DROPPED_DATE_PREFIX)}: '(?P<date>.+?)' is in the source")
+
+
+def _restorable_dates(page: PreparedPage, html: str) -> dict[str, dict]:
+    """Dropped source dates by finding, each with the source line to restore it from; mispaired dates are not here, they need moving, not adding."""
+    findings = _dropped_date_findings(page, html)
+    if not findings:
+        return {}
+    source_lines = extract_visible_text(_fact_source(page), separator="\n").splitlines()
+    restorable = {}
+    for finding in findings:
+        match = _DROPPED_DATE_RE.match(finding)
+        if match is None:
+            continue
+        date = match.group("date")
+        line = next((line.strip() for line in source_lines if date in line), None)
+        if line is not None:
+            restorable[finding] = {"fact": date, "source_line": line[:240]}
+    return dict(list(restorable.items())[:_MAX_MISSING_BRIEF_FACTS])
+
+
+def _dropped_source_facts(page: PreparedPage, html: str) -> list[dict]:
+    return list(_restorable_dates(page, html).values())
 
 
 def _missing_facts_kwargs(page: PreparedPage, html: str, freedom: ContentFreedom) -> dict:
@@ -624,8 +650,10 @@ class IterationEngine:
         if route == "refine":
             used_roles = {"refiner"}
             logger.info("Current task: refining the base page (score=%.2f)", previous_result.evaluation.overall_score)
+            restorable_dates = _restorable_dates(state.page, previous_result.html)
+            dropped_facts = list(restorable_dates.values())
             try:
-                html = self._refiner.refine(features, previous_result.html, previous_result.evaluation, design_spec=previous_result.design_spec, content_findings=collect_content_findings(state.page, previous_result.html, self._config.content.freedom) + _source_fact_loss_findings(state.page, previous_result.html, self._config.content.freedom),ux_findings=list(state.shared_findings) + find_broken_anchors(previous_result.html) + find_browser_errors(previous_result.browser) + find_syntax_defects(previous_result.html) + _brief_fact_findings(state.page, previous_result.html) + _invented_form_findings(state.page, previous_result.html) +find_refinable_craft_defects(previous_result.html, features) + find_refinable_browser_defects(previous_result.browser), visual_findings=find_visual_defects(previous_result.html, features, previous_result.browser) + previous_result.visual_inspection_findings + _adherence_findings(state.page, previous_result.html, previous_result.design_spec, self._config.frameworks), model=refiner_model.name, think=refiner_model.think, timeout=refiner_model.timeout, asset_root=output_manager.run_dir, regressions=(state.setback or {}).get("regressions"), **_missing_facts_kwargs(state.page, previous_result.html, self._config.content.freedom), **_language_kwargs(state.page), **({"defect_history": history} if history else {}))
+                html = self._refiner.refine(features, previous_result.html, previous_result.evaluation, design_spec=previous_result.design_spec, content_findings=[finding for finding in collect_content_findings(state.page, previous_result.html, self._config.content.freedom) if finding not in restorable_dates] + _source_fact_loss_findings(state.page, previous_result.html, self._config.content.freedom),ux_findings=list(state.shared_findings) + find_broken_anchors(previous_result.html) + find_browser_errors(previous_result.browser) + find_syntax_defects(previous_result.html) + _brief_fact_findings(state.page, previous_result.html) + _invented_form_findings(state.page, previous_result.html) +find_refinable_craft_defects(previous_result.html, features) + find_refinable_browser_defects(previous_result.browser), visual_findings=find_visual_defects(previous_result.html, features, previous_result.browser) + previous_result.visual_inspection_findings + _adherence_findings(state.page, previous_result.html, previous_result.design_spec, self._config.frameworks), model=refiner_model.name, think=refiner_model.think, timeout=refiner_model.timeout, asset_root=output_manager.run_dir, regressions=(state.setback or {}).get("regressions"), **({"missing_brief_facts": dropped_facts} if dropped_facts else _missing_facts_kwargs(state.page, previous_result.html, self._config.content.freedom)), **_language_kwargs(state.page), **({"defect_history": history} if history else {}))
             except Exception as exc:
                 # A refinement that will not come out valid is not worth an
                 # iteration; fall through and rebuild the page properly.
@@ -792,8 +820,11 @@ class IterationEngine:
         """How this iteration revises the base page: initial, refine, edit or redesign, and why.
 
         A fixed mode always takes its own route. In auto mode a hard regression, a
-        poor first page or stalled iterations call for a redesign, and otherwise
-        the page is refined when its worst dimension is one a local edit can
+        poor first page or stalled iterations call for a redesign, except that a
+        page whose good score is only held down by the content gate over
+        confirmed dropped source facts is refined first, for up to
+        `redesign_after_stalls` (else GATE_FIX_ATTEMPTS) stalled iterations.
+        Otherwise the page is refined when its worst dimension is one a local edit can
         reach, or edited through the designer and generator when it is not.
         """
         base = state.base
@@ -806,6 +837,8 @@ class IterationEngine:
             return "redesign", "shared-source facts are missing"
         if state.hard_regression:
             return "redesign", f"hard regression ({state.hard_regression})"
+        if self._refiner is not None and state.stalled < (revision.redesign_after_stalls or GATE_FIX_ATTEMPTS) and (gated := self._gate_fix_reason(state)):
+            return "refine", gated
         first = state.results[min(state.results)] if state.results else None
         floor = self._config.pipeline.evaluation_threshold - REDESIGN_GAP
         if first is not None and base is first and first.evaluation.overall_score < floor:
@@ -820,6 +853,15 @@ class IterationEngine:
                 return "refine", f"weakest dimension '{worst}' is reachable by a local edit"
             return "edit", f"weakest dimension '{worst}' is structural"
         return "edit", "no refiner configured"
+
+    def _gate_fix_reason(self, state: _PageRun) -> str | None:
+        evaluation = state.base.evaluation
+        if state.page.created or not evaluation.content_gated or evaluation.pre_gate_score < self._config.pipeline.evaluation_threshold - REDESIGN_GAP:
+            return None
+        findings = collect_content_findings(state.page, state.base.html, self._config.content.freedom)
+        if not findings:
+            return None
+        return f"content gate held {evaluation.pre_gate_score:.2f} down to {evaluation.overall_score:.2f} for {len(findings)} dropped/altered source fact(s): local fix"
 
     def _build_design_constraints(self, iteration: int, site_context: dict | None = None, page: PreparedPage | None = None, design_system: dict | None = None, setback: dict | None = None, route: str = "initial", defect_history: list[dict] | None = None) -> dict:
         mode = self._config.design.mode

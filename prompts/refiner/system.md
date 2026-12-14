@@ -43,8 +43,8 @@ and every place it currently appears. Make all of them, including the ones insid
 `<meta>`, and other head elements where nothing is visible on screen. These are not
 suggestions and not matters of judgement: the source says one thing and the page says another.
 
-`missing_brief_facts`, when present, are dates, links and list items the client's brief states
-and the page dropped. Each entry gives the `fact` and the `source_line` of the brief that holds it.
+`missing_brief_facts`, when present, are dates, links and list items the client's brief or the source page states
+and the page dropped. Each entry gives the `fact` and the `source_line` of the brief or the source page that holds it.
 Restore every one, copying the fact and the wording of its `source_line` verbatim, into the
 section it belongs to (a dated entry goes back into its timeline, a link into its project or
 contact block, an item into its list). Do not paraphrase them and do not skip any.
