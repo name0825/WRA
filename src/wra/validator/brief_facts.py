@@ -190,7 +190,7 @@ def find_dropped_brief_facts(html: str, brief: str, limit: int = _MAX_FINDINGS) 
 
     page_html = _SPACED_DATE_RE.sub(r"\1.\2", html)
     brief_html = "<p>" + escape(_SPACED_DATE_RE.sub(r"\1.\2", brief)) + "</p>"
-    for finding in find_dropped_dates(page_html, brief_html):
+    for finding in find_dropped_dates(page_html, brief_html, check_pairs=False):
         spelling = _DATE_SPELLING_RE.search(finding)
         findings.append(f"{MISSING_BRIEF_FACT_PREFIX}: date {spelling.group(1) if spelling else finding}")
 
