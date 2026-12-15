@@ -1,4 +1,4 @@
-from wra.validator.brief_facts import MISSING_BRIEF_FACT_PREFIX, find_dropped_brief_facts
+from wra.validator.brief_facts import MISSING_BRIEF_FACT_PREFIX, find_dropped_brief_facts, locate_brief_facts
 
 BRIEF = """# 포트폴리오
 
@@ -136,3 +136,49 @@ def test_flow_list_under_directive_heading_is_ignored() -> None:
     brief = "## Design Guidelines\nfonts: [Pretendard, Inter]\n## Stack\n- Python\n"
 
     assert find_dropped_brief_facts("<p>Python</p>", brief) == []
+
+
+def test_a_labelled_comma_list_is_checked_member_by_member() -> None:
+    brief = "## 프로젝트\n### DMW\n* 기술: Fastify, React, Vite\n"
+
+    findings = find_dropped_brief_facts("<html><body><p>React</p></body></html>", brief)
+
+    assert f"{MISSING_BRIEF_FACT_PREFIX}: item Fastify" in findings
+    assert f"{MISSING_BRIEF_FACT_PREFIX}: item Vite" in findings
+    assert not any(finding.endswith("item React") for finding in findings)
+
+
+def test_a_prose_item_with_commas_stays_one_item() -> None:
+    brief = "## 프로젝트\n- 로컬 네트워크의 장치를 관리하고, 상태를 보여주는 웹 애플리케이션입니다.\n"
+
+    assert find_dropped_brief_facts("<html><body><p>장치 관리</p></body></html>", brief) == []
+
+
+def test_a_thousands_separator_does_not_split_an_item() -> None:
+    brief = "## 성과\n- 매출 1,200만원 달성\n"
+
+    assert find_dropped_brief_facts("<html><body><p>없음</p></body></html>", brief) == [
+        f"{MISSING_BRIEF_FACT_PREFIX}: item 매출 1,200만원 달성"
+    ]
+
+
+def test_clause_joined_prose_is_not_split() -> None:
+    brief = "## 프로젝트\n- React로 UI를 만들고, Redux로 상태 관리\n"
+
+    assert find_dropped_brief_facts("<html><body><p>React UI</p></body></html>", brief) == []
+
+
+def test_a_short_ascii_fact_is_located_on_its_own_line() -> None:
+    brief = "## 기술\n- Google Cloud 운영\n- 기술: Go, Rust\n"
+
+    located = locate_brief_facts(brief, [f"{MISSING_BRIEF_FACT_PREFIX}: item Go"])
+
+    assert located == [{"fact": "Go", "source_line": "- 기술: Go, Rust"}]
+
+
+def test_a_member_repeated_across_projects_is_reported_once() -> None:
+    brief = "## 프로젝트\n### A\n* 기술: React, Vite\n### B\n* 기술: React, Zod\n"
+
+    findings = find_dropped_brief_facts("<html><body><p>없음</p></body></html>", brief)
+
+    assert sum(finding.endswith("item React") for finding in findings) == 1

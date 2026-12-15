@@ -168,6 +168,17 @@ def _tokens(item: str) -> list[str]:
     return tokens
 
 
+def _list_members(item: str) -> list[str]:
+    members = [member.strip() for member in re.split(r"(?<!\d)[,、]|[,、](?!\d)", item)]
+    members = [member for member in members if member]
+    if len(members) < 2 or members[:-1] and any(member.endswith(("고", "며", "서", "여")) for member in members[:-1]):
+        return [item]
+    for member in members:
+        if len(member) > 40 or len(_tokens(member)) > 4 or member.endswith(("다", "요", ".")):
+            return [item]
+    return members
+
+
 def _token_on_page(token: str, page: str, words: str | None = None) -> bool:
     if words is not None and token.isascii() and len(token) <= 3:
         return re.search(rf"(?<![a-z0-9]){re.escape(token.lower())}(?![a-z0-9])", words) is not None
@@ -209,15 +220,16 @@ def find_dropped_brief_facts(html: str, brief: str, limit: int = _MAX_FINDINGS) 
     words = unicodedata.normalize("NFKC", page_text).lower()
     seen_items: set[str] = set()
     for item in _list_items(brief):
-        tokens = _tokens(item)
-        if not tokens:
-            continue
-        key = _squash(item)
-        if key in seen_items:
-            continue
-        seen_items.add(key)
-        if not any(_token_on_page(token, page, words) for token in tokens):
-            findings.append(f"{MISSING_BRIEF_FACT_PREFIX}: item {item.strip()}")
+        for member in _list_members(item):
+            tokens = _tokens(member)
+            if not tokens:
+                continue
+            key = _squash(member)
+            if key in seen_items:
+                continue
+            seen_items.add(key)
+            if not any(_token_on_page(token, page, words) for token in tokens):
+                findings.append(f"{MISSING_BRIEF_FACT_PREFIX}: item {member.strip()}")
 
     return findings[:limit]
 
@@ -256,8 +268,15 @@ def locate_brief_facts(brief: str, findings: list[str]) -> list[dict]:
             continue
         fact = match.group(2).strip()
         fact_entry = {"fact": fact}
+        boundary = None
+        if match.group(1) == "item" and fact.isascii() and len(fact) <= 3:
+            boundary = re.compile(rf"(?<![a-z0-9]){re.escape(fact.lower())}(?![a-z0-9])")
         for index, line in enumerate(lines):
-            if fact in line or fact in normalised[index]:
+            if boundary is not None:
+                found = boundary.search(line.lower()) is not None
+            else:
+                found = fact in line or fact in normalised[index]
+            if found:
                 fact_entry["source_line"] = " | ".join(_entry_lines(lines, index))[:_MAX_SOURCE_CHARS]
                 break
         located.append(fact_entry)
