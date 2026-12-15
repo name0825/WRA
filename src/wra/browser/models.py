@@ -126,6 +126,16 @@ class BrowserCraftMeasurements(BaseModel):
     wrapped_button_labels: list[WrappedTextElement] = Field(default_factory=list)
 
 
+class MobileMenuProbe(BaseModel):
+    toggle: str
+    width: int
+    opened: bool
+    closed: bool | None = None
+    keyboard_opened: bool | None = None
+    aria_mismatch: bool | None = None
+    reason: str | None = None
+
+
 class BrowserEvaluationResult(BaseModel):
     enabled: bool
     viewports: list[BrowserViewportResult] = Field(default_factory=list)
@@ -136,4 +146,5 @@ class BrowserEvaluationResult(BaseModel):
     wide_text_width_overwide: int | None = None
     wide_text_width_overwide_limiters: list[str] = Field(default_factory=list)
     craft: BrowserCraftMeasurements | None = None
+    mobile_menu: MobileMenuProbe | None = None
 

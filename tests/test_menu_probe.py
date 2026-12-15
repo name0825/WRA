@@ -1,0 +1,211 @@
+from pathlib import Path
+
+import pytest
+
+from wra.browser.guard import launch_guarded
+from wra.browser.menu_probe import probe_mobile_menu
+from wra.browser.models import BrowserEvaluationResult, MobileMenuProbe
+from wra.validator.visual import MOBILE_MENU_PREFIX, find_refinable_browser_defects
+
+pytest.importorskip("playwright.sync_api")
+import playwright.sync_api as pw
+
+MOBILE = {"width": 390, "height": 844}
+LINKS = '<li><a href="#a">About us</a></li><li><a href="#b">Services</a></li><li><a href="#c">Contact</a></li>'
+BASE_CSS = "body{margin:0}header{display:flex;justify-content:space-between;align-items:center;padding:12px}.toggle{display:block;width:44px;height:44px}ul{list-style:none;margin:0;padding:0}"
+
+
+def _page(css: str, body: str, script: str = "") -> str:
+    return f"<!DOCTYPE html><html><head><style>{BASE_CSS}{css}</style></head><body>{body}<script>{script}</script></body></html>"
+
+
+WORKING_PAGE = _page(
+    ".nav-links{display:none}.nav-links.open{display:block}",
+    f'<header><a class="logo" href="#top">Brand</a><button class="nav-toggle toggle" aria-label="Menu" aria-expanded="false">&#9776;</button><nav><ul class="nav-links">{LINKS}</ul></nav></header><main><p>Body</p></main>',
+    "const b=document.querySelector('.nav-toggle'),m=document.querySelector('.nav-links');b.addEventListener('click',()=>{const o=m.classList.toggle('open');b.setAttribute('aria-expanded',String(o))});",
+)
+NO_HANDLER_PAGE = _page(
+    ".nav-links{display:none}",
+    f'<header><a class="logo" href="#top">Brand</a><button class="nav-toggle toggle" aria-label="Menu">&#9776;</button><nav><ul class="nav-links">{LINKS}</ul></nav></header>',
+)
+OFFSCREEN_PAGE = _page(
+    ".nav-links{position:absolute;top:100%;left:0;right:0;visibility:hidden}.nav-links.open{visibility:visible}",
+    f'<header style="height:60px"><a class="logo" href="#top">Brand</a><button class="nav-toggle toggle" aria-label="Menu" aria-expanded="false">&#9776;</button><nav><ul class="nav-links">{LINKS}</ul></nav></header><div style="height:2000px"></div>',
+    "const b=document.querySelector('.nav-toggle'),m=document.querySelector('.nav-links');b.addEventListener('click',()=>{const o=m.classList.toggle('open');b.setAttribute('aria-expanded',String(o))});",
+)
+ARIA_ONLY_PAGE = _page(
+    ".nav-links{display:none}",
+    f'<header><a class="logo" href="#top">Brand</a><button class="nav-toggle toggle" aria-label="Menu" aria-expanded="false">&#9776;</button><nav><ul class="nav-links">{LINKS}</ul></nav></header>',
+    "const b=document.querySelector('.nav-toggle');b.addEventListener('click',()=>b.setAttribute('aria-expanded',String(b.getAttribute('aria-expanded')!=='true')));",
+)
+ALWAYS_VISIBLE_PAGE = _page(
+    "nav ul{display:flex;gap:8px}",
+    f'<header><a class="logo" href="#top">Brand</a><button class="nav-toggle toggle" aria-label="Menu" aria-expanded="false">&#9776;</button><nav><ul>{LINKS}</ul></nav></header>',
+)
+NO_NAV_PAGE = _page("", "<header><h1>Brand</h1></header><main><p>Body with a <a href='#x'>plain link</a>.</p></main>")
+
+
+def _probe(html: str, tmp_path: Path) -> MobileMenuProbe | None:
+    (tmp_path / "index.html").write_text(html, encoding="utf-8")
+    with pw.sync_playwright() as playwright:
+        browser = launch_guarded(playwright)
+        try:
+            return probe_mobile_menu(browser, (tmp_path / "index.html").resolve().as_uri(), tmp_path.resolve(), 10000, MOBILE)
+        finally:
+            browser.close()
+
+
+def test_a_working_class_toggle_menu_passes(tmp_path: Path) -> None:
+    probe = _probe(WORKING_PAGE, tmp_path)
+
+    assert probe is not None
+    assert (probe.opened, probe.closed, probe.keyboard_opened, probe.aria_mismatch) == (True, True, True, False)
+    assert probe.reason is None
+    assert "nav-toggle" in probe.toggle
+    assert find_refinable_browser_defects(BrowserEvaluationResult(enabled=True, mobile_menu=probe)) == []
+
+
+def test_a_toggle_without_a_handler_never_opens_the_menu(tmp_path: Path) -> None:
+    probe = _probe(NO_HANDLER_PAGE, tmp_path)
+
+    assert probe is not None
+    assert probe.opened is False
+    assert probe.reason == "links stay hidden"
+
+
+def test_a_menu_that_opens_below_the_viewport_is_reported_with_its_position(tmp_path: Path) -> None:
+    probe = _probe(OFFSCREEN_PAGE, tmp_path)
+
+    assert probe is not None
+    assert probe.opened is False
+    assert "outside the viewport" in probe.reason
+    assert "y=" in probe.reason
+
+
+def test_aria_expanded_flipping_without_showing_links_is_a_mismatch(tmp_path: Path) -> None:
+    probe = _probe(ARIA_ONLY_PAGE, tmp_path)
+
+    assert probe is not None
+    assert probe.opened is False
+    assert probe.aria_mismatch is True
+
+
+@pytest.mark.parametrize("page", [ALWAYS_VISIBLE_PAGE, NO_NAV_PAGE])
+def test_pages_without_a_collapsible_nav_are_not_probed(tmp_path: Path, page: str) -> None:
+    assert _probe(page, tmp_path) is None
+
+
+def _result(menu: MobileMenuProbe | None) -> BrowserEvaluationResult:
+    return BrowserEvaluationResult(enabled=True, mobile_menu=menu)
+
+
+def test_a_mobile_menu_defect_is_reported_only_for_a_failed_probe() -> None:
+    passed = MobileMenuProbe(toggle="button.nav-toggle", width=390, opened=True, closed=True, keyboard_opened=True, aria_mismatch=False)
+
+    assert find_refinable_browser_defects(_result(None)) == []
+    assert find_refinable_browser_defects(_result(passed)) == []
+    assert find_refinable_browser_defects(BrowserEvaluationResult(enabled=False, mobile_menu=passed.model_copy(update={"opened": False}))) == []
+
+
+def test_a_menu_that_does_not_open_yields_one_defect_with_a_fix_hint() -> None:
+    failed = MobileMenuProbe(toggle="button.nav-toggle", width=390, opened=False, reason="links open outside the viewport (top y=844)")
+
+    findings = find_refinable_browser_defects(_result(failed))
+
+    assert len(findings) == 1
+    assert findings[0].startswith(MOBILE_MENU_PREFIX)
+    assert "`button.nav-toggle`" in findings[0]
+    assert "390px" in findings[0]
+    assert "y=844" in findings[0]
+    assert "aria-expanded" in findings[0]
+
+
+def test_a_menu_that_stays_open_or_ignores_the_keyboard_is_a_defect() -> None:
+    stuck = MobileMenuProbe(toggle="button.nav-toggle", width=390, opened=True, closed=False, reason="links stay visible after tapping the toggle again")
+    keyboard = MobileMenuProbe(toggle="button.nav-toggle", width=390, opened=True, closed=True, keyboard_opened=False, reason="toggle not focusable")
+
+    assert "again does not hide" in find_refinable_browser_defects(_result(stuck))[0]
+    assert "Enter" in find_refinable_browser_defects(_result(keyboard))[0]
+    assert "toggle not focusable" in find_refinable_browser_defects(_result(keyboard))[0]
+
+
+def test_old_serialized_results_load_without_a_mobile_menu() -> None:
+    restored = BrowserEvaluationResult.model_validate_json(BrowserEvaluationResult(enabled=True).model_dump_json())
+    legacy = BrowserEvaluationResult.model_validate({"enabled": True, "viewports": []})
+    failed = MobileMenuProbe(toggle="button", width=390, opened=False, reason="links stay hidden")
+
+    assert restored.mobile_menu is None and legacy.mobile_menu is None
+    assert BrowserEvaluationResult.model_validate_json(_result(failed).model_dump_json()).mobile_menu == failed
+
+
+TOGGLE_JS = "const b=document.querySelector('.nav-toggle'),m=document.querySelector('header nav');b.addEventListener('click',()=>{const o=m.classList.toggle('open');b.setAttribute('aria-expanded',String(o))});"
+HEADER = f'<header><a class="logo" href="#top">Brand</a><button class="nav-toggle toggle" aria-label="Menu" aria-expanded="false">&#9776;</button><nav><ul>{LINKS}</ul></nav></header>'
+TOC = "".join(f'<li><a href="#s{i}">Section {i}</a></li>' for i in range(8))
+OPEN_CSS = "header nav{display:none}header nav.open{display:block}"
+OVERLAY_CSS = "header nav{display:none;position:fixed;top:0;left:0;right:0;bottom:0;background:#fff;z-index:10}header nav.open{display:block}"
+BODY_TOC_PAGE = _page(OPEN_CSS, HEADER + f'<main><div style="height:1500px"></div><nav class="toc"><ul>{TOC}</ul></nav></main>', TOGGLE_JS)
+OVERLAY_WITH_CLOSE_PAGE = _page(
+    OVERLAY_CSS,
+    HEADER.replace("<ul>", '<button class="menu-close" aria-label="Close menu" onclick="document.querySelector(\'header nav\').classList.remove(\'open\')">x</button><ul>'),
+    TOGGLE_JS,
+)
+OVERLAY_WITHOUT_CLOSE_PAGE = _page(OVERLAY_CSS, HEADER, TOGGLE_JS)
+SLOW_TRANSITION_PAGE = _page("header nav{visibility:hidden;opacity:0;transition:opacity .8s,visibility .8s}header nav.open{visibility:visible;opacity:1}", HEADER, TOGGLE_JS)
+
+
+def test_a_table_of_contents_nav_in_the_page_body_does_not_fail_a_working_menu(tmp_path: Path) -> None:
+    probe = _probe(BODY_TOC_PAGE, tmp_path)
+
+    assert probe is not None
+    assert (probe.opened, probe.closed, probe.keyboard_opened) == (True, True, True)
+
+
+def test_an_overlay_menu_with_its_own_close_control_passes(tmp_path: Path) -> None:
+    probe = _probe(OVERLAY_WITH_CLOSE_PAGE, tmp_path)
+
+    assert probe is not None
+    assert (probe.opened, probe.closed, probe.keyboard_opened) == (True, True, True)
+
+
+def test_an_overlay_menu_that_covers_the_toggle_without_a_close_control_fails(tmp_path: Path) -> None:
+    probe = _probe(OVERLAY_WITHOUT_CLOSE_PAGE, tmp_path)
+
+    assert probe is not None
+    assert probe.opened is True
+    assert probe.closed is False
+    assert "no close control" in probe.reason
+
+
+def test_a_slow_visibility_transition_is_waited_for(tmp_path: Path) -> None:
+    probe = _probe(SLOW_TRANSITION_PAGE, tmp_path)
+
+    assert probe is not None
+    assert (probe.opened, probe.closed, probe.keyboard_opened) == (True, True, True)
+
+
+ONCE_JS = TOGGLE_JS.replace("});", "},{once:true});", 1)
+NO_REOPEN_PAGE = _page(
+    OVERLAY_CSS,
+    HEADER.replace("<ul>", '<button class="menu-close" aria-label="Close menu" onclick="document.querySelector(\'header nav\').classList.remove(\'open\')">x</button><ul>'),
+    ONCE_JS,
+)
+NO_HEADER_PAGE = _page(
+    "nav{display:none}nav.open{display:block}",
+    f'<main><div class="bar"><button class="nav-toggle toggle" aria-label="Menu" aria-expanded="false">&#9776;</button><nav><ul>{LINKS}</ul></nav></div><p>Body</p></main>',
+    "const b=document.querySelector('.nav-toggle'),m=document.querySelector('nav');b.addEventListener('click',()=>{const o=m.classList.toggle('open');b.setAttribute('aria-expanded',String(o))});",
+)
+
+
+def test_a_toggle_that_cannot_reopen_a_menu_closed_by_its_close_control_says_so(tmp_path: Path) -> None:
+    probe = _probe(NO_REOPEN_PAGE, tmp_path)
+
+    assert probe is not None
+    assert (probe.opened, probe.closed, probe.keyboard_opened) == (True, True, False)
+    assert probe.reason == "the toggle does not reopen the menu after closing it"
+
+
+def test_a_nav_inside_main_is_used_when_the_page_has_no_header(tmp_path: Path) -> None:
+    probe = _probe(NO_HEADER_PAGE, tmp_path)
+
+    assert probe is not None
+    assert (probe.opened, probe.closed, probe.keyboard_opened) == (True, True, True)

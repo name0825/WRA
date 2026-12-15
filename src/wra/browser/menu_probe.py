@@ -1,0 +1,301 @@
+from __future__ import annotations
+
+import logging
+import time
+from pathlib import Path
+from typing import Any
+
+from wra.browser.guard import guard_context
+from wra.browser.models import MobileMenuProbe
+
+logger = logging.getLogger(__name__)
+
+SETTLE_MS = 600
+CLICK_TIMEOUT_MS = 800
+ANIMATION_CAP_MS = 1200
+BUDGET_S = 4.0
+KEYBOARD_RESERVE_S = 1.0
+
+_VISIBILITY_HELPERS = r"""
+  const VW = innerWidth, VH = innerHeight;
+  const clipRect = (el) => {
+    const r = el.getBoundingClientRect();
+    let L = r.left, T = r.top, R = r.right, B = r.bottom;
+    for (let p = el.parentElement; p && p !== document.body && p !== document.documentElement; p = p.parentElement) {
+      const s = getComputedStyle(p);
+      if (/(hidden|clip|auto|scroll)/.test(s.overflowX + ' ' + s.overflowY)) {
+        const pr = p.getBoundingClientRect();
+        L = Math.max(L, pr.left); T = Math.max(T, pr.top); R = Math.min(R, pr.right); B = Math.min(B, pr.bottom);
+      }
+    }
+    return {L, T, R, B};
+  };
+  const shown = (el) => {
+    const r = el.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return false;
+    if (!el.checkVisibility({checkOpacity: true, checkVisibilityCSS: true})) return false;
+    const c = clipRect(el);
+    return (c.R - c.L) > 0.5 && (c.B - c.T) > 0.5;
+  };
+  const inView = (el) => {
+    if (!shown(el)) return false;
+    const c = clipRect(el);
+    return Math.min(c.R, VW) - Math.max(c.L, 0) > 0.5 && Math.min(c.B, VH) - Math.max(c.T, 0) > 0.5;
+  };
+  const norm = (t) => (t || '').replace(/\s+/g, ' ').trim().toLowerCase();
+"""
+
+DETECT_SCRIPT = (
+    "() => {"
+    + _VISIBILITY_HELPERS
+    + r"""
+  function selectorFor(el) {
+    const tag = el.tagName.toLowerCase();
+    if (el.id) return `${tag}#${CSS.escape(el.id)}`;
+    if (el.classList.length) return `${tag}.${Array.from(el.classList).slice(0, 2).map(c => CSS.escape(c)).join('.')}`;
+    return tag;
+  }
+  document.querySelectorAll('[data-wra-link],[data-wra-toggle]').forEach(e => { e.removeAttribute('data-wra-link'); e.removeAttribute('data-wra-toggle'); });
+  const navEls = [...document.querySelectorAll('nav,[role=navigation]')].filter(n => !n.closest(document.querySelector('header') ? 'footer,main,section,article' : 'footer'));
+  const outer = navEls.filter(n => !navEls.some(o => o !== n && o.contains(n)));
+  const ok = (a) => {
+    if (a.closest('footer')) return false;
+    const idc = (a.className && a.className.toString ? a.className.toString() : '') + ' ' + a.id;
+    if (/logo|brand/i.test(idc)) return false;
+    return !!(norm(a.textContent) || a.querySelector('img,svg') || a.getAttribute('aria-label'));
+  };
+  const linksIn = (root, into) => { root.querySelectorAll('a[href]').forEach(a => { if (ok(a) && !into.includes(a)) into.push(a); }); return into; };
+  const pool = [];
+  outer.forEach(n => linksIn(n, pool));
+  if (!pool.length) linksIn(document, []).filter(a => a.closest('header')).forEach(a => pool.push(a));
+  const linkSet = new Set(pool);
+  const BAD = /theme|dark|light-?mode|lang|locale|search|cart|faq|accordion|modal|scroll|top/i;
+  const MATCH = /menu|nav|burger|hamburger|toggle/i;
+  const cands = [];
+  const sel = 'button,[role=button],[aria-controls],[aria-expanded],label,summary,input[type=checkbox],a,div,span,i';
+  document.querySelectorAll(sel).forEach(el => {
+    if (linkSet.has(el) || el.tagName === 'LI') return;
+    if (!inView(el)) return;
+    const r = el.getBoundingClientRect();
+    if (r.width > 200 || r.height > 120) return;
+    if (el.querySelector('a[href]') && el.tagName !== 'BUTTON') return;
+    const cls = (el.className && el.className.toString ? el.className.toString() : '');
+    const idc = cls + ' ' + el.id;
+    const lab = (el.getAttribute('aria-label') || '') + ' ' + (el.getAttribute('title') || '');
+    if (BAD.test(idc + ' ' + lab)) return;
+    const isBtn = el.tagName === 'BUTTON' || el.getAttribute('role') === 'button' || el.tagName === 'SUMMARY';
+    const ctrl = el.getAttribute('aria-controls');
+    const exp = el.hasAttribute('aria-expanded');
+    const matchCls = MATCH.test(idc) && (isBtn || el.tagName === 'LABEL' || el.tagName === 'DIV' || el.tagName === 'SPAN' || el.tagName === 'I' || el.tagName === 'A');
+    const txt = norm(el.textContent);
+    const inHead = !!el.closest('header,nav,[class*=header],[class*=nav],[id*=header],[id*=nav]');
+    const iconOnly = isBtn && inHead && (txt.length <= 2 || /^[☰≡⋮✕✖×x]$/.test(txt) || (el.querySelector('svg,i') && txt.length <= 2));
+    const chk = el.tagName === 'LABEL' && el.control && el.control.type === 'checkbox';
+    if (!(ctrl || exp || matchCls || iconOnly || chk)) return;
+    if (el.tagName === 'A' && !(exp || ctrl || matchCls)) return;
+    if ((el.tagName === 'DIV' || el.tagName === 'SPAN' || el.tagName === 'I') && !(isBtn || exp || ctrl || el.hasAttribute('tabindex') || /burger|hamburger|toggle|menu-?btn|menu-?button|nav-?btn/i.test(idc))) return;
+    if (!inHead && !ctrl && !exp && !chk) return;
+    let score = 0;
+    if (ctrl) { score += 4; const t = document.getElementById(ctrl); if (t && (t.querySelector('a[href]') || linkSet.has(t))) score += 3; }
+    if (exp) score += 3;
+    if (matchCls) score += 2;
+    if (chk) score += 2;
+    if (iconOnly) score += 1;
+    cands.push({el, score});
+  });
+  cands.sort((a, b) => b.score - a.score);
+  const toggle = cands.length ? cands[0].el : null;
+  if (toggle) toggle.setAttribute('data-wra-toggle', '1');
+  let links = [];
+  if (toggle) {
+    const ctrl = toggle.getAttribute('aria-controls');
+    const target = ctrl ? document.getElementById(ctrl) : null;
+    if (target) linksIn(target, links);
+    if (!links.length) { const h = toggle.closest('header'); if (h) outer.filter(n => h.contains(n)).forEach(n => linksIn(n, links)); }
+    if (!links.length && outer.length) {
+      const depth = (e) => { let d = 0; for (; e; e = e.parentElement) d++; return d; };
+      const shared = (n) => { const up = new Set(); for (let e = toggle; e; e = e.parentElement) up.add(e); for (let e = n; e; e = e.parentElement) if (up.has(e)) return depth(e); return 0; };
+      let best = null, bestDepth = -1;
+      outer.forEach(n => { const d = shared(n); if (d > bestDepth && linksIn(n, []).length) { best = n; bestDepth = d; } });
+      if (best) linksIn(best, links);
+    }
+  }
+  if (!links.length) links = pool;
+  links.forEach((a, i) => a.setAttribute('data-wra-link', i));
+  return {links: links.length, visible: links.filter(inView).length, toggle: toggle ? selectorFor(toggle) : null, aria: toggle ? toggle.getAttribute('aria-expanded') : null};
+}"""
+)
+
+STATE_SCRIPT = (
+    "() => {"
+    + _VISIBILITY_HELPERS
+    + r"""
+  const links = [...document.querySelectorAll('[data-wra-link]')];
+  const toggle = document.querySelector('[data-wra-toggle]');
+  let visible = 0, offscreenTop = null;
+  links.forEach(a => {
+    if (inView(a)) { visible++; return; }
+    if (shown(a)) { const top = Math.round(a.getBoundingClientRect().top); offscreenTop = offscreenTop === null ? top : Math.min(offscreenTop, top); }
+  });
+  return {visible, offscreenTop, aria: toggle ? toggle.getAttribute('aria-expanded') : null};
+}"""
+)
+
+CLOSE_SCRIPT = (
+    "() => {"
+    + _VISIBILITY_HELPERS
+    + r"""
+  document.querySelectorAll('[data-wra-close]').forEach(e => e.removeAttribute('data-wra-close'));
+  const links = [...document.querySelectorAll('[data-wra-link]')].filter(inView);
+  const toggle = document.querySelector('[data-wra-toggle]');
+  const zone = new Set();
+  links.forEach(a => { let e = a; for (let i = 0; i < 5 && e && e !== document.body && e.tagName !== 'MAIN'; i++, e = e.parentElement) zone.add(e); });
+  const linkSet = new Set(links);
+  const CLOSE = /close|dismiss/i;
+  for (const el of document.querySelectorAll('button,[role=button],a,div,span,i')) {
+    if (el === toggle || linkSet.has(el) || !inView(el)) continue;
+    if (![...zone].some(z => z !== el && z.contains(el))) continue;
+    const idc = (el.className && el.className.toString ? el.className.toString() : '') + ' ' + el.id + ' ' + (el.getAttribute('aria-label') || '') + ' ' + (el.getAttribute('title') || '');
+    const txt = norm(el.textContent);
+    const isButton = el.tagName === 'BUTTON' || el.getAttribute('role') === 'button';
+    if (!(CLOSE.test(idc) || (isButton && el.getAttribute('aria-expanded') === 'true') || /^(close|[✕✖×x])$/.test(txt))) continue;
+    if (el.querySelector('a[href]')) continue;
+    const r = el.getBoundingClientRect();
+    const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    if (!(hit && (hit === el || el.contains(hit)))) continue;
+    el.setAttribute('data-wra-close', '1');
+    return true;
+  }
+  return false;
+}"""
+)
+
+ANIMATIONS_SCRIPT = """(cap) => Promise.race([
+  Promise.all(document.getAnimations().filter(a => { try { return a.effect.getComputedTiming().endTime !== Infinity; } catch (e) { return false; } }).map(a => a.finished.then(() => null, () => null))).then(() => null),
+  new Promise(resolve => setTimeout(resolve, cap)),
+])"""
+
+COVERED_SCRIPT = "() => { const t = document.querySelector('[data-wra-toggle]'); const r = t.getBoundingClientRect(); const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return !(hit && (hit === t || t.contains(hit))); }"
+
+FOCUS_SCRIPT ="() => { const el = document.querySelector('[data-wra-toggle]'); if (!el) return false; el.focus(); return document.activeElement === el; }"
+
+
+def _settle(page) -> None:
+    page.wait_for_timeout(SETTLE_MS)
+    try:
+        page.evaluate(ANIMATIONS_SCRIPT, ANIMATION_CAP_MS)
+    except Exception:
+        logger.debug("Menu probe animation wait failed")
+
+
+def _load(page, page_url: str, timeout_ms: int) -> None:
+    page.goto(page_url, wait_until="domcontentloaded", timeout=timeout_ms)
+    try:
+        page.wait_for_load_state("networkidle", timeout=min(timeout_ms, 2000))
+    except Exception:
+        logger.debug("Menu probe networkidle timeout")
+    _settle(page)
+
+
+def _close_menu(page, toggle) -> tuple[str | None, bool]:
+    try:
+        if not page.evaluate(COVERED_SCRIPT):
+            toggle.click()
+            return None, False
+    except Exception as exc:
+        logger.debug("Menu probe second click failed: error=%s", exc)
+    try:
+        if not page.evaluate(CLOSE_SCRIPT):
+            return "the toggle is covered by the open menu and the menu has no close control", True
+        page.locator("[data-wra-close]").first.click()
+    except Exception as exc:
+        logger.debug("Menu probe close control failed: error=%s", exc)
+        return "the menu's close control cannot be tapped", True
+    return None, True
+
+
+def probe_mobile_menu(browser, page_url: str, allowed_root: Path, timeout_ms: int, viewport: dict[str, int]) -> MobileMenuProbe | None:
+    context = None
+    try:
+        started = time.monotonic()
+        context = browser.new_context(viewport=viewport)
+        guard_context(context, allowed_root)
+        context.set_default_timeout(CLICK_TIMEOUT_MS)
+        page = context.new_page()
+        _load(page, page_url, min(timeout_ms, int(BUDGET_S * 1000)))
+        found: dict[str, Any] = page.evaluate(DETECT_SCRIPT)
+        links = found["links"]
+        if not links or not found["toggle"] or found["visible"] * 2 >= links:
+            return None
+        is_open = lambda state: state["visible"] * 2 >= links
+        aria: list[tuple[str | None, bool]] = [(found["aria"], False)]
+        reason = None
+        toggle = page.locator("[data-wra-toggle]").first
+        start_url = page.url.split("#")[0]
+
+        try:
+            toggle.click()
+            _settle(page)
+            if page.url.split("#")[0] != start_url:
+                return None
+            state = page.evaluate(STATE_SCRIPT)
+            opened = is_open(state)
+            aria.append((state["aria"], opened))
+            if not opened:
+                reason = f"links open outside the viewport (top y={state['offscreenTop']})" if state["offscreenTop"] is not None else "links stay hidden"
+        except Exception as exc:
+            logger.debug("Menu probe click failed: error=%s", exc)
+            opened = False
+            reason = "toggle cannot be clicked"
+
+        closed = None
+        via_control = False
+        if opened:
+            blocked, via_control = _close_menu(page, toggle)
+            if blocked is not None:
+                closed = False
+                reason = blocked
+            else:
+                _settle(page)
+                state = page.evaluate(STATE_SCRIPT)
+                closed = not is_open(state)
+                aria.append((state["aria"], not closed))
+                if not closed:
+                    reason = "links stay visible after tapping the toggle again"
+
+        keyboard_opened = None
+        if (not opened or closed) and time.monotonic() - started < BUDGET_S - KEYBOARD_RESERVE_S:
+            try:
+                if page.evaluate(FOCUS_SCRIPT):
+                    page.keyboard.press("Enter")
+                    _settle(page)
+                    state = page.evaluate(STATE_SCRIPT)
+                    keyboard_opened = is_open(state)
+                    aria.append((state["aria"], keyboard_opened))
+                    if not keyboard_opened:
+                        reason = reason or ("the toggle does not reopen the menu after closing it" if via_control else "Enter does not open the menu")
+                else:
+                    keyboard_opened = False
+                    reason = reason or "toggle not focusable"
+            except Exception as exc:
+                logger.debug("Menu probe keyboard step failed: error=%s", exc)
+
+        present = [(label, visible) for label, visible in aria if label is not None]
+        return MobileMenuProbe(
+            toggle=found["toggle"],
+            width=viewport["width"],
+            opened=opened,
+            closed=closed,
+            keyboard_opened=keyboard_opened,
+            aria_mismatch=any((label == "true") != visible for label, visible in present) if present else None,
+            reason=reason,
+        )
+    except Exception as exc:
+        logger.debug("Mobile menu probe failed: error=%s", exc)
+        return None
+    finally:
+        if context is not None:
+            try:
+                context.close()
+            except Exception:
+                logger.debug("Menu probe context close failed")

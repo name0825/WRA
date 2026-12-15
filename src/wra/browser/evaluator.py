@@ -16,7 +16,8 @@ from wra.browser.craft_measure import measure_craft
 from wra.browser.framework_cache import DEFAULT_CACHE_DIR, ensure_cached_path_for_url, iter_framework_urls, read_verified_framework_bytes
 from wra.browser.guard import guard_context, launch_guarded
 from wra.browser.http_cache import DEFAULT_HTTP_CACHE_DIR, fetch_cached
-from wra.browser.models import BrowserConfig, BrowserEvaluationResult, BrowserViewportResult
+from wra.browser.menu_probe import probe_mobile_menu
+from wra.browser.models import BrowserConfig, BrowserEvaluationResult, BrowserViewportResult, MobileMenuProbe
 from wra.browser.reveal import reveal_animated_content
 
 if TYPE_CHECKING:
@@ -1242,6 +1243,7 @@ class BrowserEvaluator:
         wide_text_width_overwide_limiters: list[str] = []
         text_width_measured = False
         craft = None
+        mobile_menu: MobileMenuProbe | None = None
         last_error: Exception | None = None
 
         try:
@@ -1372,6 +1374,9 @@ class BrowserEvaluator:
                         craft = measure_craft(browser, html_path.resolve().as_uri(), allowed_root, self._config.timeout_ms)
                     except Exception as exc:
                         logger.warning("Browser craft measurement failed: error=%s", exc)
+                    mobile = next((viewport for viewport in self._config.viewports if viewport.name.casefold() == "mobile"), None)
+                    if mobile is not None:
+                        mobile_menu = probe_mobile_menu(browser, html_path.resolve().as_uri(), allowed_root, self._config.timeout_ms, {"width": mobile.width, "height": mobile.height})
                 finally:
                     browser.close()
         finally:
@@ -1382,4 +1387,4 @@ class BrowserEvaluator:
         if not results and last_error is not None:
             raise last_error
         logger.info("Browser evaluation completed: iteration=%d wide_text_width_median=%s", iteration, wide_text_width_median)
-        return BrowserEvaluationResult(enabled=True, viewports=results, failed_viewports=failed_viewports, blocked_external_resources=blocked_external_resources, wide_text_width_median=wide_text_width_median, wide_text_width_limiters=wide_text_width_limiters, wide_text_width_overwide=wide_text_width_overwide, wide_text_width_overwide_limiters=wide_text_width_overwide_limiters, craft=craft)
+        return BrowserEvaluationResult(enabled=True, viewports=results, failed_viewports=failed_viewports, blocked_external_resources=blocked_external_resources, wide_text_width_median=wide_text_width_median, wide_text_width_limiters=wide_text_width_limiters, wide_text_width_overwide=wide_text_width_overwide, wide_text_width_overwide_limiters=wide_text_width_overwide_limiters, craft=craft, mobile_menu=mobile_menu)
