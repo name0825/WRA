@@ -541,3 +541,49 @@ def test_two_keys_sharing_one_broken_link_fix_it_once(tagged: bool) -> None:
     assert fixed.count('href="https://example.com/Docs"') == 1
     assert ">Docs</a>" in fixed
     assert sync_brief_records(fixed, records, "low") == (fixed, [])
+
+
+def test_a_date_the_page_shows_in_a_badge_is_not_repeated_in_the_text_field_and_the_sync_is_idempotent() -> None:
+    from wra.validator.dates import date_keys
+
+    records = [RecordSection(id="awards", heading="Awards", records=[BriefRecord(id="awards.0", fields={"date": "2021.11", "text": "동상 수상"})])]
+    page = _page('<ul><li data-wra-record="awards.0"><span class="d">2021.11</span><div data-wra-field="text">2021.11: 동상 수상</div></li></ul>')
+
+    fixed, _ = sync_brief_records(page, records, "madmax")
+    assert len(date_keys(extract_visible_text(fixed))) == 1
+    assert "동상 수상" in fixed
+    assert sync_brief_records(fixed, records, "madmax") == (fixed, [])
+
+    clean = _page('<ul><li data-wra-record="awards.0"><span class="d">2021.11</span><div data-wra-field="text">동상 수상</div></li></ul>')
+    assert sync_brief_records(clean, records, "madmax") == (clean, [])
+
+
+def test_the_rest_of_a_date_split_record_stays_verbatim_even_when_it_reads_like_a_sentence() -> None:
+    sentence = "영남대학교 정보통신공학과에 재학 중인 백엔드 개발자입니다."
+    reworded = _page('<ul><li data-wra-record="edu.0"><span class="d">2023.03</span><p data-wra-field="text">백엔드 개발을 공부하는 학생</p></li></ul>')
+
+    dated = [RecordSection(id="edu", heading="학력", records=[BriefRecord(id="edu.0", fields={"date": "2023.03", "text": sentence})])]
+    fixed, _ = sync_brief_records(reworded, dated, "madmax")
+    assert f'<p data-wra-field="text">{sentence}</p>' in fixed
+
+    undated = [RecordSection(id="edu", heading="학력", records=[BriefRecord(id="edu.0", fields={"text": sentence})])]
+    assert sync_brief_records(reworded, undated, "madmax")[0] == reworded
+
+
+def test_a_record_with_a_date_and_a_list_is_injected_once_and_the_sync_is_idempotent() -> None:
+    records = [RecordSection(id="exp", heading="경력", records=[BriefRecord(id="exp.0", fields={"date": "2021.03", "items": ["Python", "Django", "React"]})])]
+    page = _page("<section><h2>경력</h2></section>")
+
+    fixed, repairs = sync_brief_records(page, records, "madmax")
+    visible = extract_visible_text(fixed)
+    assert repairs and "2021.03" in visible and all(item in visible for item in ("Python", "Django", "React"))
+    assert sync_brief_records(fixed, records, "madmax") == (fixed, [])
+
+
+def test_a_yaml_record_with_a_date_keeps_a_sentence_like_value_verbatim(tmp_path: Path) -> None:
+    sentence = "영남대학교 정보통신공학과에 재학 중인 백엔드 개발자입니다."
+    text = f"sections:\n  - id: edu\n    heading: 학력\n    items:\n      - date: 2023.03\n        detail: {sentence}\n"
+    records = _records(tmp_path, text)
+    reworded = _page('<ul><li data-wra-record="edu.0"><time data-wra-field="date">2023.03</time><p data-wra-field="detail">백엔드 개발을 공부하는 학생</p></li></ul>')
+
+    assert f'<p data-wra-field="detail">{sentence}</p>' in sync_brief_records(reworded, records, "madmax")[0]

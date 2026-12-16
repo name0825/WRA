@@ -208,3 +208,30 @@ def test_real_run_pages_with_swapped_dates_are_flagged(run, iteration):
     page = (_RESULT_ROOT / run / "iterations" / iteration / "index.html").read_text(encoding="utf-8")
     _assert_two_mispairs(find_dropped_dates(page, source))
     assert find_dropped_dates(source, source) == []
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("2021.11: 제3회 청소년 ICT창업가 캠프 동상", ("2021.11", "제3회 청소년 ICT창업가 캠프 동상")),
+        ("2023.03 입학, 재학 중", ("2023.03", "입학, 재학 중")),
+        ("2018.03 - 2022.02: OO대학교 졸업", ("2018.03 - 2022.02", "OO대학교 졸업")),
+        ("2021.03 ~ 2023.02", None),
+        ("2020.03 ~ 현재 OO회사 개발팀", ("2020.03 ~ 현재", "OO회사 개발팀")),
+        ("기간: 2021.03 - 현재", None),
+        ("2021.03 - 현재", None),
+        ("2021.11 – present, ACME", ("2021.11 – present", "ACME")),
+        ("2021.11. ~ 2022.02. OO회사 인턴", ("2021.11. ~ 2022.02.", "OO회사 인턴")),
+        ("2021.11, 동상", ("2021.11", "동상")),
+        ("2023.03 | 동상", ("2023.03", "동상")),
+        ("2021.03 .NET 개발", ("2021.03", ".NET 개발")),
+        ("2021.11 - 현재진행 프로젝트", ("2021.11", "현재진행 프로젝트")),
+        ("제3회 2021.11 대회", None),
+        ("2022. 10 동상: 공모전", None),
+        ("C#, .NET 10, WPF", None),
+    ],
+)
+def test_split_leading_date_takes_the_date_or_range_a_line_starts_with(text, expected):
+    from wra.validator.dates import split_leading_date
+
+    assert split_leading_date(text) == expected

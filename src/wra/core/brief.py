@@ -8,6 +8,7 @@ import yaml
 
 from wra.core.models import BriefRecord, RecordSection
 from wra.validator.brief_facts import _FLOW_LIST_RE, _HEADING_RE, _KEY_RE, _LABEL_RE, _LIST_ITEM_RE, _is_directive, _is_group_label
+from wra.validator.dates import split_leading_date
 
 logger = logging.getLogger(__name__)
 
@@ -189,15 +190,28 @@ def _split_commas(text: str) -> list[str]:
     return parts
 
 
+def _comma_list(text: str) -> list[str] | None:
+    parts = _split_commas(text)
+    if len(parts) > 1 and all(part and len(part) <= _MAX_LIST_PART and not _SENTENCE_END_RE.search(part) for part in parts):
+        return parts
+    return None
+
+
 def _bullet_fields(item: str) -> dict[str, str | list[str]] | None:
+    lead = split_leading_date(item)
+    if lead:
+        parts = _comma_list(lead[1])
+        return {"date": lead[0], "items": parts} if parts else {"date": lead[0], "text": lead[1]}
     labelled = _LABEL_RE.match(item)
     if labelled:
         key = item.split(":", 1)[0].strip()
-        return {"text": item} if re.search(r"\d", key) else {key: labelled.group(1).strip()}
-    parts = _split_commas(item)
-    if len(parts) > 1 and all(part and len(part) <= _MAX_LIST_PART and not _SENTENCE_END_RE.search(part) for part in parts):
-        return {"items": parts}
-    return {"text": item}
+        if re.search(r"\d", key):
+            return {"text": item}
+        value = labelled.group(1).strip()
+        lead = split_leading_date(value) if key.lower() != "date" else None
+        return {"date": lead[0], key: lead[1]} if lead else {key: value}
+    parts = _comma_list(item)
+    return {"items": parts} if parts else {"text": item}
 
 
 def _markdown_records(text: str) -> list[RecordSection]:

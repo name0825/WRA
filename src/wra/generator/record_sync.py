@@ -191,9 +191,9 @@ def _is_sentence(value: str) -> bool:
     return words >= _SENTENCE_WORDS and text.endswith((".", "!", "?")) and not _ABBREVIATION_RE.search(text)
 
 
-def _is_prose(key: str, value: str, freedom: ContentFreedom) -> bool:
+def _is_prose(key: str, value: str, freedom: ContentFreedom, dated: bool = False) -> bool:
     name = _squash(key)
-    return freedom != "low" and (name in _PROSE_KEYS or (name not in _IDENTIFIER_KEYS and _is_sentence(value)))
+    return freedom != "low" and (name in _PROSE_KEYS or (not dated and name not in _IDENTIFIER_KEYS and _is_sentence(value)))
 
 
 def _part_present(part: str, view: _View) -> bool:
@@ -227,11 +227,11 @@ def _items(value: str | list[str]) -> list[str]:
     return [value] if isinstance(value, str) else value
 
 
-def _missing(key: str, value: str | list[str], freedom: ContentFreedom, view: _View, page: _View) -> list[str]:
+def _missing(key: str, value: str | list[str], freedom: ContentFreedom, view: _View, page: _View, dated: bool = False) -> list[str]:
     return [
         item
         for item in _items(value)
-        if (_token_missing(item, page) if _is_prose(key, item, freedom) else _is_fact(key, item) and not _present(item, view))
+        if (_token_missing(item, page) if _is_prose(key, item, freedom, dated) else _is_fact(key, item) and not _present(item, view))
     ]
 
 
@@ -358,7 +358,7 @@ def _locate(doc: _Doc, record: BriefRecord, freedom: ContentFreedom) -> _Node | 
     if anchor is None:
         return None
     scope = doc.main() or doc.root
-    facts = [(key, value) for key, value in record.fields.items() if isinstance(value, str) and _is_fact(key, value) and not _is_prose(key, value, freedom)]
+    facts = [(key, value) for key, value in record.fields.items() if isinstance(value, str) and _is_fact(key, value) and not _is_prose(key, value, freedom, "date" in record.fields)]
     best: tuple[int, int, _Node] | None = None
     for node in scope.descendants():
         if node.tag not in _CONTAINERS or RECORD_ATTR in node.attrs:
@@ -416,7 +416,7 @@ def _content_chars(doc: _Doc) -> int:
 
 def _inject(doc: _Doc, section: RecordSection, record: BriefRecord, freedom: ContentFreedom, repairs: list[str]) -> str:
     page = doc.page
-    if not any(_missing(key, value, freedom, page, page) for key, value in record.fields.items()):
+    if not any(_missing(key, value, freedom, page, page, "date" in record.fields) for key, value in record.fields.items()):
         return doc.html
     tagged = doc.tagged(RECORD_ATTR)
     styles = _section_styles(doc, section, record.id)
@@ -452,7 +452,7 @@ def _sync_record(html: str, section: RecordSection, record: BriefRecord, freedom
     overwrites = {
         key: _overwrite(doc, fields[key], value)
         for key, value in record.fields.items()
-        if key in fields and isinstance(value, str) and _is_fact(key, value) and not _is_prose(key, value, freedom)
+        if key in fields and isinstance(value, str) and _is_fact(key, value) and not _is_prose(key, value, freedom, "date" in record.fields)
     }
     claimed = {edit[:2] for edit in overwrites.values() if edit is not None}
     loose: dict[str, tuple[int, int, str]] = {}
@@ -485,7 +485,7 @@ def _sync_record(html: str, section: RecordSection, record: BriefRecord, freedom
                 continue
             if not element.children:
                 continue
-        missing = _missing(key, value, freedom, view, doc.page)
+        missing = _missing(key, value, freedom, view, doc.page, "date" in record.fields)
         if not missing:
             continue
         if element is not None and is_list and (element.children or element.tag in ("ul", "ol")):

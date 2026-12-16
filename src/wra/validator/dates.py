@@ -71,6 +71,37 @@ def without_dates(text: str) -> str:
     return normalized
 
 
+_OPEN_RANGE_TAIL_RE = re.compile(r"\s*(?:[~\-–—]|부터)\s*(?:현재|재직\s*중|재학\s*중|present|now|current)(?![가-힣A-Za-z])", re.IGNORECASE)
+
+
+def _after_dot(text: str, end: int) -> int:
+    return end + 1 if text[end:end + 1] == "." else end
+
+
+def split_leading_date(text: str) -> tuple[str, str] | None:
+    text = text.strip()
+    if len(unicodedata.normalize("NFKC", text)) != len(text):
+        return None
+    dates = _parse_dates(text)
+    if not dates or dates[0][2][0] != 0:
+        return None
+    end = _after_dot(text, dates[0][2][1])
+    for _, _, (start, stop) in dates[1:]:
+        if not _DATE_GAP_RE.match(text[end:start]):
+            break
+        end = _after_dot(text, stop)
+    tail = _OPEN_RANGE_TAIL_RE.match(text, end)
+    if tail:
+        end = tail.end()
+    rest = text[end:].lstrip(" :,|·/~-–—").strip()
+    if not re.search(r"[A-Za-z가-힣]", without_dates(rest)):
+        return None
+    leading = _parse_dates(rest)
+    if leading and leading[0][2][0] == 0:
+        return None
+    return text[:end], rest
+
+
 def date_is_present(key: DateKey, present: list[DateKey]) -> bool:
     year, month, day = key
     return any(other[:2] == (year, month) and (day is None or other[2] == day) for other in present)
