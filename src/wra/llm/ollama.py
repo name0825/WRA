@@ -2,6 +2,7 @@ import json
 import logging
 import re
 import threading
+from collections import Counter
 from time import monotonic, sleep
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
@@ -48,6 +49,8 @@ _RECOVERY_WAIT_CAP = 600.0
 _PROBE_INTERVAL = 10.0
 _PROBE_TIMEOUT = 30.0
 _RETRY_AFTER_RE = re.compile(r"Try again in (\d+(?:\.\d+)?) ?s", re.IGNORECASE)
+_TRUNCATED_TAIL_CHARS = 1500
+_TOP_LINE_CHARS = 200
 
 
 class LLMTransportError(RuntimeError):
@@ -240,6 +243,16 @@ class OllamaClient(LLMClient):
         # this signal instead of returning a partial JSON response that the
         # planner may incorrectly classify as ordinary malformed JSON.
         if done_reason == "length":
+            line_counts = Counter(line.strip() for line in result.splitlines() if line.strip())
+            top_line, top_line_repeats = line_counts.most_common(1)[0] if line_counts else ("", 0)
+            logger.warning(
+                "LLM output hit the token limit: model=%s response_chars=%d top_line_repeats=%d top_line=%r tail=%r",
+                model,
+                len(result),
+                top_line_repeats,
+                top_line[:_TOP_LINE_CHARS],
+                result[-_TRUNCATED_TAIL_CHARS:],
+            )
             raise RuntimeError(
                 "LLM generation stopped due to output token limit "
                 "(Ollama done_reason=length)"

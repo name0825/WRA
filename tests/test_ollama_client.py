@@ -386,6 +386,18 @@ def test_no_context_warning_without_token_counts(monkeypatch, caplog) -> None:
     assert "LLM context window exceeded" not in caplog.text
 
 
+def test_length_stop_logs_repeat_diagnostics_before_raising(monkeypatch, caplog) -> None:
+    body = "intro line\n" + "loop line\n" * 300 + "last line"
+    truncated = SimpleNamespace(response=body, done=True, done_reason="length")
+    client, _ = _scripted_client(monkeypatch, [truncated])
+
+    with caplog.at_level("WARNING"), pytest.raises(RuntimeError, match="output token limit"):
+        client.generate(prompt="hi", model="test-model")
+
+    assert "top_line_repeats=300 top_line='loop line'" in caplog.text
+    assert f"tail={body[-1500:]!r}" in caplog.text
+
+
 def test_timeout_is_not_a_transport_failure(monkeypatch) -> None:
     error = httpx.ReadTimeout("timed out")
     client, record = _scripted_client(monkeypatch, [_reply("first"), error])
