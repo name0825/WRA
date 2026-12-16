@@ -300,7 +300,8 @@ class HTMLGenerator:
         return (
             "Brief facts the previous page dropped, restore every one verbatim in the section it belongs to "
             "(a dated entry in its timeline, a link in its project or contact block, an item in its list), "
-            f"using the wording of its source_line:\n{json.dumps(facts, ensure_ascii=False, separators=COMPACT_JSON)}\n\n"
+            "using the wording of its source_line; an entry with restore_as is a link, restore it as that anchor with a working href, not as plain text:\n"
+            f"{json.dumps(facts, ensure_ascii=False, separators=COMPACT_JSON)}\n\n"
         )
 
     @staticmethod

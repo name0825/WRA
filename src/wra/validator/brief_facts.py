@@ -34,8 +34,6 @@ _NAME_ITEM_RE = re.compile(r"^\s*-\s+name:\s")
 _LABEL_RE = re.compile(r"^[^:\[\]]{1,24}:\s+(.+)$")
 _INVISIBLE_KEYS = ("id", "href", "url", "src", "link", "github", "label")
 _FACT_LABEL_MIN_LENGTH = 8
-_ANCHOR_RE = re.compile(r"<a\b([^>]*)>.*?</a\s*>", re.IGNORECASE | re.DOTALL)
-_HREF_RE = re.compile(r"""(?<![\w-])href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))""", re.IGNORECASE)
 _TOKEN_RE = re.compile(r"[가-힣]{2,}|[A-Za-z][A-Za-z0-9+#.\-]*")
 _DATE_SPELLING_RE = re.compile(r"'([^']+)' is in the source")
 _STOPWORDS = frozenset({
@@ -86,14 +84,6 @@ class _UrlIndex(NamedTuple):
         return bool(key) and (key in self.absolute or (key in self.text and key not in self.broken))
 
 
-def _without_dead_anchors(html: str) -> str:
-    def blank(anchor: re.Match[str]) -> str:
-        href = _HREF_RE.search(anchor[1])
-        target = unescape(next(group for group in href.groups() if group is not None)).strip().lower() if href else ""
-        return " " if not target or target.startswith(("#", "javascript:")) else anchor[0]
-    return _ANCHOR_RE.sub(blank, html)
-
-
 def _url_index(html: str, live_links_only: bool = False) -> _UrlIndex:
     absolute: set[str] = set()
     broken: set[str] = set()
@@ -104,8 +94,9 @@ def _url_index(html: str, live_links_only: bool = False) -> _UrlIndex:
         elif re.match(r"[A-Za-z0-9]", value) and not _SCHEME_RE.match(value):
             broken.update(_url_keys("https://" + value))
     text: set[str] = set()
-    for url in _URL_RE.findall(extract_visible_text(_without_dead_anchors(html) if live_links_only else html)):
-        text.update(_url_keys(url))
+    if not live_links_only:
+        for url in _URL_RE.findall(extract_visible_text(html)):
+            text.update(_url_keys(url))
     return _UrlIndex(frozenset(absolute), frozenset(text), frozenset(broken))
 
 
@@ -282,6 +273,8 @@ def locate_brief_facts(brief: str, findings: list[str]) -> list[dict]:
             continue
         fact = match.group(2).strip()
         fact_entry = {"fact": fact}
+        if match.group(1) == "url":
+            fact_entry["restore_as"] = f'<a href="{fact}">'
         boundary = None
         if match.group(1) == "item" and fact.isascii() and len(fact) <= 3:
             boundary = re.compile(rf"(?<![a-z0-9]){re.escape(fact.lower())}(?![a-z0-9])")

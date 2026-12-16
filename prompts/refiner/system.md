@@ -47,7 +47,8 @@ suggestions and not matters of judgement: the source says one thing and the page
 and the page dropped. Each entry gives the `fact` and the `source_line` of the brief or the source page that holds it.
 Restore every one, copying the fact and the wording of its `source_line` verbatim, into the
 section it belongs to (a dated entry goes back into its timeline, a link into its project or
-contact block, an item into its list). Do not paraphrase them and do not skip any.
+contact block, an item into its list). An entry with `restore_as` is a link: restore it as that
+anchor with a working href, not as plain text. Do not paraphrase them and do not skip any.
 
 `ux_findings`, when present, are confirmed UX defects such as an in-page link whose target
 does not exist, a brief contact fact missing from the page (fix it by adding the fact to

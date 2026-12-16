@@ -176,6 +176,17 @@ def test_a_short_ascii_fact_is_located_on_its_own_line() -> None:
     assert located == [{"fact": "Go", "source_line": "- 기술: Go, Rust"}]
 
 
+def test_a_url_finding_carries_a_restore_snippet_and_an_item_finding_does_not() -> None:
+    located = locate_brief_facts(URL_BRIEF, [f"{MISSING_BRIEF_FACT_PREFIX}: url {URL}"])
+
+    assert located[0]["restore_as"] == '<a href="https://github.com/name0825/dmw">'
+
+    brief = "## 기술\n- Google Cloud 운영\n- 기술: Go, Rust\n"
+    located = locate_brief_facts(brief, [f"{MISSING_BRIEF_FACT_PREFIX}: item Go"])
+
+    assert "restore_as" not in located[0]
+
+
 def test_a_member_repeated_across_projects_is_reported_once() -> None:
     brief = "## 프로젝트\n### A\n* 기술: React, Vite\n### B\n* 기술: React, Zod\n"
 
@@ -195,10 +206,20 @@ def test_a_url_shown_only_as_the_text_of_a_placeholder_anchor_is_flagged() -> No
         assert find_dropped_brief_facts(page, URL_BRIEF) == [f"{MISSING_BRIEF_FACT_PREFIX}: url {URL}"]
 
 
-def test_a_url_in_plain_text_outside_any_anchor_is_tolerated() -> None:
+def test_a_url_in_plain_text_outside_any_anchor_is_flagged() -> None:
     page = f"<html><body><p>{URL}</p><a href=\"#\">{URL}</a></body></html>"
 
-    assert find_dropped_brief_facts(page, URL_BRIEF) == []
+    assert find_dropped_brief_facts(page, URL_BRIEF) == [f"{MISSING_BRIEF_FACT_PREFIX}: url {URL}"]
+
+
+def test_a_url_shown_in_a_span_without_an_href_is_flagged_until_linked() -> None:
+    page = f"<html><body><span>{URL}</span></body></html>"
+
+    assert find_dropped_brief_facts(page, URL_BRIEF) == [f"{MISSING_BRIEF_FACT_PREFIX}: url {URL}"]
+
+    linked = f'<html><body><span>{URL}</span><a href="{URL}">코드</a></body></html>'
+
+    assert find_dropped_brief_facts(linked, URL_BRIEF) == []
 
 
 def test_a_url_with_a_working_link_elsewhere_is_not_hidden_by_a_placeholder_anchor() -> None:
