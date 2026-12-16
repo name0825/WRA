@@ -31,6 +31,7 @@ from wra.validator.facts import find_missing_business_facts
 from wra.validator.forms import find_invented_forms
 from wra.validator.html import HTMLValidationResult, validate_html
 from wra.validator.language import find_language_drift, output_language_rule
+from wra.validator.link_targets import find_mislabeled_links
 from wra.validator.regression import find_regressions, source_link_defects, undecidable_source_links
 from wra.validator.syntax import find_syntax_defects
 from wra.validator.tokens import extract_visible_text, find_corrupted_tokens
@@ -198,6 +199,10 @@ def _focus_dimensions(reason: str, evaluation: EvaluationResult) -> list[dict]:
 
 def _brief_fact_findings(page: PreparedPage, html: str) -> list[str]:
     return find_missing_business_facts(html, page.features) if page.is_entry and page.created else []
+
+
+def _link_target_findings(page: PreparedPage, html: str) -> list[str]:
+    return find_mislabeled_links(html, (page.brief or page.site_brief) if page.created else "")
 
 
 def _dropped_date_findings(page: PreparedPage, html: str) -> list[str]:
@@ -576,7 +581,7 @@ class IterationEngine:
         freedom = self._config.content.freedom
         return (
             collect_content_findings(page, html, freedom) + _source_fact_loss_findings(page, html, freedom)
-            + find_broken_anchors(html) + find_browser_errors(browser) + find_syntax_defects(html) + _brief_fact_findings(page, html) + _invented_form_findings(page, html)
+            + find_broken_anchors(html) + _link_target_findings(page, html) + find_browser_errors(browser) + find_syntax_defects(html) + _brief_fact_findings(page, html) + _invented_form_findings(page, html)
             + find_refinable_craft_defects(html, page.features) + find_refinable_browser_defects(browser)
             + find_visual_defects(html, page.features, browser) + _adherence_findings(page, html, design_spec, self._config.frameworks)
         )
@@ -693,7 +698,7 @@ class IterationEngine:
             restorable_dates = _restorable_dates(state.page, previous_result.html)
             dropped_facts = list(restorable_dates.values())
             try:
-                html = self._refiner.refine(features, previous_result.html, previous_result.evaluation, design_spec=previous_result.design_spec, content_findings=[finding for finding in collect_content_findings(state.page, previous_result.html, self._config.content.freedom) if finding not in restorable_dates] + _source_fact_loss_findings(state.page, previous_result.html, self._config.content.freedom),ux_findings=list(state.shared_findings) + find_broken_anchors(previous_result.html) + find_browser_errors(previous_result.browser) + find_syntax_defects(previous_result.html) + _brief_fact_findings(state.page, previous_result.html) + _invented_form_findings(state.page, previous_result.html) +find_refinable_craft_defects(previous_result.html, features) + find_refinable_browser_defects(previous_result.browser), visual_findings=find_visual_defects(previous_result.html, features, previous_result.browser) + previous_result.visual_inspection_findings + _adherence_findings(state.page, previous_result.html, previous_result.design_spec, self._config.frameworks), model=refiner_model.name, think=refiner_model.think, timeout=refiner_model.timeout, asset_root=output_manager.run_dir, regressions=(state.setback or {}).get("regressions"), **({"missing_brief_facts": dropped_facts} if dropped_facts else _missing_facts_kwargs(state.page, previous_result.html, self._config.content.freedom) or _site_facts_kwargs(state)), **_language_kwargs(state.page), **({"defect_history": history} if history else {}))
+                html = self._refiner.refine(features, previous_result.html, previous_result.evaluation, design_spec=previous_result.design_spec, content_findings=[finding for finding in collect_content_findings(state.page, previous_result.html, self._config.content.freedom) if finding not in restorable_dates] + _source_fact_loss_findings(state.page, previous_result.html, self._config.content.freedom),ux_findings=list(state.shared_findings) + find_broken_anchors(previous_result.html) + _link_target_findings(state.page, previous_result.html) + find_browser_errors(previous_result.browser) + find_syntax_defects(previous_result.html) + _brief_fact_findings(state.page, previous_result.html) + _invented_form_findings(state.page, previous_result.html) +find_refinable_craft_defects(previous_result.html, features) + find_refinable_browser_defects(previous_result.browser), visual_findings=find_visual_defects(previous_result.html, features, previous_result.browser) + previous_result.visual_inspection_findings + _adherence_findings(state.page, previous_result.html, previous_result.design_spec, self._config.frameworks), model=refiner_model.name, think=refiner_model.think, timeout=refiner_model.timeout, asset_root=output_manager.run_dir, regressions=(state.setback or {}).get("regressions"), **({"missing_brief_facts": dropped_facts} if dropped_facts else _missing_facts_kwargs(state.page, previous_result.html, self._config.content.freedom) or _site_facts_kwargs(state)), **_language_kwargs(state.page), **({"defect_history": history} if history else {}))
             except Exception as exc:
                 # A refinement that will not come out valid is not worth an
                 # iteration; fall through and rebuild the page properly.
