@@ -141,7 +141,7 @@ def _source_hint(features: object, source: str) -> str:
     """
     match = _TRAILING_INDEX_RE.fullmatch(source)
     if match is None:
-        return ""
+        return _prefix_hint(features, source)
     collection = match.group("collection")
     resolved = _resolve_path(features, collection)
     assets = _resolve_path(features, "source_assets.assets")
@@ -151,10 +151,98 @@ def _source_hint(features: object, source: str) -> str:
     if isinstance(resolved, list):
         if not resolved:
             return f"; {collection} is empty and has no valid index{asset_hint}"
-        return f"; {collection} holds {len(resolved)} items, so its highest index is {len(resolved) - 1}"
+        return f"; {collection} holds {len(resolved)} items, so its highest index is {len(resolved) - 1}{_group_labels(features, collection)}"
     if resolved is None:
-        return f"; {collection} does not resolve either{asset_hint}"
+        return f"; {collection} does not resolve either{asset_hint}{_prefix_hint(features, collection)}"
     return f"; {collection} is not a collection and takes no index"
+
+
+_FIELD_TAIL_RE = re.compile(r"\.fields\.([^.\[\]]+)$")
+
+
+def _plain(value: object) -> object:
+    return value.model_dump(exclude_none=True) if isinstance(value, BaseModel) else value
+
+
+def _path_prefixes(path: str) -> list[tuple[str, str]]:
+    """Every prefix of `path` with the step that completes it, shallowest first."""
+    prefixes: list[tuple[str, str]] = []
+    base = ""
+    for part in path.split("."):
+        match = _PATH_PART_RE.fullmatch(part)
+        if match is None:
+            break
+        base = f"{base}.{match.group('name')}" if base else match.group("name")
+        prefixes.append((base, match.group("name")))
+        for index in _INDEX_RE.findall(match.group("indexes")):
+            base = f"{base}[{index}]"
+            prefixes.append((base, index))
+    return prefixes
+
+
+def _group_labels(features: object, path: str) -> str:
+    """Name the headed groups (`records[5]` is "학력") a path passes through."""
+    labels: list[str] = []
+    for prefix, _ in _path_prefixes(path):
+        value = _plain(_resolve_path(features, prefix))
+        heading = value.get("heading") if isinstance(value, dict) else None
+        if isinstance(heading, str) and heading.strip():
+            labels.append(f'{prefix} is "{heading.strip()[:40]}"')
+    return "".join(f"; {label}" for label in labels)
+
+
+def _field_homes(features: object, name: str, cap: int = 4) -> list[str]:
+    data = _plain(features)
+    records = data.get("records") if isinstance(data, dict) else None
+    homes: list[str] = []
+    for group_index, group in enumerate(records or []):
+        items = group.get("records") if isinstance(group, dict) else None
+        if any(isinstance(item, dict) and name in (item.get("fields") or {}) for item in items or []):
+            homes.append(f"records[{group_index}]")
+    return homes[:cap]
+
+
+def _prefix_hint(features: object, source: str) -> str:
+    """Say what sits at the longest prefix of `source` that does resolve.
+
+    `records[5].records[0].fields.설명` failed four attempts in a row with no
+    guidance because the group index was one too high; the planner needs to see
+    which group it landed in and which keys that spot really has.
+    """
+    steps = _path_prefixes(source)
+    resolved: tuple[str, object] | None = None
+    failing = ""
+    for prefix, step in steps:
+        value = _resolve_path(features, prefix)
+        if value is None:
+            failing = step
+            break
+        resolved = (prefix, value)
+    if resolved is None or not failing:
+        return ""
+    prefix, value = resolved
+    hint = _group_labels(features, prefix)
+    value = _plain(value)
+    if isinstance(value, list):
+        count = len(value)
+        noun = "item" if count == 1 else "items"
+        if not value:
+            hint += f"; {prefix} is empty and has no valid index"
+        elif failing.isdigit():
+            hint += f"; {prefix} holds {count} {noun}, so its highest index is {count - 1}"
+        else:
+            hint += f"; {prefix} is a list of {count} {noun}; index it, e.g. {prefix}[0]"
+    elif isinstance(value, dict):
+        keys = list(value)
+        shown = ", ".join(keys[:8]) + (", ..." if len(keys) > 8 else "")
+        hint += f"; {prefix} has keys: {shown or '(none)'}"
+    else:
+        return f"{hint}; {prefix} is a single value and has nothing below it"
+    field = _FIELD_TAIL_RE.search(source)
+    homes = _field_homes(features, field.group(1)) if field else []
+    if homes:
+        hint += f'; field "{field.group(1)}" exists under {", ".join(homes)}'
+    return hint
 
 
 def _validate_frameworks(spec: DesignSpec, frameworks: FrameworkConfig, errors: list[str]) -> None:

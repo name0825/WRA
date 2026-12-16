@@ -86,7 +86,7 @@ def test_design_validator_rejects_duplicate_sections_and_bad_references():
 
     assert not result.valid
     assert "duplicate section id: featured" in result.errors
-    assert "invalid content_source: content.unknown" in result.errors
+    assert any(error.startswith("invalid content_source: content.unknown") for error in result.errors)
     assert any(error.startswith("invalid interaction target: missing") for error in result.errors)
 
 
@@ -827,3 +827,44 @@ def test_truncated_fenced_json_with_literal_triple_backticks_still_detects_trunc
     assert DesignPlanner._has_unclosed_json_root(truncated)
     with pytest.raises(ValueError, match="truncated"):
         DesignPlanner._parse_response(truncated)
+
+
+def test_plan_prompt_lists_each_records_group_with_index_heading_and_field_paths():
+    features = FeatureModel(records=[
+        {"id": "s0", "heading": "소개", "records": [{"id": "s0.0", "fields": {"이름": "x"}}]},
+        {"id": "s1", "heading": "학력", "records": [{"id": "s1.0", "fields": {"영남대학교 정보통신공학과": "재학"}}]},
+        {"id": "s2", "heading": "가" * 60, "records": []},
+    ])
+
+    paths = DesignPlanner._feature_reference_paths(features)
+
+    assert '- records[0] "소개": records[0].records[0].fields.이름' in paths
+    assert '- records[1] "학력": records[1].records[0].fields.영남대학교 정보통신공학과' in paths
+    assert f'records[2] "{"가" * 39}…": (no records)' in paths
+    assert "`records` (3 items" in paths
+
+
+def test_records_group_lines_are_capped():
+    groups = [
+        {"id": f"s{n}", "heading": "h", "records": [{"id": f"s{n}.{m}", "fields": {"a": "1"}} for m in range(20)]}
+        for n in range(35)
+    ]
+
+    lines = DesignPlanner._record_group_lines(groups, max_paths=10_000)
+
+    assert len(lines) == 31
+    assert lines[-1].startswith("…")
+    assert lines[0].count(".fields.a") == 12 and lines[0].endswith("…")
+
+
+def test_records_group_lines_stop_at_the_total_path_cap():
+    groups = [
+        {"id": f"s{n}", "heading": "h", "records": [{"id": f"s{n}.{m}", "fields": {"a": "1"}} for m in range(12)]}
+        for n in range(30)
+    ]
+
+    lines = DesignPlanner._record_group_lines(groups, max_paths=300)
+
+    assert sum(line.count(".fields.") for line in lines) == 300
+    assert lines[-1] == "…"
+    assert len(lines) == 26

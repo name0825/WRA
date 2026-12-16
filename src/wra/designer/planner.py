@@ -449,6 +449,44 @@ class DesignPlanner:
         return "\n".join(lines)
 
     @staticmethod
+    def _record_group_lines(groups: list[Any], max_groups: int = 30, max_items: int = 12, max_fields: int = 12, max_heading: int = 40, max_paths: int = 300) -> list[str]:
+        """One line per `records` group: its index, heading and every field path.
+
+        Given only "8 items; 0 to 7" the planner counts groups by hand, shifts
+        the index by one, and cites fields that live in the neighbouring group.
+        """
+        lines: list[str] = []
+        budget = max_paths
+        for group_index, group in enumerate(groups[:max_groups]):
+            if not isinstance(group, dict):
+                continue
+            if budget <= 0:
+                lines.append("…")
+                break
+            heading = str(group.get("heading") or "").strip()
+            if len(heading) > max_heading:
+                heading = heading[: max_heading - 1] + "…"
+            base = f"records[{group_index}]"
+            items = [item for item in group.get("records") or [] if isinstance(item, dict)]
+            paths: list[str] = []
+            for item_index, item in enumerate(items[:max_items]):
+                fields = list(item.get("fields") or {})
+                if budget <= 0:
+                    paths.append("…")
+                    break
+                taken = fields[:min(max_fields, budget)]
+                paths.extend(f"{base}.records[{item_index}].fields.{name}" for name in taken)
+                budget -= len(taken)
+                if len(taken) < len(fields):
+                    paths.append("…")
+            if len(items) > max_items:
+                paths.append("…")
+            lines.append(f'{base} "{heading}": ' + (", ".join(paths) if paths else "(no records)"))
+        if len(groups) > max_groups:
+            lines.append("… (further records groups omitted)")
+        return lines
+
+    @staticmethod
     def _feature_reference_paths(features: FeatureModel) -> str:
         """List resolvable paths, annotating list sizes and empty collections.
 
@@ -470,6 +508,8 @@ class DesignPlanner:
                     if child:
                         noun = "item" if len(child) == 1 else "items"
                         usable.append(f"`{path}` ({len(child)} {noun}; one index per reference, 0 to {len(child) - 1}, written `{path}[0]`)")
+                        if path == "records":
+                            usable.extend(DesignPlanner._record_group_lines(child))
                     else:
                         empty.append(f"`{path}`")
                 elif isinstance(child, dict):

@@ -134,7 +134,9 @@ def test_an_index_under_an_unknown_collection_says_so():
 def test_a_path_without_an_index_gets_no_index_hint():
     result = validate_design_spec(_spec_sourcing("content.nope"), FeatureModel(), FrameworkConfig(), content_freedom="madmax")
 
-    assert "invalid content_source: content.nope" in result.errors
+    error = next(error for error in result.errors if error.startswith("invalid content_source: content.nope"))
+    assert "highest index" not in error
+    assert "content has keys: headings" in error
 
 
 def test_design_validator_names_declared_types_on_invalid_interaction_target():
@@ -163,3 +165,73 @@ def test_resolve_path_rejects_methods_dunder_and_unicode_digits():
     assert _resolve_path(features, "__class__") is None
     assert _resolve_path(features, "content.__str__") is None
     assert _resolve_path(features, "media.images.²") is None
+
+
+def _records_features():
+    def group(index, heading, items):
+        return {
+            "id": f"section{index}",
+            "heading": heading,
+            "records": [{"id": f"section{index}.{n}", "fields": fields} for n, fields in enumerate(items)],
+        }
+
+    project = [{"설명": "a"}, {"주요 기능": "b"}, {"기술": "c"}, {"저장소": "d"}]
+    return FeatureModel(records=[
+        group(0, "소개", [{"이름": "x"}]),
+        group(1, "기술 스택", [{"백엔드": "y"}]),
+        group(2, "DMW", project),
+        group(3, "WRA", project),
+        group(4, "Token Monitor", project),
+        group(5, "학력", [{"영남대학교 정보통신공학과": "재학"}]),
+        group(6, "수상", [{"text": "t"}]),
+    ])
+
+
+def _hint(path):
+    result = validate_design_spec(_spec_sourcing(path), _records_features(), FrameworkConfig(), content_freedom="madmax")
+    return next(error for error in result.errors if error.startswith(f"invalid content_source: {path}"))
+
+
+def test_a_shifted_records_group_index_names_the_group_and_its_keys():
+    error = _hint("records[5].records[0].fields.설명")
+
+    assert 'records[5] is "학력"' in error
+    assert "records[5].records[0].fields has keys: 영남대학교 정보통신공학과" in error
+    assert 'field "설명" exists under records[2], records[3], records[4]' in error
+
+
+def test_a_records_item_index_past_the_end_reports_the_size_and_field_homes():
+    error = _hint("records[5].records[2].fields.기술")
+
+    assert 'records[5] is "학력"' in error
+    assert "records[5].records holds 1 item, so its highest index is 0" in error
+    assert 'field "기술" exists under records[2], records[3], records[4]' in error
+
+
+def test_a_field_cited_under_the_wrong_group_points_at_the_right_one():
+    error = _hint("records[6].records[0].fields.영남대학교 정보통신공학과")
+
+    assert 'records[6] is "수상"' in error
+    assert "records[6].records[0].fields has keys: text" in error
+    assert 'field "영남대학교 정보통신공학과" exists under records[5]' in error
+
+
+def test_dotted_indexes_get_the_same_records_hint():
+    error = _hint("records.5.records.0.fields.설명")
+
+    assert 'records.5 is "학력"' in error
+    assert 'field "설명" exists under records[2]' in error
+
+
+def test_a_group_index_out_of_range_inside_a_nested_path_reports_the_size():
+    error = _hint("records[9].records[0]")
+
+    assert "records holds 7 items, so its highest index is 6" in error
+
+
+def test_a_nested_path_through_an_empty_list_says_it_is_empty():
+    result = validate_design_spec(_spec_sourcing("source_assets.assets[99].url"), FeatureModel(), FrameworkConfig(), content_freedom="madmax")
+
+    error = next(error for error in result.errors if error.startswith("invalid content_source: source_assets.assets[99].url"))
+    assert "source_assets.assets is empty and has no valid index" in error
+    assert "-1" not in error
