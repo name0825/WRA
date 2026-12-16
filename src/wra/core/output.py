@@ -9,6 +9,7 @@ from typing import Any
 from urllib.parse import quote
 
 from wra.core.asset_urls import rewrite_asset_urls
+from wra.validator.brief_facts import MISSING_BRIEF_FACT_PREFIX
 from wra.core.publication import PUBLICATIONS, export_page, prune_snapshots, recover_publication, replace_text, snapshot_page
 
 logger = logging.getLogger(__name__)
@@ -363,7 +364,7 @@ class OutputManager:
             if self.shared_source_validator is not None:
                 result["shared_source_findings"] = list(self._shared_findings[self._site])
             if all("floor_met" in page for page in pages.values()):
-                result["floor_met"] = all(page["floor_met"] for page in pages.values())
+                result["floor_met"] = all(page["floor_met"] for page in pages.values()) and not any(finding.startswith(MISSING_BRIEF_FACT_PREFIX) for finding in self._shared_findings.get(self._site, ()))
             if any(page.get("evaluation_stale") for page in pages.values()):
                 result["evaluation_stale"] = True
         else:

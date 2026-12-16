@@ -20,7 +20,7 @@ from wra.generator.record_sync import sync_brief_records
 from wra.designer.schema import DesignSpec
 from wra.validator.adherence import find_directive_deviations, find_unapplied_design_tokens
 from wra.validator.anchors import find_broken_anchors
-from wra.validator.brief_facts import find_dropped_brief_facts, locate_brief_facts
+from wra.validator.brief_facts import MISSING_BRIEF_FACT_PREFIX, brief_fact_sections, find_dropped_brief_facts, locate_brief_facts
 from wra.validator.browser_errors import find_browser_errors
 from wra.validator.claims import find_unsupported_claims
 from wra.validator.craft import find_refinable_craft_defects
@@ -96,6 +96,7 @@ class _PageRun:
     chrome: SiteChrome | None = None
     results: dict[int, IterationResult] = field(default_factory=dict)
     shared_findings: list[str] = field(default_factory=list)
+    site_brief_findings: list[str] = field(default_factory=list)
 
     @property
     def best_score(self) -> float | None:
@@ -223,6 +224,34 @@ def _shared_fact_findings(pages: Sequence[PreparedPage], candidates: Mapping[str
     return findings
 
 
+def _site_brief_findings(pages: Sequence[PreparedPage], candidates: Mapping[str, str], freedom: ContentFreedom) -> list[str]:
+    brief = pages[0].site_brief
+    if coverage_is_enforced(freedom) or not brief:
+        return []
+    return find_dropped_brief_facts("\n".join(candidates.values()), brief, limit=_FLOOR_BRIEF_FACT_LIMIT)
+
+
+def _words(text: str) -> set[str]:
+    return set(re.findall(r"\w+", text.lower()))
+
+
+def _assign_brief_facts(states: Sequence[_PageRun],findings: Sequence[str]) -> None:
+    for state in states:
+        state.site_brief_findings = []
+    if not states or not findings:
+        return
+    entry = next((state for state in states if state.page.is_entry), states[0])
+    for finding, section in zip(findings, brief_fact_sections(states[0].page.site_brief, list(findings))):
+        owner, overlap = entry, 0
+        for state in states:
+            page = state.page
+            words = _words(f"{page.slug} {page.features.metadata.title or ''} {page.content_focus} " + " ".join(heading.text for heading in page.features.content.headings))
+            shared = len(_words(section) & words)
+            if shared > overlap:
+                owner, overlap = state, shared
+        owner.site_brief_findings.append(finding)
+
+
 def _dropped_quantity_findings(page: PreparedPage, html: str, freedom: ContentFreedom) -> list[str]:
     if page.created or not coverage_is_enforced(freedom):
         return []
@@ -290,6 +319,11 @@ def _dropped_source_facts(page: PreparedPage, html: str) -> list[dict]:
 
 def _missing_facts_kwargs(page: PreparedPage, html: str, freedom: ContentFreedom) -> dict:
     facts = collect_missing_brief_facts(page, html, freedom)
+    return {"missing_brief_facts": facts} if facts else {}
+
+
+def _site_facts_kwargs(state: _PageRun) -> dict:
+    facts = locate_brief_facts(state.page.site_brief, state.site_brief_findings)
     return {"missing_brief_facts": facts} if facts else {}
 
 
@@ -449,8 +483,8 @@ class IterationEngine:
         site_context = self._build_site_context(pages) if self._config.input.mode == "site" else None
         run_dir = pages[0].run_root
         output_manager = OutputManager(run_dir, self._config.pipeline.output.save_mode, self._config.input.asset_directory)
-        if any(page.shared_fact_sources for page in pages):
-            output_manager.shared_source_validator = lambda candidates: _shared_fact_findings(pages, candidates)
+        if any(page.shared_fact_sources or page.site_brief for page in pages):
+            output_manager.shared_source_validator = lambda candidates: _shared_fact_findings(pages, candidates) + _site_brief_findings(pages, candidates, self._config.content.freedom)
         browser_tmp = run_dir / ".browser_tmp"
         states = [self._start_page(page) for page in pages]
         output_manager.register_pages([page.slug for page in pages])
@@ -510,10 +544,12 @@ class IterationEngine:
                         ready_to_stop.add(state.page.slug)
                 output_manager.complete_iteration(iteration)
                 shared_findings = output_manager.shared_findings(iteration)
+                if any(state.page.site_brief for state in pending):
+                    _assign_brief_facts([state for state in pending if not state.done], [finding for finding in shared_findings if finding.startswith(MISSING_BRIEF_FACT_PREFIX)])
                 for state in pending:
                     scope = {slug for slug, _, _ in state.page.shared_fact_sources}
                     state.shared_findings = [finding for finding in shared_findings if finding.partition(": ")[0] in scope]
-                    if state.page.slug in ready_to_stop and (not state.shared_findings or iteration >= self._config.pipeline.max_iterations):
+                    if state.page.slug in ready_to_stop and (not (state.shared_findings or state.site_brief_findings) or iteration >= self._config.pipeline.max_iterations):
                         state.done = True
                 iteration += 1
             if failure is not None and all(state.last is None for state in states):
@@ -562,6 +598,10 @@ class IterationEngine:
                 logger.warning("No completed iteration has every page scored; publishing each page's own best iteration instead of one site iteration")
             else:
                 logger.warning("The run stopped before any iteration completed; publishing each page's own best iteration instead of one site iteration")
+        if output_manager.site_iteration is not None:
+            site_misses = [finding for finding in output_manager.shared_findings(output_manager.site_iteration) if finding.startswith(MISSING_BRIEF_FACT_PREFIX)]
+            if site_misses:
+                logger.warning("floor not met: site iteration=%d brief facts missing from every page=%d: %s", output_manager.site_iteration, len(site_misses), site_misses[:5])
         for state in states:
             if state.last is None:
                 logger.warning("Page '%s' produced no result to finalize", state.page.slug)
@@ -653,7 +693,7 @@ class IterationEngine:
             restorable_dates = _restorable_dates(state.page, previous_result.html)
             dropped_facts = list(restorable_dates.values())
             try:
-                html = self._refiner.refine(features, previous_result.html, previous_result.evaluation, design_spec=previous_result.design_spec, content_findings=[finding for finding in collect_content_findings(state.page, previous_result.html, self._config.content.freedom) if finding not in restorable_dates] + _source_fact_loss_findings(state.page, previous_result.html, self._config.content.freedom),ux_findings=list(state.shared_findings) + find_broken_anchors(previous_result.html) + find_browser_errors(previous_result.browser) + find_syntax_defects(previous_result.html) + _brief_fact_findings(state.page, previous_result.html) + _invented_form_findings(state.page, previous_result.html) +find_refinable_craft_defects(previous_result.html, features) + find_refinable_browser_defects(previous_result.browser), visual_findings=find_visual_defects(previous_result.html, features, previous_result.browser) + previous_result.visual_inspection_findings + _adherence_findings(state.page, previous_result.html, previous_result.design_spec, self._config.frameworks), model=refiner_model.name, think=refiner_model.think, timeout=refiner_model.timeout, asset_root=output_manager.run_dir, regressions=(state.setback or {}).get("regressions"), **({"missing_brief_facts": dropped_facts} if dropped_facts else _missing_facts_kwargs(state.page, previous_result.html, self._config.content.freedom)), **_language_kwargs(state.page), **({"defect_history": history} if history else {}))
+                html = self._refiner.refine(features, previous_result.html, previous_result.evaluation, design_spec=previous_result.design_spec, content_findings=[finding for finding in collect_content_findings(state.page, previous_result.html, self._config.content.freedom) if finding not in restorable_dates] + _source_fact_loss_findings(state.page, previous_result.html, self._config.content.freedom),ux_findings=list(state.shared_findings) + find_broken_anchors(previous_result.html) + find_browser_errors(previous_result.browser) + find_syntax_defects(previous_result.html) + _brief_fact_findings(state.page, previous_result.html) + _invented_form_findings(state.page, previous_result.html) +find_refinable_craft_defects(previous_result.html, features) + find_refinable_browser_defects(previous_result.browser), visual_findings=find_visual_defects(previous_result.html, features, previous_result.browser) + previous_result.visual_inspection_findings + _adherence_findings(state.page, previous_result.html, previous_result.design_spec, self._config.frameworks), model=refiner_model.name, think=refiner_model.think, timeout=refiner_model.timeout, asset_root=output_manager.run_dir, regressions=(state.setback or {}).get("regressions"), **({"missing_brief_facts": dropped_facts} if dropped_facts else _missing_facts_kwargs(state.page, previous_result.html, self._config.content.freedom) or _site_facts_kwargs(state)), **_language_kwargs(state.page), **({"defect_history": history} if history else {}))
             except Exception as exc:
                 # A refinement that will not come out valid is not worth an
                 # iteration; fall through and rebuild the page properly.
@@ -686,7 +726,7 @@ class IterationEngine:
                 if route != "initial" and history:
                     edit_kwargs["defect_history"] = history
                 try:
-                    html = self._generator.generate(features, design_spec, generation_rules=generation_rules, model=generator_model.name, think=generator_model.think, timeout=generator_model.timeout, asset_root=output_manager.run_dir, preserve_facts=iteration > 1, **({**_missing_facts_kwargs(state.page, previous_result.html, self._config.content.freedom), **_source_fact_kwargs(state.page, previous_result.html, self._config.content.freedom)} if previous_result is not None else {}), **edit_kwargs)
+                    html = self._generator.generate(features, design_spec, generation_rules=generation_rules, model=generator_model.name, think=generator_model.think, timeout=generator_model.timeout, asset_root=output_manager.run_dir, preserve_facts=iteration > 1, **({**(_missing_facts_kwargs(state.page, previous_result.html, self._config.content.freedom) or _site_facts_kwargs(state)), **_source_fact_kwargs(state.page, previous_result.html, self._config.content.freedom)} if previous_result is not None else {}), **edit_kwargs)
                     break
                 except GeneratorContextError as exc:
                     if route != "edit":

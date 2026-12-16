@@ -262,6 +262,28 @@ def _entry_lines(lines: list[str], index: int) -> list[str]:
     return [line.strip() for line in lines[start:end]]
 
 
+def brief_fact_sections(brief: str, findings: list[str]) -> list[str]:
+    """The heading each dropped brief fact sits under, or an empty string where it has none."""
+    lines = brief.splitlines()
+    normalised = [_SPACED_DATE_RE.sub(r"\1.\2", line) for line in lines]
+    sections: list[str] = []
+    for finding in findings:
+        match = _FACT_FINDING_RE.match(finding)
+        section = ""
+        if match is not None:
+            fact = match.group(2).strip()
+            for index, line in enumerate(lines):
+                if fact in line or fact in normalised[index]:
+                    for back in range(index, -1, -1):
+                        heading = _HEADING_RE.match(lines[back])
+                        if heading is not None:
+                            section = heading.group(2)
+                            break
+                    break
+        sections.append(section)
+    return sections
+
+
 def locate_brief_facts(brief: str, findings: list[str]) -> list[dict]:
     """Each dropped brief fact with the brief entry that states it, so the entry can be restored whole."""
     lines = brief.splitlines()

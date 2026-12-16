@@ -87,6 +87,9 @@ class PreparedPage:
     # Only set for a created single-page site, where the brief's own facts can
     # be held against that one page; with several pages each carries a share.
     brief: str = ""
+    # The whole brief, on every page of a created multi-page site, whose facts
+    # are held against the pages together.
+    site_brief: str = ""
     directives: BriefDirectives | None = None
     fact_source_html: str | None = None
     shared_fact_sources: tuple[tuple[str, str, FeatureModel], ...] = ()
@@ -350,6 +353,7 @@ class InputPreparer:
                 content_focus=page.purpose,
                 created=True,
                 brief=bundle.brief if len(draft.pages) == 1 and index == 0 else "",
+                site_brief=bundle.brief if len(draft.pages) > 1 else "",
                 directives=directives,
             ))
         logger.info("Site created from brief: pages=%d", len(prepared))
