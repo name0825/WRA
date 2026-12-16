@@ -232,7 +232,10 @@ class HTMLGenerator:
                 prompt = build_recovery_prompt(original_prompt, previous_response, error, errors, revision_template)
                 if strategy is RecoveryStrategy.INCREASE_CONTEXT:
                     next_num_ctx = max(num_ctx, self._recovery_policy.num_ctx_for_attempt(attempt + 2, base_num_ctx))
-                    logger.info("HTML Generator recovery: increasing num_ctx %d -> %d", num_ctx, next_num_ctx)
+                    if next_num_ctx == num_ctx:
+                        logger.info("HTML Generator recovery: num_ctx already at its cap %d; retrying with concision guidance", num_ctx)
+                    else:
+                        logger.info("HTML Generator recovery: increasing num_ctx %d -> %d", num_ctx, next_num_ctx)
                     num_ctx = next_num_ctx
                 elif strategy is RecoveryStrategy.REGENERATE:
                     logger.info("HTML Generator recovery: regenerating")
@@ -248,7 +251,10 @@ class HTMLGenerator:
                 strategy = strategy_for(error)
                 if strategy is RecoveryStrategy.INCREASE_CONTEXT:
                     next_num_ctx = max(num_ctx, self._recovery_policy.num_ctx_for_attempt(attempt + 2, base_num_ctx))
-                    logger.info("HTML Generator recovery: increasing num_ctx %d -> %d", num_ctx, next_num_ctx)
+                    if next_num_ctx == num_ctx:
+                        logger.info("HTML Generator recovery: num_ctx already at its cap %d; retrying with concision guidance", num_ctx)
+                    else:
+                        logger.info("HTML Generator recovery: increasing num_ctx %d -> %d", num_ctx, next_num_ctx)
                     num_ctx = next_num_ctx
                 prompt = build_recovery_prompt(original_prompt, previous_response, error, [str(exc)], revision_template)
 

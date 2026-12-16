@@ -393,6 +393,30 @@ def test_generator_increases_context_on_token_error_without_previous_response(tm
     assert "Previous:" not in client.calls[1]["prompt"]
 
 
+def test_generator_logs_cap_instead_of_increase_when_token_error_hits_max_context(tmp_path, caplog):
+    prompt = tmp_path / "system.md"
+    prompt.write_text("Generate HTML.", encoding="utf-8")
+    recovery = tmp_path / "recovery.md"
+    recovery.write_text("Fix {failure_type}. Previous: {previous_response}", encoding="utf-8")
+
+    class TokenThenSuccess(FakeLLMClient):
+        def generate(self, prompt: str, model: str, options=None, **kwargs) -> str:
+            self.calls.append({"prompt": prompt, "model": model, "options": options or {}})
+            if len(self.calls) == 1:
+                raise RuntimeError("maximum context length exceeded")
+            return "<!DOCTYPE html><html><head><meta charset=\"UTF-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\"></head><body></body></html>"
+
+    client = TokenThenSuccess([])
+    generator = HTMLGenerator(client, "generator-model", FrameworkConfig(), prompt, recovery, RecoveryPolicy(max_retries=2, initial_num_ctx=8192, max_num_ctx=8192, growth_power=2.0))
+
+    with caplog.at_level("INFO", logger="wra.generator.generator"):
+        generator.generate(FeatureModel(), make_spec())
+
+    messages = [record.getMessage() for record in caplog.records if record.name == "wra.generator.generator"]
+    assert any("num_ctx already at its cap 8192; retrying with concision guidance" in message for message in messages)
+    assert not any("increasing num_ctx" in message for message in messages)
+
+
 def test_generator_increases_context_when_html_response_is_truncated(tmp_path):
     prompt = tmp_path / "system.md"
     prompt.write_text("Generate HTML.", encoding="utf-8")
