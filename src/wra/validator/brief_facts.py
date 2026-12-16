@@ -33,6 +33,9 @@ _SPACED_DATE_RE = re.compile(r"(?<![\d.])(20\d{2})\.\s+(\d{1,2})(?!\d)(?!\.\s*\d
 _NAME_ITEM_RE = re.compile(r"^\s*-\s+name:\s")
 _LABEL_RE = re.compile(r"^[^:\[\]]{1,24}:\s+(.+)$")
 _INVISIBLE_KEYS = ("id", "href", "url", "src", "link", "github", "label")
+_FACT_LABEL_MIN_LENGTH = 8
+_ANCHOR_RE = re.compile(r"<a\b([^>]*)>.*?</a\s*>", re.IGNORECASE | re.DOTALL)
+_HREF_RE = re.compile(r"""(?<![\w-])href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))""", re.IGNORECASE)
 _TOKEN_RE = re.compile(r"[가-힣]{2,}|[A-Za-z][A-Za-z0-9+#.\-]*")
 _DATE_SPELLING_RE = re.compile(r"'([^']+)' is in the source")
 _STOPWORDS = frozenset({
@@ -83,7 +86,15 @@ class _UrlIndex(NamedTuple):
         return bool(key) and (key in self.absolute or (key in self.text and key not in self.broken))
 
 
-def _url_index(html: str) -> _UrlIndex:
+def _without_dead_anchors(html: str) -> str:
+    def blank(anchor: re.Match[str]) -> str:
+        href = _HREF_RE.search(anchor[1])
+        target = unescape(next(group for group in href.groups() if group is not None)).strip().lower() if href else ""
+        return " " if not target or target.startswith(("#", "javascript:")) else anchor[0]
+    return _ANCHOR_RE.sub(blank, html)
+
+
+def _url_index(html: str, live_links_only: bool = False) -> _UrlIndex:
     absolute: set[str] = set()
     broken: set[str] = set()
     for first, second, third in _LINK_ATTR_RE.findall(html):
@@ -93,7 +104,7 @@ def _url_index(html: str) -> _UrlIndex:
         elif re.match(r"[A-Za-z0-9]", value) and not _SCHEME_RE.match(value):
             broken.update(_url_keys("https://" + value))
     text: set[str] = set()
-    for url in _URL_RE.findall(extract_visible_text(html)):
+    for url in _URL_RE.findall(extract_visible_text(_without_dead_anchors(html) if live_links_only else html)):
         text.update(_url_keys(url))
     return _UrlIndex(frozenset(absolute), frozenset(text), frozenset(broken))
 
@@ -151,8 +162,11 @@ def _list_items(brief: str) -> list[str]:
         item = match.group(1)
         labelled = _LABEL_RE.match(item)
         if labelled:
-            if item.split(":", 1)[0].strip().lower() in _INVISIBLE_KEYS:
+            label = item.split(":", 1)[0].strip()
+            if label.lower() in _INVISIBLE_KEYS:
                 continue
+            if len(_squash(label)) >= _FACT_LABEL_MIN_LENGTH and re.search("[가-힣]", label) and not re.search("[A-Za-z]", label):
+                items.append(label)
             item = labelled.group(1)
         items.append(item)
     return items
@@ -205,7 +219,7 @@ def find_dropped_brief_facts(html: str, brief: str, limit: int = _MAX_FINDINGS) 
         spelling = _DATE_SPELLING_RE.search(finding)
         findings.append(f"{MISSING_BRIEF_FACT_PREFIX}: date {spelling.group(1) if spelling else finding}")
 
-    page_links = _url_index(html)
+    page_links = _url_index(html, live_links_only=True)
     seen_urls: set[str] = set()
     for url in _URL_RE.findall(brief):
         key = _url_key(url)

@@ -182,3 +182,41 @@ def test_a_member_repeated_across_projects_is_reported_once() -> None:
     findings = find_dropped_brief_facts("<html><body><p>없음</p></body></html>", brief)
 
     assert sum(finding.endswith("item React") for finding in findings) == 1
+
+
+URL = "https://github.com/name0825/dmw"
+URL_BRIEF = f"## 프로젝트\n* 저장소: {URL}\n"
+
+
+def test_a_url_shown_only_as_the_text_of_a_placeholder_anchor_is_flagged() -> None:
+    for href in ('href="#"', 'href=""', 'href="javascript:void(0)"', ""):
+        page = f'<html><body><a {href} data-wra-field="저장소">{URL}</a></body></html>'
+
+        assert find_dropped_brief_facts(page, URL_BRIEF) == [f"{MISSING_BRIEF_FACT_PREFIX}: url {URL}"]
+
+
+def test_a_url_in_plain_text_outside_any_anchor_is_tolerated() -> None:
+    page = f"<html><body><p>{URL}</p><a href=\"#\">{URL}</a></body></html>"
+
+    assert find_dropped_brief_facts(page, URL_BRIEF) == []
+
+
+def test_a_url_with_a_working_link_elsewhere_is_not_hidden_by_a_placeholder_anchor() -> None:
+    page = f'<html><body><a href="#">{URL}</a><a href="{URL}">코드</a></body></html>'
+
+    assert find_dropped_brief_facts(page, URL_BRIEF) == []
+
+
+def test_a_fact_label_is_checked_while_generic_labels_are_not() -> None:
+    brief = "## 학력\n* 영남대학교 정보통신공학과: 입학\n* 데이터베이스: 입학\n* 진로 목표: 입학\n"
+    page = "<html><body><p>입학</p><p data-wra-field=\"영남대학교 정보통신공학과\">입학</p></body></html>"
+
+    assert find_dropped_brief_facts(page, brief) == [f"{MISSING_BRIEF_FACT_PREFIX}: item 영남대학교 정보통신공학과"]
+    assert find_dropped_brief_facts(page.replace("<p>입학</p>", "<p>영남대학교 입학</p>"), brief) == []
+
+
+def test_generic_english_labels_are_not_checked_as_facts() -> None:
+    brief = "## 프로젝트\n* Description: 원격 제어\n* Main features: 전원 관리\n* Repository URL: 소스 공개\n* Responsibilities: 서버 개발\n"
+    page = "<html><body><p>원격 제어</p><p>전원 관리</p><p>소스 공개</p><p>서버 개발</p></body></html>"
+
+    assert find_dropped_brief_facts(page, brief) == []
