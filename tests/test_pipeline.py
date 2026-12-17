@@ -430,6 +430,7 @@ def test_an_interrupted_run_still_finalizes_the_pages_completed_so_far(tmp_path:
     assert engine.failed_pages == {"index": "No candidate passed HTML validation", "about": "No candidate passed HTML validation"}
     result = json.loads((run_dir / "result.json").read_text(encoding="utf-8"))
     assert result["failed_pages"] == engine.failed_pages
+    assert result["status"] == "interrupted"
 
 
 def test_a_single_page_run_locks_nothing(tmp_path: Path) -> None:
@@ -634,3 +635,6 @@ def test_finalize_pages_preserves_recorded_exception_after_prior_invalid_iterati
     assert engine.failed_pages == {"about": "boom on iter 2"}
     recorded = json.loads((run_dir / "result.json").read_text(encoding="utf-8"))
     assert recorded["failed_pages"] == {"about": "boom on iter 2"}
+    assert recorded["status"] == "failed"
+    assert recorded["pages"]["about"]["stopped_reason"] == "boom on iter 2"
+    assert recorded["pages"]["index"]["kept"]["reason"]

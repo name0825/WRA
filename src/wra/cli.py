@@ -260,7 +260,10 @@ def _run() -> None:
             logger.error("Page '%s' failed and produced no result: %s", slug, message)
         logger.error("WRA finished with %d failed page(s) (%s); links to them are broken", len(lost), ", ".join(lost))
         raise SystemExit(1)
-    logger.info("WRA finished")
+    if engine.failed_pages:
+        logger.warning("WRA finished with %d page(s) stopped early (%s); the last finalized iteration of each was kept", len(engine.failed_pages), ", ".join(engine.failed_pages))
+    else:
+        logger.info("WRA finished")
 
 
 if __name__ == "__main__":

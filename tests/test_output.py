@@ -675,3 +675,42 @@ def test_a_blocked_iteration_is_not_published_on_a_multi_page_site(tmp_path: Pat
     manager.complete_iteration(2)
 
     assert _published(tmp_path) == ("<html>index clean</html>", "<html>about 2</html>")
+
+
+def test_result_json_records_the_run_status_and_why_each_page_was_kept(tmp_path: Path) -> None:
+    manager = OutputManager(tmp_path, "all")
+    manager.register_pages(["index", "about"])
+    manager.save_iteration(iteration=1, slug="index", html="<html>i</html>", score=7.0, floor_violations=[])
+    manager.save_iteration(iteration=1, slug="about", html="<html>a</html>", score=6.0, floor_violations=[])
+    assert _floor_result(tmp_path)["status"] == "running"
+
+    manager.record_failure("about", "context exceeded")
+    manager.record_kept("index", {"iteration": 1, "score": 7.0, "floor_violations": 0, "reason": "highest score with no floor violations"})
+    assert _floor_result(tmp_path)["status"] == "running"
+
+    manager.mark_finished()
+    result = _floor_result(tmp_path)
+    assert result["status"] == "stopped_early"
+    assert result["pages"]["about"]["stopped_reason"] == "context exceeded"
+    assert result["pages"]["index"]["kept"]["reason"] == "highest score with no floor violations"
+
+    manager.record_failure("never", "boom")
+    assert _floor_result(tmp_path)["status"] == "failed"
+
+
+def test_a_finished_run_without_failures_is_completed(tmp_path: Path) -> None:
+    manager = OutputManager(tmp_path, "all")
+    manager.register_pages(["index"])
+    manager.save_iteration(iteration=1, slug="index", html="<html>i</html>", score=7.0, floor_violations=[])
+    manager.mark_finished()
+
+    assert _floor_result(tmp_path)["status"] == "completed"
+
+
+def test_an_interrupted_run_is_not_reported_as_completed(tmp_path: Path) -> None:
+    manager = OutputManager(tmp_path, "all")
+    manager.register_pages(["index"])
+    manager.save_iteration(iteration=1, slug="index", html="<html>i</html>", score=7.0, floor_violations=[])
+    manager.mark_finished(interrupted=True)
+
+    assert _floor_result(tmp_path)["status"] == "interrupted"

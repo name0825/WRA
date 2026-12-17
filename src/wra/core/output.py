@@ -124,6 +124,9 @@ class OutputManager:
         self._shared_findings: dict[int, Sequence[str]] = {}
         self._order: list[str] = []
         self._failed: dict[str, str] = {}
+        self._kept: dict[str, dict[str, Any]] = {}
+        self._finished = False
+        self._interrupted = False
         logger.debug("Output manager initialized: run_dir=%s save_mode=%s", self.run_dir, save_mode)
 
     def register_pages(self, slugs: list[str]) -> None:
@@ -141,6 +144,17 @@ class OutputManager:
     def record_failure(self, slug: str, message: str) -> None:
         """Note in result.json that a page's iteration raised, so the loss is not silent."""
         self._failed[slug] = message
+        self.write_result()
+
+    def mark_finished(self, interrupted: bool = False) -> None:
+        """Note in result.json that the run is over, so its status stops reading "running"."""
+        self._finished = True
+        self._interrupted = interrupted
+        self.write_result()
+
+    def record_kept(self, slug: str, kept: dict[str, Any]) -> None:
+        """Note in result.json which iteration a page was published from and why."""
+        self._kept[slug] = kept
         self.write_result()
 
     def iteration_dir(self, iteration: int) -> Path:
@@ -342,6 +356,10 @@ class OutputManager:
                 pages[slug]["floor_violations"] = list(best.floor_violations)
             if best is not None and best.evaluation_stale:
                 pages[slug]["evaluation_stale"] = True
+            if slug in self._kept:
+                pages[slug]["kept"] = dict(self._kept[slug])
+            if slug in self._failed:
+                pages[slug]["stopped_reason"] = self._failed[slug]
         entry = next(iter(pages), None)
         result = {
             "save_mode": self.save_mode,
@@ -354,8 +372,13 @@ class OutputManager:
             "best_iteration": pages[entry]["best_iteration"] if entry else None,
             "best_score": pages[entry]["best_score"] if entry else None,
         }
+        result["status"] = "completed" if self._finished else "running"
         if self._failed:
             result["failed_pages"] = dict(self._failed)
+            if self._finished:
+                result["status"] = "stopped_early" if all(slug in self._published for slug in self._failed) else "failed"
+        if self._interrupted:
+            result["status"] = "interrupted"
         if self._site is not None:
             scores = [page["best_score"] for page in pages.values()]
             result["best_iteration"] = self._site
