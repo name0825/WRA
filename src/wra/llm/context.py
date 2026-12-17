@@ -10,9 +10,9 @@ import logging
 
 logger = logging.getLogger(__name__)
 
-# Conservative characters-per-token ratio. Mixed English/CJK prompts tokenize
-# closer to 1.5-3 chars per token, so 2.5 avoids under-sizing the window.
-_CHARS_PER_TOKEN = 2.5
+# Conservative characters-per-token ratio. Qwen3.6 prompts measured 4.05 chars
+# per token (minimum 3.44 over 245 calls), so 3.3 avoids under-sizing the window.
+_CHARS_PER_TOKEN = 3.3
 
 # Headroom for the model's own output plus tokenizer variance.
 _OUTPUT_HEADROOM_TOKENS = 2048

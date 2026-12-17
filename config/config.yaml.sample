@@ -122,7 +122,7 @@ recovery:
   designer_output_headroom_tokens: 8192
   # The generator emits a whole HTML document, so its context estimate must
   # reserve far more output room than the JSON-producing roles.
-  generator_output_headroom_tokens: 16384
+  generator_output_headroom_tokens: 12288
 
 logging:
   level: "INFO"
