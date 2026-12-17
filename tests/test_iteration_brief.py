@@ -132,3 +132,48 @@ def test_the_records_constraint_forbids_invented_sections(tmp_path: Path) -> Non
     instruction = _engine()._build_design_constraints(1, page=page)["brief_records"]["instruction"]
 
     assert "only content sections" in instruction and "invent no job title" in instruction
+
+
+def test_link_destination_defects_fail_the_floor_of_created_pages_only(tmp_path: Path) -> None:
+    from wra.core.iteration import collect_floor_violations
+
+    dead = '<html><body><a href="#">GitHub 저장소 보기</a></body></html>'
+    nested = '<html><body><a href="/a"><a href="/b">b</a></a></body></html>'
+    mislabeled = '<html><body><a href="https://github.com/name0825">GitHub 저장소 보기</a></body></html>'
+    clean = '<html><body><a href="https://github.com/name0825/dmw">GitHub 저장소 보기</a></body></html>'
+
+    for html, word in ((dead, "dead link"), (nested, "nested"), (mislabeled, "does not match")):
+        assert any(word in finding for finding in collect_floor_violations(_page(tmp_path, brief=""), html, "low"))
+        assert any(word in finding for finding in collect_floor_violations(_page(tmp_path, is_entry=False), html, "madmax"))
+        assert not any(word in finding for finding in collect_floor_violations(_page(tmp_path, created=False), html, "madmax"))
+    assert collect_floor_violations(_page(tmp_path, brief=""), clean, "low") == []
+
+
+def test_dead_and_nested_links_are_fed_back_for_created_pages_only(tmp_path: Path) -> None:
+    from wra.core.iteration import _link_target_findings
+
+    html = '<html><body><a href="#">GitHub 저장소 보기</a><a href="/a"><a href="/b">b</a></a><a href="https://github.com/name0825">GitHub 저장소 보기</a></body></html>'
+
+    created = _link_target_findings(_page(tmp_path), html)
+    assert any("dead link" in item for item in created) and any("nested" in item for item in created) and any("does not match" in item for item in created)
+    source = _link_target_findings(_page(tmp_path, created=False), html)
+    assert source and all("does not match" in item for item in source)
+
+
+def test_the_kept_reason_follows_the_recorded_iterations() -> None:
+    from types import SimpleNamespace
+
+    def result(score, violations):
+        return SimpleNamespace(evaluation=SimpleNamespace(overall_score=score), floor_violations=["x"] * violations)
+
+    best, higher, worse = result(7.0, 0), result(8.0, 1), result(4.0, 3)
+    state = SimpleNamespace(results={1: best, 2: higher, 3: worse})
+    reason = IterationEngine._kept_reason
+
+    assert reason(state, best, False, False) == "no floor violations; a higher-scoring iteration had violations or was rejected"
+    assert reason(SimpleNamespace(results={1: best, 3: worse}), best, False, False) == "highest score with no floor violations"
+    assert reason(SimpleNamespace(results={2: higher, 3: worse}), higher, False, False) == "fewest floor violations; none met the floor"
+    assert reason(SimpleNamespace(results={2: higher, 3: worse}), worse, False, False) == "floor not met; an iteration with fewer violations was not adopted"
+    assert reason(state, higher, True, False) == "record sync repaired the floor"
+    assert reason(state, higher, False, True) == "taken from the site iteration with the fewest floor violations"
+    assert reason(state, higher, True, True).startswith("taken from the site iteration")

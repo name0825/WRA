@@ -3,7 +3,7 @@ import unicodedata
 from html.parser import HTMLParser
 from urllib.parse import parse_qs, urlparse
 
-from wra.validator.brief_facts import _HEADING_RE, _URL_RE, _squash, _url_key
+from wra.validator.brief_facts import _EMAIL_RE, _HEADING_RE, _URL_RE, _squash, _url_key
 
 _CODE_HOSTS = frozenset({"github.com", "gitlab.com", "bitbucket.org"})
 _HEADING_TAGS = frozenset({"h1", "h2", "h3", "h4", "h5", "h6"})
@@ -11,6 +11,9 @@ _LANDMARK_TAGS = frozenset({"footer", "nav", "header", "aside"})
 _NON_REPOSITORY_ROOTS = frozenset({"orgs", "sponsors"})
 _PROFILE_WORDS_RE = re.compile(r"프로필|(?<![a-z])profile(?![a-z])")
 _REPOSITORY_WORDS_RE = re.compile(r"저장소|레포|(?<![a-z])repo(?:s|sitor(?:y|ies))?(?![a-z])|source code|소스 ?코드")
+_DESTINATION_WORDS_RE = re.compile(r"github|gitlab|linkedin|이메일|메일|(?:웹)?사이트(?!\s*(?:메뉴|맵))|블로그|데모|(?<![a-z])(?:e-?mail|mail|blog|demo)(?![a-z])|(?<![a-z])website(?![a-z])(?!\s*(?:menu|map))")
+_COPY_WORDS_RE = re.compile(r"복사|(?<![a-z])copy(?![a-z])")
+_INTERACTIVE_ATTRIBUTES = frozenset({"onclick", "aria-controls", "aria-expanded", "data-bs-toggle", "data-toggle"})
 
 
 class _LinkParser(HTMLParser):
@@ -20,22 +23,34 @@ class _LinkParser(HTMLParser):
         self._heading = ""
         self._heading_parts: list[str] | None = None
         self._link: list | None = None
+        self.anchors: list[tuple[str | None, bool, str, str, bool]] = []
+        self.nested: list[tuple[str, str]] = []
+        self._open: list[list] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         attr_dict = dict(attrs)
+        labels = " ".join(attr_dict.get(name) or "" for name in ("aria-label", "title"))
         if tag in _HEADING_TAGS:
             self._heading_parts = []
         elif tag in _LANDMARK_TAGS:
             self._heading = ""
         elif tag == "a" and attr_dict.get("href"):
-            labels = " ".join(attr_dict.get(name) or "" for name in ("aria-label", "title"))
             self._link = [attr_dict["href"].strip(), self._heading, labels, []]
+        if tag == "a":
+            if self._open:
+                outer = self._open.pop()
+                self.nested.append((attr_dict.get("href") or "", outer[0] or ""))
+                self.anchors.append((outer[0], outer[1], "".join(outer[3]), outer[2], outer[4]))
+            interactive = bool(_INTERACTIVE_ATTRIBUTES.intersection(attr_dict)) or attr_dict.get("role") == "button"
+            self._open.append([attr_dict.get("href") if "href" in attr_dict else None, "data-wra-field" in attr_dict, labels, [], interactive])
 
     def handle_data(self, data: str) -> None:
         if self._heading_parts is not None:
             self._heading_parts.append(data)
         if self._link is not None:
             self._link[3].append(data)
+        for anchor in self._open:
+            anchor[3].append(data)
 
     def handle_endtag(self, tag: str) -> None:
         if tag in _HEADING_TAGS and self._heading_parts is not None:
@@ -47,6 +62,9 @@ class _LinkParser(HTMLParser):
             href, heading, labels, parts = self._link
             self.links.append((href, heading, "".join(parts), labels))
             self._link = None
+        if tag == "a" and self._open:
+            href, field, labels, parts, interactive = self._open.pop()
+            self.anchors.append((href, field, "".join(parts), labels, interactive))
 
 
 def _destination_kind(href: str) -> str | None:
@@ -69,6 +87,18 @@ def _label_kind(label: str) -> str | None:
     if repository and not profile:
         return "repository"
     return None
+
+
+def _is_dead_href(href: str | None) -> bool:
+    if href is None:
+        return False
+    target = href.strip().lower()
+    return target in ("", "#") or target.startswith("javascript:")
+
+
+def _shows_destination(label: str) -> bool:
+    text = unicodedata.normalize("NFKC", label).lower()
+    return bool(_URL_RE.search(text) or _EMAIL_RE.search(text) or _DESTINATION_WORDS_RE.search(text) or _REPOSITORY_WORDS_RE.search(text) or _PROFILE_WORDS_RE.search(text))
 
 
 def _brief_item_sections(brief: str) -> dict[str, str]:
@@ -112,3 +142,28 @@ def find_mislabeled_links(html: str, brief: str = "") -> list[str]:
         if any(other != own and _same_name(heading, other) for other in sections.values()):
             findings.append(f'link sits under "{heading}" but points to {href}, which the brief gives for "{own}"')
     return list(dict.fromkeys(findings))
+
+
+def find_dead_links(html: str) -> list[str]:
+    """Report links that name a destination but have an empty, "#" or javascript: href."""
+    parser = _LinkParser()
+    parser.feed(html)
+    parser.close()
+
+    findings: list[str] = []
+    for href, field, text, labels, interactive in parser.anchors:
+        if interactive or not _is_dead_href(href) or _COPY_WORDS_RE.search(unicodedata.normalize("NFKC", f"{text} {labels}").lower()):
+            continue
+        if not (field or _shows_destination(f"{text} {labels}")):
+            continue
+        shown = " ".join(text.split()) or " ".join(labels.split()) or "data-wra-field"
+        findings.append(f'dead link: "{shown}" has href="{(href or "").strip()}" and goes nowhere')
+    return list(dict.fromkeys(findings))
+
+
+def find_nested_links(html: str) -> list[str]:
+    """Report links that start inside another link, which browsers cannot render as written."""
+    parser = _LinkParser()
+    parser.feed(html)
+    parser.close()
+    return list(dict.fromkeys(f'link nested inside another link: <a href="{inner}"> inside <a href="{outer}">' for inner, outer in parser.nested))

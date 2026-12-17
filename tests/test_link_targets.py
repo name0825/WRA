@@ -1,4 +1,4 @@
-from wra.validator.link_targets import find_mislabeled_links
+from wra.validator.link_targets import find_dead_links, find_mislabeled_links, find_nested_links
 
 BRIEF = """# Portfolio
 
@@ -102,3 +102,65 @@ def test_project_links_under_their_own_headings_pass() -> None:
     )
 
     assert find_mislabeled_links(html, BRIEF) == []
+
+
+def test_dead_links_that_name_a_destination_are_flagged() -> None:
+    for href in ('href="#"', 'href=""', 'href="javascript:void(0)"', 'href=" JavaScript:;"'):
+        assert len(find_dead_links(f'<a {href}>GitHub 저장소 보기</a>')) == 1
+    assert len(find_dead_links('<a href="#">https://github.com/name0825/dmw</a>')) == 1
+    assert len(find_dead_links('<a href="#" aria-label="이메일 보내기">아이콘</a>')) == 1
+    assert len(find_dead_links('<a href="#" data-wra-field="저장소">열기</a>')) == 1
+    assert len(find_dead_links('<a href="#">me@example.com</a>')) == 1
+
+
+def test_dead_link_message_names_the_label_and_the_href() -> None:
+    assert find_dead_links('<a href="#">GitHub 저장소 보기</a>') == ['dead link: "GitHub 저장소 보기" has href="#" and goes nowhere']
+
+
+def test_home_logo_and_in_page_links_are_not_dead_links() -> None:
+    html = (
+        '<a href="#" aria-label="홈">MinJae Park</a><a href="#top">맨 위로</a><a href="#projects">GitHub</a>'
+        '<a name="top">GitHub</a><a href="https://github.com/name0825">GitHub</a><a href="#">다음</a>'
+    )
+
+    assert find_dead_links(html) == []
+
+
+def test_nested_links_are_reported_once_per_inner_link() -> None:
+    html = '<a href="#"><h3>DMW</h3><a href="https://github.com/name0825/dmw">보기</a></a><a href="/x">x</a>'
+
+    assert find_nested_links(html) == ['link nested inside another link: <a href="https://github.com/name0825/dmw"> inside <a href="#">']
+    assert find_nested_links('<a href="/a">a</a><a href="/b">b</a>') == []
+    assert find_nested_links("</a></a><a href='/a'>a</a>") == []
+
+
+def test_nested_links_do_not_change_the_mislabeled_findings() -> None:
+    html = '<a href="#">GitHub<a href="https://github.com/name0825/dmw">GitHub 프로필</a></a>'
+
+    assert len(find_mislabeled_links(html)) == 1
+    assert len(find_dead_links(html)) == 1
+
+
+def test_an_unclosed_link_makes_one_nested_finding_not_one_per_later_link() -> None:
+    html = '<a href="#">x<p><a href="https://github.com/u/r">r</a></p><a href="https://github.com/u/s">s</a><a href="/t">t</a>'
+
+    assert find_nested_links(html) == ['link nested inside another link: <a href="https://github.com/u/r"> inside <a href="#">']
+    assert find_nested_links('</a><a href="/a">a</a></a><a href="/b">b</a>') == []
+
+
+def test_interactive_anchors_are_not_dead_links() -> None:
+    for attributes in ('onclick="open()"', 'role="button"', 'aria-controls="menu"', 'aria-expanded="false"', 'data-bs-toggle="collapse"', 'data-toggle="tab"'):
+        assert find_dead_links(f'<a href="#" {attributes}>GitHub 저장소 보기</a>') == []
+
+
+def test_copy_buttons_are_not_dead_links() -> None:
+    assert find_dead_links('<a href="#" data-wra-field="email">이메일 복사</a>') == []
+    assert find_dead_links('<a href="#">Copy email</a>') == []
+    assert len(find_dead_links('<a href="#">Copyright email</a>')) == 1
+
+
+def test_site_menu_and_sitemap_are_not_destination_words() -> None:
+    for label in ("사이트 메뉴", "사이트맵", "웹사이트 메뉴", "Sitemap", "Site menu", "Website map"):
+        assert find_dead_links(f'<a href="#">{label}</a>') == []
+    assert len(find_dead_links('<a href="#">웹사이트 방문</a>')) == 1
+    assert len(find_dead_links('<a href="#">Website</a>')) == 1

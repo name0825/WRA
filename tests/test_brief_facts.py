@@ -223,7 +223,7 @@ def test_a_relative_href_does_not_stand_in_for_the_briefs_absolute_link() -> Non
     ("html", "brief", "dropped"),
     [
         ("<p>see https://example.com/Docs now</p>", "https://example.com/Docs", True),
-        ('<img src="https://cdn.example.com/x.png">', "https://cdn.example.com/x.png", False),
+        ('<img src="https://cdn.example.com/x.png">', "https://cdn.example.com/x.png", True),
         ('<a href="https://x.com/page?ref=a">p</a>', "https://x.com/page", False),
         ('<a href="https://x.com/page#top">p</a>', "https://x.com/page", False),
         ('<a href="https://x.com/page/?q=1">p</a>', "https://x.com/page", False),

@@ -310,14 +310,17 @@ def _strip_duplicate_ids(html: str, ids: set[str], repairs: list[str]) -> str:
 
 def _anchor_edit(doc: _Doc, element: _Node, value: str, is_field: bool) -> tuple[bool, tuple[int, int, str] | None]:
     anchors = []
-    pending = [element]
+    live = []
+    pending = [(element, any(ancestor.tag == "a" for ancestor in element.ancestors()))]
     while pending:
-        node = pending.pop(0)
+        node, inside = pending.pop(0)
         if node.tag == "a":
             anchors.append((node, doc.html[node.start:node.open_end]))
-        pending[0:0] = node.children
+            if not inside:
+                live.append(anchors[-1])
+        pending[0:0] = [(child, inside or node.tag == "a") for child in node.children]
     key = _url_key(value)
-    if any(key in _url_index(tag).absolute for _, tag in anchors):
+    if any(key in _url_index(tag).absolute for _, tag in live):
         return True, None
     target = next((anchor for anchor in anchors if key in _url_index(anchor[1]).broken), anchors[0] if is_field and element.tag == "a" else None)
     if target is None:

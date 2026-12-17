@@ -241,3 +241,25 @@ def test_generic_english_labels_are_not_checked_as_facts() -> None:
     page = "<html><body><p>원격 제어</p><p>전원 관리</p><p>소스 공개</p><p>서버 개발</p></body></html>"
 
     assert find_dropped_brief_facts(page, brief) == []
+
+
+def test_a_url_only_in_a_link_nested_inside_another_link_is_flagged() -> None:
+    page = f'<html><body><a href="#"><a href="{URL}">코드</a></a></body></html>'
+
+    assert find_dropped_brief_facts(page, URL_BRIEF) == [f"{MISSING_BRIEF_FACT_PREFIX}: url {URL}"]
+    assert find_dropped_brief_facts(f'<html><body><a href="{URL}"><span>코드</span></a><a href="#">x</a></body></html>', URL_BRIEF) == []
+
+
+def test_a_url_in_src_or_a_link_tag_does_not_count_as_a_clicked_link() -> None:
+    page = f'<html><head><link rel="canonical" href="{URL}"></head><body><img src="{URL}"></body></html>'
+
+    assert find_dropped_brief_facts(page, URL_BRIEF) == [f"{MISSING_BRIEF_FACT_PREFIX}: url {URL}"]
+    assert find_dropped_brief_facts(f'<html><body><map><area href="{URL}"></map></body></html>', URL_BRIEF) == []
+
+
+def test_an_unclosed_link_does_not_hide_the_links_after_it() -> None:
+    other = "https://github.com/name0825/other"
+    page = f'<html><body><a href="#">x<p><a href="{URL}">r</a></p><a href="{other}">s</a></body></html>'
+    brief = f"## 프로젝트\n* 저장소: {URL}\n* 다른: {other}\n"
+
+    assert find_dropped_brief_facts(page, brief) == [f"{MISSING_BRIEF_FACT_PREFIX}: url {URL}"]

@@ -1,6 +1,7 @@
 import re
 import unicodedata
 from html import escape, unescape
+from html.parser import HTMLParser
 from typing import NamedTuple
 from urllib.parse import quote, unquote
 
@@ -84,11 +85,38 @@ class _UrlIndex(NamedTuple):
         return bool(key) and (key in self.absolute or (key in self.text and key not in self.broken))
 
 
+class _LiveHrefParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.hrefs: list[str] = []
+        self._depth = 0
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag not in ("a", "area"):
+            return
+        href = dict(attrs).get("href")
+        if href and self._depth == 0:
+            self.hrefs.append(href.strip())
+        if tag == "a":
+            self._depth = 1
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "a":
+            self._depth = max(0, self._depth - 1)
+
+
+def _live_hrefs(html: str) -> list[str]:
+    parser = _LiveHrefParser()
+    parser.feed(html)
+    parser.close()
+    return parser.hrefs
+
+
 def _url_index(html: str, live_links_only: bool = False) -> _UrlIndex:
     absolute: set[str] = set()
     broken: set[str] = set()
-    for first, second, third in _LINK_ATTR_RE.findall(html):
-        value = unescape(first or second or third).strip()
+    values = _live_hrefs(html) if live_links_only else [unescape(first or second or third).strip() for first, second, third in _LINK_ATTR_RE.findall(html)]
+    for value in values:
         if _ABSOLUTE_RE.match(value):
             absolute.update(_url_keys("https:" + value if value.startswith("//") else value))
         elif re.match(r"[A-Za-z0-9]", value) and not _SCHEME_RE.match(value):

@@ -31,7 +31,7 @@ from wra.validator.facts import find_missing_business_facts
 from wra.validator.forms import find_invented_forms
 from wra.validator.html import HTMLValidationResult, validate_html
 from wra.validator.language import find_language_drift, output_language_rule
-from wra.validator.link_targets import find_mislabeled_links
+from wra.validator.link_targets import find_dead_links, find_mislabeled_links, find_nested_links
 from wra.validator.regression import find_regressions, source_link_defects, undecidable_source_links
 from wra.validator.syntax import find_syntax_defects
 from wra.validator.tokens import extract_visible_text, find_corrupted_tokens
@@ -202,7 +202,8 @@ def _brief_fact_findings(page: PreparedPage, html: str) -> list[str]:
 
 
 def _link_target_findings(page: PreparedPage, html: str) -> list[str]:
-    return find_mislabeled_links(html, (page.brief or page.site_brief) if page.created else "")
+    findings = find_mislabeled_links(html, (page.brief or page.site_brief) if page.created else "")
+    return findings + find_dead_links(html) + find_nested_links(html) if page.created else findings
 
 
 def _dropped_date_findings(page: PreparedPage, html: str) -> list[str]:
@@ -366,6 +367,8 @@ def collect_floor_violations(page: PreparedPage, html: str, freedom: ContentFree
     violations: list[str] = []
     if page.created and page.brief and page.is_entry and not coverage_is_enforced(freedom):
         violations += find_dropped_brief_facts(html, page.brief, limit=_FLOOR_BRIEF_FACT_LIMIT)
+    if page.created:
+        violations += find_mislabeled_links(html, page.brief or page.site_brief) + find_dead_links(html) + find_nested_links(html)
     return violations + _directive_and_language_findings(page, html)
 
 
@@ -498,7 +501,7 @@ class IterationEngine:
                 self._iterate(states, iteration, site_context, output_manager, browser_tmp)
             except KeyboardInterrupt:
                 try:
-                    self._finalize_pages(states, output_manager)
+                    self._finalize_pages(states, output_manager, interrupted=True)
                 except Exception:
                     logger.exception("Finalizing the pages completed before the interrupt failed")
                 raise
@@ -579,9 +582,12 @@ class IterationEngine:
 
     def _findings(self, page: PreparedPage, html: str, design_spec: DesignSpec, browser: BrowserEvaluationResult) -> list[str]:
         freedom = self._config.content.freedom
+        link_findings = _link_target_findings(page, html)
+        if link_findings:
+            logger.warning("Page '%s' has link destination defects: %s", page.slug, link_findings)
         return (
             collect_content_findings(page, html, freedom) + _source_fact_loss_findings(page, html, freedom)
-            + find_broken_anchors(html) + _link_target_findings(page, html) + find_browser_errors(browser) + find_syntax_defects(html) + _brief_fact_findings(page, html) + _invented_form_findings(page, html)
+            + find_broken_anchors(html) + link_findings + find_browser_errors(browser) + find_syntax_defects(html) + _brief_fact_findings(page, html) + _invented_form_findings(page, html)
             + find_refinable_craft_defects(html, page.features) + find_refinable_browser_defects(browser)
             + find_visual_defects(html, page.features, browser) + _adherence_findings(page, html, design_spec, self._config.frameworks)
         )
@@ -596,7 +602,7 @@ class IterationEngine:
         logger.info("Feature Model ready: path=%s", features_path)
         return _PageRun(page=page)
 
-    def _finalize_pages(self, states: list[_PageRun], output_manager: OutputManager) -> list[IterationResult]:
+    def _finalize_pages(self, states: list[_PageRun], output_manager: OutputManager, interrupted: bool = False) -> list[IterationResult]:
         results = []
         if len(states) > 1 and output_manager.site_iteration is None:
             if output_manager.iteration_completed:
@@ -620,11 +626,34 @@ class IterationEngine:
                     output_manager.record_failure(state.page.slug, message)
                 continue
             violations = _floor_violations(chosen)
+            repaired = False
             if violations:
                 logger.warning("floor not met: page=%s iteration=%d violations=%d: %s", chosen.slug, chosen.iteration, len(violations), violations[:5])
-                chosen = self._repair_unmet_floor(state, chosen, output_manager)
+                synced = self._repair_unmet_floor(state, chosen, output_manager)
+                repaired = synced is not chosen
+                chosen = synced
+            output_manager.record_kept(chosen.slug, {"iteration": chosen.iteration, "score": chosen.evaluation.overall_score if chosen.evaluation else None, "floor_violations": len(_floor_violations(chosen)), "reason": self._kept_reason(state, chosen, repaired, site_page_iteration is not None)})
             results.append(self._finalize(chosen, output_manager))
+        output_manager.mark_finished(interrupted)
         return results
+
+    @staticmethod
+    def _kept_reason(state: _PageRun, chosen: IterationResult, repaired: bool, from_site: bool) -> str:
+        violations = len(_floor_violations(chosen))
+        if from_site:
+            reason = "taken from the site iteration with the fewest floor violations"
+            return f"{reason}; record sync repaired the floor" if repaired else reason
+        if repaired:
+            return "record sync repaired the floor"
+        recorded = list(state.results.values())
+        if violations:
+            if violations <= min((len(_floor_violations(result)) for result in recorded), default=violations):
+                return "fewest floor violations; none met the floor"
+            return "floor not met; an iteration with fewer violations was not adopted"
+        scores = [result.evaluation.overall_score for result in recorded if result.evaluation]
+        if chosen.evaluation and scores and chosen.evaluation.overall_score >= max(scores):
+            return "highest score with no floor violations"
+        return "no floor violations; a higher-scoring iteration had violations or was rejected"
 
     def _repair_unmet_floor(self, state: _PageRun, result: IterationResult, output_manager: OutputManager) -> IterationResult:
         page = state.page

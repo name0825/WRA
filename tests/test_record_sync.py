@@ -587,3 +587,19 @@ def test_a_yaml_record_with_a_date_keeps_a_sentence_like_value_verbatim(tmp_path
     reworded = _page('<ul><li data-wra-record="edu.0"><time data-wra-field="date">2023.03</time><p data-wra-field="detail">백엔드 개발을 공부하는 학생</p></li></ul>')
 
     assert f'<p data-wra-field="detail">{sentence}</p>' in sync_brief_records(reworded, records, "madmax")[0]
+
+
+def test_a_link_nested_inside_a_placeholder_anchor_does_not_count_as_present() -> None:
+    records = [RecordSection(id="p", records=[BriefRecord(id="p.0", fields={"title": "Foo service", "github": "https://example.com/Docs"})])]
+    page = _page('<article data-wra-record="p.0"><h3 data-wra-field="title">Foo service</h3><a data-wra-field="github" href="#"><span>Docs</span><a href="https://example.com/Docs">Docs</a></a></article>')
+    fixed, repairs = sync_brief_records(page, records, "low")
+
+    assert repairs
+    assert '<a data-wra-field="github" href="https://example.com/Docs">' in fixed
+
+
+def test_a_tagged_anchor_nested_inside_another_anchor_does_not_count_as_present() -> None:
+    records = [RecordSection(id="p", records=[BriefRecord(id="p.0", fields={"title": "Foo service", "github": "https://example.com/Docs"})])]
+    page = _page('<article data-wra-record="p.0"><h3 data-wra-field="title">Foo service</h3><a href="#"><span>Docs</span><a data-wra-field="github" href="https://example.com/Docs">Docs</a></a></article>')
+
+    assert sync_brief_records(page, records, "low") != (page, [])
