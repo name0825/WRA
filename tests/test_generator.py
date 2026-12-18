@@ -546,3 +546,19 @@ def test_generator_prompt_lists_required_facts_only_when_preserving(tmp_path):
     assert "Required facts" in client.calls[1]["prompt"]
     assert "- 주소: 대구광역시 중구 달구벌대로 100" in client.calls[1]["prompt"]
     assert "- 팩스: WRAREF" in client.calls[1]["prompt"]
+
+
+def test_generator_repairs_dead_links_and_profile_labels_of_a_brief_page(tmp_path):
+    from wra.core.models import BriefRecord, RecordSection
+    prompt = tmp_path / "system.md"
+    prompt.write_text("Generate HTML.", encoding="utf-8")
+    body = '<main><a href="#" data-wra-field="웹사이트">웹사이트</a><a href="https://github.com/name0825">GitHub 저장소 확인하기</a></main>'
+    client = FakeLLMClient(f"<!DOCTYPE html><html><head><meta charset=\"UTF-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\"></head><body>{body}</body></html>")
+    generator = HTMLGenerator(client, "generator-model", FrameworkConfig(), prompt)
+    records = [RecordSection(id="s9", heading="연락처", records=[BriefRecord(id="s9.0", fields={"웹사이트": "https://morirt.xyz"})])]
+
+    repaired = generator.generate(FeatureModel(records=records), make_spec())
+    untouched = HTMLGenerator(FakeLLMClient(client.responses), "generator-model", FrameworkConfig(), prompt).generate(FeatureModel(), make_spec())
+
+    assert 'href="https://morirt.xyz"' in repaired and "GitHub 프로필 확인하기" in repaired
+    assert 'href="#"' in untouched and "GitHub 저장소 확인하기" in untouched

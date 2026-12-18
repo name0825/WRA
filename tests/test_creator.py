@@ -1189,3 +1189,44 @@ def test_a_content_failure_is_still_retried() -> None:
     with pytest.raises(CreatorError):
         _creator(client, max_retries=1).create(BRIEF, ASSETS)
     assert client.calls == 2
+
+
+PROFILE_BRIEF = "# 포트폴리오\n\n## 프로젝트\n\n### DMW\n\n* 저장소: https://github.com/name0825/dmw\n\n## 연락처\n\n* GitHub: https://github.com/name0825\n"
+
+
+def _profile_draft(cta: list[str], buttons: list[str]) -> SiteDraft:
+    return SiteDraft(business=BusinessInfo(cta=cta), pages=[CreatedPage(slug="index", entry=True, buttons=buttons), CreatedPage(slug="more", buttons=list(buttons))])
+
+
+def test_repository_labels_become_profile_labels_when_the_brief_gives_only_a_profile() -> None:
+    from wra.creator.creator import _with_profile_labels
+    buttons = ["DMW 저장소 보기", "GitHub 저장소 확인하기", "GitHub 프로필 확인하기", "소스 코드 보기", "저장소 보기", "GitHub 레포트"]
+    draft = _with_profile_labels(_profile_draft(["GitHub 저장소 확인하기", "프로젝트 보기"], buttons), PROFILE_BRIEF)
+    assert draft.business.cta == ["GitHub 프로필 확인하기", "프로젝트 보기"]
+    assert draft.pages[0].buttons == ["DMW 저장소 보기", "GitHub 프로필 확인하기", "소스 코드 보기", "저장소 보기", "GitHub 레포트"]
+    assert draft.pages[1].buttons == buttons
+
+
+def test_a_brief_heading_named_github_does_not_block_the_swap() -> None:
+    from wra.creator.creator import _with_profile_labels
+    brief = PROFILE_BRIEF.replace("## 연락처", "### GitHub")
+    assert _with_profile_labels(_profile_draft([], ["GitHub 저장소 보기"]), brief).pages[0].buttons == ["GitHub 프로필 보기"]
+
+
+def test_labels_are_kept_without_a_profile_url() -> None:
+    from wra.creator.creator import _with_profile_labels
+    draft = _profile_draft(["GitHub 저장소 확인하기"], ["GitHub 저장소 확인하기"])
+    assert _with_profile_labels(draft, "# 포트폴리오\n\n### DMW\n\n* 저장소: https://github.com/name0825/dmw\n") == draft
+
+
+def test_labels_are_kept_with_two_profiles_or_an_account_repository_list() -> None:
+    from wra.creator.creator import _with_profile_labels
+    draft = _profile_draft(["GitHub 저장소 확인하기"], ["GitHub 저장소 확인하기"])
+    assert _with_profile_labels(draft, PROFILE_BRIEF + "* 다른 계정: https://github.com/other\n") == draft
+    assert _with_profile_labels(draft, PROFILE_BRIEF + "* 저장소 목록: https://github.com/name0825?tab=repositories\n") == draft
+
+
+def test_a_profile_url_repeated_in_the_brief_still_counts_once() -> None:
+    from wra.creator.creator import _with_profile_labels
+    draft = _with_profile_labels(_profile_draft([], ["GitHub 저장소 확인하기"]), PROFILE_BRIEF + "* 링크: https://github.com/name0825/\n")
+    assert draft.pages[0].buttons == ["GitHub 프로필 확인하기"]

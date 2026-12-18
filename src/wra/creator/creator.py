@@ -15,7 +15,9 @@ from wra.llm.context import COMPACT_JSON, estimate_num_ctx
 from wra.llm.response import normalize_json_response
 from wra.llm.schema import bound_strings
 from wra.validator.claims import find_unsupported_promises, strip_promises
+from wra.validator.brief_facts import _URL_RE, _URL_TRAILING, _url_key
 from wra.validator.facts import business_facts, contains_fact, extract_brief_facts
+from wra.validator.link_targets import _destination_kind, is_account_repositories_url, swap_repository_words
 from wra.validator.tokens import _HAN_KANA_RE, _is_hangul
 
 logger = logging.getLogger(__name__)
@@ -140,6 +142,7 @@ class Creator:
                     if cleaned is not None and (best is None or _weight(cleaned) > _weight(best)):
                         best = cleaned
                     raise UnsupportedClaimError(", ".join(promises))
+                draft = _with_profile_labels(draft, brief)
                 logger.info("Site draft ready: type=%s industry=%s pages=%s", draft.site_type, draft.industry, [page.slug for page in draft.pages])
                 return draft
             except Exception as exc:
@@ -172,7 +175,7 @@ class Creator:
 
         if best is not None:
             logger.warning("Site draft kept offers the brief never made after %d attempt(s); keeping the thickest one with those offers cut out", self._max_retries + 1)
-            return best
+            return _with_profile_labels(best, brief)
         raise CreatorError(f"Site creation failed after {self._max_retries + 1} attempt(s): {last_error}")
 
     @staticmethod
@@ -506,6 +509,22 @@ def _without_offer_sentences(draft: SiteDraft, brief: str) -> SiteDraft | None:
     if find_unsupported_promises(" ".join(_draft_strings(cleaned.model_dump())), brief) or _weight(cleaned) == 0:
         return None
     return cleaned
+
+
+def _with_profile_labels(draft: SiteDraft, brief: str) -> SiteDraft:
+    """Call the brief's code-host profile a profile in the call-to-action and entry-page buttons, since a link to it cannot honestly be labelled a repository.
+
+    Applies only when the brief gives exactly one code-host profile URL and no account-level repository list, and only to a label that is just a code host, a repository word and a generic action.
+    """
+    urls = {_url_key(url): url.rstrip(_URL_TRAILING) for url in _URL_RE.findall(brief)}.values()
+    profiles = [url for url in urls if _destination_kind(url) == "profile"]
+    if len(profiles) != 1 or any(is_account_repositories_url(url) for url in urls):
+        return draft
+
+    def relabel(labels: list[str]) -> list[str]:
+        return list(dict.fromkeys(swap_repository_words(label, require_host=True) for label in labels))
+
+    return draft.model_copy(update={"business": draft.business.model_copy(update={"cta": relabel(draft.business.cta)}), "pages": [page.model_copy(update={"buttons": relabel(page.buttons)}) if page.entry else page for page in draft.pages]})
 
 
 def seed_business(business: BusinessInfo, brief: str) -> None:

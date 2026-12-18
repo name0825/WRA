@@ -11,7 +11,11 @@ _LANDMARK_TAGS = frozenset({"footer", "nav", "header", "aside"})
 _NON_REPOSITORY_ROOTS = frozenset({"orgs", "sponsors"})
 _PROFILE_WORDS_RE = re.compile(r"프로필|(?<![a-z])profile(?![a-z])")
 _REPOSITORY_WORDS_RE = re.compile(r"저장소|레포|(?<![a-z])repo(?:s|sitor(?:y|ies))?(?![a-z])|source code|소스 ?코드")
-_DESTINATION_WORDS_RE = re.compile(r"github|gitlab|linkedin|이메일|메일|(?:웹)?사이트(?!\s*(?:메뉴|맵))|블로그|데모|(?<![a-z])(?:e-?mail|mail|blog|demo)(?![a-z])|(?<![a-z])website(?![a-z])(?!\s*(?:menu|map))")
+_HOST_PATTERN = r"(?:github|gitlab|bitbucket|깃허브|깃랩)"
+_ARROW_PATTERN = r"(?:\s*(?:[→›»>↗➔➜]|&rarr;|&gt;))?"
+_KOREAN_REPOSITORY_LABEL_RE = re.compile(rf"\s*(?:(?P<host>{_HOST_PATTERN})\s*)?(?P<word>저장소|레포지토리|리포지토리|레포|repositories|repository|repos|repo)(?:\s*(?:보기|확인하기|확인|방문하기|방문|바로가기|가기|둘러보기|열기))?{_ARROW_PATTERN}\s*", re.IGNORECASE)
+_ENGLISH_REPOSITORY_LABEL_RE = re.compile(rf"\s*(?:view|visit|see|browse|open)\s+(?:(?:my|the)\s+)?(?:(?P<host>{_HOST_PATTERN})\s+)?(?P<word>repository|repo){_ARROW_PATTERN}\s*", re.IGNORECASE)
+_DESTINATION_WORDS_RE =re.compile(r"github|gitlab|linkedin|이메일|메일|(?:웹)?사이트(?!\s*(?:메뉴|맵))|블로그|데모|(?<![a-z])(?:e-?mail|mail|blog|demo)(?![a-z])|(?<![a-z])website(?![a-z])(?!\s*(?:menu|map))")
 _COPY_WORDS_RE = re.compile(r"복사|(?<![a-z])copy(?![a-z])")
 _INTERACTIVE_ATTRIBUTES = frozenset({"onclick", "aria-controls", "aria-expanded", "data-bs-toggle", "data-toggle"})
 
@@ -77,6 +81,23 @@ def _destination_kind(href: str) -> str | None:
     if len(segments) == 1 and "repositories" in parse_qs(parsed.query).get("tab", []):
         return "repository"
     return "profile" if len(segments) == 1 else "repository"
+
+
+def is_account_repositories_url(href: str) -> bool:
+    """Whether the URL is a code-host account's repository list (`github.com/name?tab=repositories`)."""
+    parsed = urlparse(href)
+    segments = [segment for segment in parsed.path.split("/") if segment]
+    return parsed.scheme in ("http", "https") and (parsed.hostname or "").removeprefix("www.") in _CODE_HOSTS and len(segments) == 1 and "repositories" in parse_qs(parsed.query).get("tab", [])
+
+
+def swap_repository_words(text: str, require_host: bool = False) -> str:
+    """Name the profile in a label that is nothing but an optional code host, a repository word and a generic action; any other label comes back unchanged."""
+    for pattern in (_KOREAN_REPOSITORY_LABEL_RE, _ENGLISH_REPOSITORY_LABEL_RE):
+        match = pattern.fullmatch(text)
+        if match is not None and not (require_host and not match.group("host")):
+            word = match.group("word")
+            return text[:match.start("word")] + ("프로필" if not word.isascii() else "Profile" if word[0].isupper() else "profile") + text[match.end("word"):]
+    return text
 
 
 def _label_kind(label: str) -> str | None:

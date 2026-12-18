@@ -20,6 +20,7 @@ from .contrast_repair import repair_low_contrast
 from .fixed_trap_repair import find_head_close, mask_raw_text, repair_trapped_fixed
 from .font_link_repair import repair_google_pretendard
 from .js_repair import repair_js_syntax
+from .link_repair import repair_dead_links, repair_profile_labels
 from .logo_repair import repair_oversized_header_logo
 from .main_repair import repair_missing_main
 from .reveal_repair import repair_js_off_hidden
@@ -131,6 +132,12 @@ class HTMLGenerator:
                 html, url_scheme_rewrites = _guarded(repair_doubled_url_schemes, html)
                 if url_scheme_rewrites:
                     logger.info("Repaired doubled URL schemes: %s", url_scheme_rewrites)
+                html, dead_link_repairs = _guarded(repair_dead_links, html, features)
+                if dead_link_repairs:
+                    logger.info("Repaired dead links: %s", dead_link_repairs)
+                html, profile_label_repairs = _guarded(repair_profile_labels, html, features)
+                if profile_label_repairs:
+                    logger.info("Repaired profile link labels: %s", profile_label_repairs)
                 html, main_repairs = _guarded(repair_missing_main, html)
                 if main_repairs:
                     logger.info("Repaired missing main element: %s", main_repairs)

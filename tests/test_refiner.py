@@ -523,3 +523,15 @@ def test_refine_runs_newly_synced_repair_missing_main() -> None:
     no_main = '<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><title>T</title></head><body><section><h1>제목</h1><p>고쳐진 본문</p></section></body></html>'
     refined = _refiner(ReplyClient(no_main)).refine(FeatureModel(), PAGE, _evaluation())
     assert "<main>" in refined and "</main>" in refined
+
+
+def test_the_refiner_repairs_dead_links_and_profile_labels_of_a_brief_page() -> None:
+    from wra.core.models import BriefRecord, RecordSection
+    page = PAGE.replace("<p>본문</p>", '<a href="#" data-wra-field="웹사이트">웹사이트</a><a href="https://github.com/name0825">GitHub 저장소 확인하기</a>')
+    records = [RecordSection(id="s9", heading="연락처", records=[BriefRecord(id="s9.0", fields={"웹사이트": "https://morirt.xyz"})])]
+
+    refined = _refiner(ReplyClient(page)).refine(FeatureModel(records=records), page, _evaluation())
+    untouched = _refiner(ReplyClient(page)).refine(FeatureModel(), page, _evaluation())
+
+    assert 'href="https://morirt.xyz"' in refined and "GitHub 프로필 확인하기" in refined
+    assert 'href="#"' in untouched and "GitHub 저장소 확인하기" in untouched

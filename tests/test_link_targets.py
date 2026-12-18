@@ -164,3 +164,29 @@ def test_site_menu_and_sitemap_are_not_destination_words() -> None:
         assert find_dead_links(f'<a href="#">{label}</a>') == []
     assert len(find_dead_links('<a href="#">웹사이트 방문</a>')) == 1
     assert len(find_dead_links('<a href="#">Website</a>')) == 1
+
+
+def test_swap_repository_words_names_the_profile():
+    from wra.validator.link_targets import swap_repository_words
+    assert swap_repository_words("GitHub 저장소 확인하기") == "GitHub 프로필 확인하기"
+    assert swap_repository_words("GitHub 레포지토리 보기") == "GitHub 프로필 보기"
+    assert swap_repository_words(" 레포 보기 → ") == " 프로필 보기 → "
+    assert swap_repository_words("깃허브 리포지토리") == "깃허브 프로필"
+    assert swap_repository_words("저장소") == "프로필"
+    assert swap_repository_words("View repository") == "View profile"
+    assert swap_repository_words("Visit my GitHub Repo") == "Visit my GitHub Profile"
+    assert swap_repository_words("Open the repo →") == "Open the profile →"
+    assert swap_repository_words("GitHub repos") == "GitHub profile"
+    for label in ("GitHub 레포트", "Open-source code", "Foo 저장소 보기", "DMW 저장소 보기", "소스 코드 보기", "저장소를 보세요", "Source Code", "프로젝트 보기", "reposition", "View repository docs", "GitHub 저장소 보기 및 이슈"):
+        assert swap_repository_words(label) == label
+    assert swap_repository_words("저장소 보기", require_host=True) == "저장소 보기"
+    assert swap_repository_words("View my repository", require_host=True) == "View my repository"
+    assert swap_repository_words("GitHub 저장소 보기", require_host=True) == "GitHub 프로필 보기"
+
+
+def test_account_repositories_url_is_recognised():
+    from wra.validator.link_targets import is_account_repositories_url
+    assert is_account_repositories_url("https://github.com/name0825?tab=repositories")
+    assert not is_account_repositories_url("https://github.com/name0825")
+    assert not is_account_repositories_url("https://github.com/name0825/dmw?tab=repositories")
+    assert not is_account_repositories_url("https://example.com/name0825?tab=repositories")

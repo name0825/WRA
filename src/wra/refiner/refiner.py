@@ -10,6 +10,7 @@ from wra.generator.fixed_trap_repair import mask_raw_text, repair_trapped_fixed
 from wra.generator.font_link_repair import repair_google_pretendard
 from wra.generator.generator import _guarded
 from wra.generator.js_repair import repair_js_syntax
+from wra.generator.link_repair import repair_dead_links, repair_profile_labels
 from wra.generator.logo_repair import repair_oversized_header_logo
 from wra.generator.main_repair import repair_missing_main
 from wra.generator.hangul_wrap import repair_hangul_heading_wrap
@@ -129,6 +130,12 @@ class HTMLRefiner:
                 refined, url_scheme_rewrites = _guarded(repair_doubled_url_schemes, refined)
                 if url_scheme_rewrites:
                     logger.info("Repaired doubled URL schemes: %s", url_scheme_rewrites)
+                refined, dead_link_repairs = _guarded(repair_dead_links, refined, features)
+                if dead_link_repairs:
+                    logger.info("Repaired dead links: %s", dead_link_repairs)
+                refined, profile_label_repairs = _guarded(repair_profile_labels, refined, features)
+                if profile_label_repairs:
+                    logger.info("Repaired profile link labels: %s", profile_label_repairs)
                 refined, main_repairs = _guarded(repair_missing_main, refined)
                 if main_repairs:
                     logger.info("Repaired missing main element: %s", main_repairs)
