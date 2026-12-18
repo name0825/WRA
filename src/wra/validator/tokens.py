@@ -1274,6 +1274,16 @@ def _is_rewritten_predicate(candidate: str, original: str, source_tokens: list[s
     )
 
 
+def _ascii_stem_before_particle(token: str) -> str | None:
+    end = len(token)
+    while end > 0 and _is_hangul(token[end - 1]):
+        end -= 1
+    stem, tail = token[:end], token[end:]
+    if stem and stem.isascii() and not any(character.isdigit() for character in stem) and tail in _KOREAN_PARTICLES:
+        return stem
+    return None
+
+
 def find_corrupted_tokens(html: str, features: FeatureModel, content_freedom: ContentFreedom = "low") -> list[str]:
     """Report output tokens that are near-misses of a Feature Model identifier.
 
@@ -1301,10 +1311,13 @@ def find_corrupted_tokens(html: str, features: FeatureModel, content_freedom: Co
         page_token_set = set(page_tokens)
         source_text = all_source_text(features)
         source_all_tokens = _tokenize(source_text)
+        source_stems = {stem for stem in map(_ascii_stem_before_particle, source_all_tokens) if stem}
         page_neighbours = _neighbour_map(page_all_tokens)
         source_neighbours = _neighbour_map(source_all_tokens)
 
         for candidate in sorted(candidates - source):
+            if _ascii_stem_before_particle(candidate) in source_stems:
+                continue
             for original in source:
                 if _is_korean_inflection(candidate, original):
                     continue

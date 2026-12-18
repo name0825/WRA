@@ -60,6 +60,22 @@ def test_an_identifier_restated_with_a_separator_is_not_corruption() -> None:
     assert _findings("ISO9001 인증 획득", "ISO-9001 인증 획득") == []
 
 
+@pytest.mark.parametrize("freedom", ["low", "madmax"])
+def test_an_ascii_name_with_another_particle_in_the_source_is_not_corruption(freedom) -> None:
+    source = "Claude Code와 Codex의 사용량 한도(5시간·주간)"
+    rendered = "Claude Code 및 Codex와 같은 AI 코딩 도구"
+
+    assert not any("Codex와" in finding for finding in _findings(source, rendered, freedom))
+
+
+def test_an_ascii_name_is_still_corruption_when_its_source_twin_is_absent() -> None:
+    assert any("'Code와' rendered as 'Codex와'" in finding for finding in _findings("Code와 협업 도구", "Codex와 협업 도구"))
+
+
+def test_a_misspelled_ascii_name_with_a_particle_is_still_corruption() -> None:
+    assert any("'Codex의' rendered as 'Codax의'" in finding for finding in _findings("Codex의 사용량", "Codax의 사용량"))
+
+
 @pytest.mark.parametrize("freedom", ["high", "ultra", "madmax"])
 @pytest.mark.parametrize("source, rendered", [
     ("Since 1998, we have grown", "Since we have grown"),
@@ -91,6 +107,11 @@ def test_a_bare_verb_adnominal_is_neither_reported_nor_repaired(stem) -> None:
 
     assert not any(stem in finding for finding in find_corrupted_tokens(html, features))
     assert repair_particle_swaps(html, features) == (html, [])
+
+
+def test_a_number_swapped_for_another_source_number_is_still_corruption() -> None:
+    findings = _findings("회원 1000 명, 누적 다운로드 5000만 달성", "회원 1000 명, 다운로드 수 1000만 돌파")
+    assert any("1000만" in finding for finding in findings)
 
 
 @pytest.mark.parametrize("source, rendered", [("1.5mm 두께", "1-5mm 두께"), ("AB1.2 출시", "AB1-2 출시")])
