@@ -88,3 +88,39 @@ def test_result_urls_are_allowed():
     assert is_allowed_url(PRETENDARD_STATIC_URL)
     fixed, _ = repair_google_pretendard(_page(f'<link rel="stylesheet" href="{GOOGLE_STATIC}">'))
     assert PRETENDARD_STATIC_URL in fixed
+
+
+JSDELIVR_BROKEN = "https://cdn.jsdelivr.net/npm/@pretendard-font@1.3.9/dist/variable/pretendardvariable.min.css"
+
+
+def test_a_pretendard_package_that_is_not_real_is_replaced():
+    fixed, notes = repair_google_pretendard(_page(f'<link rel="stylesheet" href="{JSDELIVR_BROKEN}">'))
+    assert f'href="{PRETENDARD_VARIABLE_URL}"' in fixed
+    assert JSDELIVR_BROKEN not in fixed
+    assert len(notes) == 1
+
+
+def test_a_static_pretendard_package_that_is_not_real_gets_the_static_url():
+    broken = "https://cdn.jsdelivr.net/npm/@pretendard-font@1.3.9/dist/static/pretendard.css"
+    fixed, _ = repair_google_pretendard(_page(f'<style>@import url("{broken}");</style>'))
+    assert PRETENDARD_STATIC_URL in fixed and broken not in fixed
+
+
+def test_real_jsdelivr_packages_are_untouched():
+    head = (
+        f'<link rel="stylesheet" href="{PRETENDARD_VARIABLE_URL}">'
+        '<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/pretendard@1.3.9/dist/web/static/pretendard.css">'
+        '<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/pretendard@5.0.0/index.css">'
+        '<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@scope/name@1.0.0/dist/a.css">'
+    )
+    assert repair_google_pretendard(_page(head)) == (_page(head), [])
+
+
+def test_a_broken_scoped_package_that_is_not_pretendard_is_untouched():
+    html = _page('<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@other-font@1.0.0/dist/a.css">')
+    assert repair_google_pretendard(html) == (html, [])
+
+
+def test_a_broken_package_inside_a_comment_or_script_is_untouched():
+    html = _page(f"<!-- {JSDELIVR_BROKEN} --><script>var u = '{JSDELIVR_BROKEN}';</script>")
+    assert repair_google_pretendard(html) == (html, [])

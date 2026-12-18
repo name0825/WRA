@@ -5,7 +5,8 @@ PRETENDARD_VARIABLE_URL = "https://cdn.jsdelivr.net/npm/pretendard@1.3.9/dist/we
 PRETENDARD_STATIC_URL = "https://cdn.jsdelivr.net/npm/pretendard@1.3.9/dist/web/static/pretendard-dynamic-subset.css"
 
 _GOOGLE_CSS_URL = re.compile(r"https?://fonts\.googleapis\.com/css2\?[^\"'\s<>)]*", re.IGNORECASE)
-_RAW_SCRIPT_OR_COMMENT = re.compile(r"<!--.*?-->|<script\b.*?</script\s*>", re.IGNORECASE | re.DOTALL)
+_INVALID_JSDELIVR_URL = re.compile(r"https?://cdn\.jsdelivr\.net/npm/@[^/@\"'\s<>)]+@[^/\"'\s<>)]*/[^\"'\s<>)]*", re.IGNORECASE)
+_RAW_SCRIPT_OR_COMMENT =re.compile(r"<!--.*?-->|<script\b.*?</script\s*>", re.IGNORECASE | re.DOTALL)
 _IMPORT_PREFIX = re.compile(r"@import\s*(?:url\(\s*)?[\"']?\s*$", re.IGNORECASE)
 _PARAM_SEPARATOR = re.compile(r"&(?:amp;)?")
 
@@ -93,4 +94,11 @@ def repair_google_pretendard(html: str) -> tuple[str, list[str]]:
         edited = edited[:start + offset] + replacement + edited[end + offset:]
         html = edited
         notes.append(f"Pretendard moved from Google Fonts to jsdelivr: {', '.join(moved)}")
-    return html, list(reversed(notes))
+    notes.reverse()
+    for match in reversed(list(_INVALID_JSDELIVR_URL.finditer(_mask(html)))):
+        if "pretendard" not in match.group(0).lower():
+            continue
+        replacement = _pretendard_url(match.group(0))
+        html = html[:match.start()] + replacement + html[match.end():]
+        notes.append(f"Pretendard jsdelivr package is not a real one: {match.group(0)} -> {replacement}")
+    return html, notes
