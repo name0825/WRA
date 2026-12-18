@@ -15,6 +15,7 @@ CLICK_TIMEOUT_MS = 800
 ANIMATION_CAP_MS = 1200
 BUDGET_S = 4.0
 KEYBOARD_RESERVE_S = 1.0
+DESKTOP_WIDTH = 1280
 
 _VISIBILITY_HELPERS = r"""
   const VW = innerWidth, VH = innerHeight;
@@ -43,6 +44,7 @@ _VISIBILITY_HELPERS = r"""
     return Math.min(c.R, VW) - Math.max(c.L, 0) > 0.5 && Math.min(c.B, VH) - Math.max(c.T, 0) > 0.5;
   };
   const norm = (t) => (t || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const HOME = /^(#|#top|\/|index\.html)$/;
 """
 
 DETECT_SCRIPT = (
@@ -128,8 +130,28 @@ DETECT_SCRIPT = (
   }
   if (!links.length) links = pool;
   links.forEach((a, i) => a.setAttribute('data-wra-link', i));
-  return {links: links.length, visible: links.filter(inView).length, toggle: toggle ? selectorFor(toggle) : null, aria: toggle ? toggle.getAttribute('aria-expanded') : null};
+  const real = links.filter(a => !HOME.test(a.getAttribute('href')));
+  const floating = (el) => { for (let e = el; e && e !== document.documentElement; e = e.parentElement) { const p = getComputedStyle(e).position; if (p === 'fixed' || p === 'sticky') return true; } return false; };
+  const maybeToggle = (el) => {
+    if (!shown(el)) return false;
+    if (el.hasAttribute('aria-expanded') || el.hasAttribute('aria-controls')) return true;
+    const role = el.getAttribute('role');
+    if (!(el.hasAttribute('onclick') || ['BUTTON', 'SUMMARY', 'LABEL'].includes(el.tagName) || role === 'button')) return false;
+    if (el.closest('header,nav,[role=navigation],[class*=header],[class*=nav],[id*=header],[id*=nav]') || floating(el)) return true;
+    if (/menu|메뉴|nav|☰|≡/i.test(norm(el.textContent) + ' ' + (el.getAttribute('aria-label') || '') + ' ' + (el.getAttribute('title') || '') + ' ' + (el.className && el.className.toString ? el.className.toString() : '') + ' ' + el.id)) return true;
+    return el.tagName === 'LABEL' && !!el.control && el.control.type === 'checkbox';
+  };
+  const hrefs = new Set(real.map(a => a.getAttribute('href')));
+  const elsewhere = new Set([...document.querySelectorAll('a[href]')].filter(a => !a.closest('footer') && !links.includes(a) && hrefs.has(a.getAttribute('href')) && shown(a)).map(a => a.getAttribute('href')));
+  const control = !toggle && ([...document.querySelectorAll('button,[role=button],summary,label,[aria-expanded],[aria-controls],[onclick]')].some(maybeToggle) || elsewhere.size * 2 > hrefs.size);
+  return {links: links.length, real: real.length, visible: links.filter(inView).length, shown: real.filter(shown).length, control, toggle: toggle ? selectorFor(toggle) : null, aria: toggle ? toggle.getAttribute('aria-expanded') : null};
 }"""
+)
+
+SHOWN_SCRIPT = (
+    "() => {"
+    + _VISIBILITY_HELPERS
+    + "  return [...document.querySelectorAll('[data-wra-link]')].filter(a => !HOME.test(a.getAttribute('href')) && shown(a)).length;\n}"
 )
 
 STATE_SCRIPT = (
@@ -220,6 +242,16 @@ def _close_menu(page, toggle) -> tuple[str | None, bool]:
     return None, True
 
 
+def _hidden_nav_probe(page, found: dict[str, Any], viewport: dict[str, int]) -> MobileMenuProbe | None:
+    if not found["real"] or found["shown"] or found["control"]:
+        return None
+    page.set_viewport_size({"width": DESKTOP_WIDTH, "height": viewport["height"]})
+    _settle(page)
+    if page.evaluate(SHOWN_SCRIPT) * 2 < found["real"]:
+        return None
+    return MobileMenuProbe(toggle=None, width=viewport["width"], opened=False, keyboard_opened=False, reason="the navigation links are hidden and the page has no menu button")
+
+
 def probe_mobile_menu(browser, page_url: str, allowed_root: Path, timeout_ms: int, viewport: dict[str, int]) -> MobileMenuProbe | None:
     context = None
     try:
@@ -231,7 +263,9 @@ def probe_mobile_menu(browser, page_url: str, allowed_root: Path, timeout_ms: in
         _load(page, page_url, min(timeout_ms, int(BUDGET_S * 1000)))
         found: dict[str, Any] = page.evaluate(DETECT_SCRIPT)
         links = found["links"]
-        if not links or not found["toggle"] or found["visible"] * 2 >= links:
+        if links and not found["toggle"]:
+            return _hidden_nav_probe(page, found, viewport)
+        if not links or found["visible"] * 2 >= links:
             return None
         is_open = lambda state: state["visible"] * 2 >= links
         aria: list[tuple[str | None, bool]] = [(found["aria"], False)]

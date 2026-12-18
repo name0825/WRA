@@ -28,6 +28,8 @@ HEADER_OVERLAP_PREFIX = "Header overlap:"
 OCCLUDED_TEXT_PREFIX = "Occluded text:"
 JS_DISABLED_CONTENT_PREFIX = "Hidden without JavaScript:"
 MOBILE_MENU_PREFIX = "Mobile menu:"
+_NO_TOGGLE_PROBLEM = "the navigation links are hidden at {width}px and the page has no menu button"
+_NO_TOGGLE_FIX = "Add a toggle button that shows/hides the nav (keep aria-expanded in sync and make it work with Enter), or keep the links visible on mobile."
 _JS_OFF_HIDDEN_MIN_CHARS = 200
 _JS_OFF_HIDDEN_MIN_RATIO = 0.4
 WIDE_TEXT_WIDTH_PREFIX = "Narrow text column:"
@@ -473,7 +475,10 @@ def find_refinable_browser_defects(browser_result: BrowserEvaluationResult | Non
     findings: list[str] = []
     menu = browser_result.mobile_menu
     if menu is not None:
-        if not menu.opened:
+        if menu.toggle is None:
+            findings.append(f"{MOBILE_MENU_PREFIX} {_NO_TOGGLE_PROBLEM.format(width=menu.width)}. {_NO_TOGGLE_FIX}")
+            problem = None
+        elif not menu.opened:
             problem = f"tapping `{menu.toggle}` does not show the navigation links at {menu.width}px ({menu.reason})"
         elif menu.closed is False:
             problem = f"tapping `{menu.toggle}` again does not hide the navigation links at {menu.width}px ({menu.reason})"
@@ -504,6 +509,8 @@ def find_unopenable_menu(browser_result: BrowserEvaluationResult | None) -> list
     menu = browser_result.mobile_menu
     if menu is None or menu.opened or menu.keyboard_opened is not False:
         return []
+    if menu.toggle is None:
+        return [f"{MOBILE_MENU_PREFIX} {_NO_TOGGLE_PROBLEM.format(width=menu.width)}. {_NO_TOGGLE_FIX}"]
     return [f"{MOBILE_MENU_PREFIX} tapping `{menu.toggle}` does not show the navigation links at {menu.width}px ({menu.reason})"]
 
 

@@ -5,7 +5,7 @@ import pytest
 from wra.browser.guard import launch_guarded
 from wra.browser.menu_probe import probe_mobile_menu
 from wra.browser.models import BrowserEvaluationResult, MobileMenuProbe
-from wra.validator.visual import MOBILE_MENU_PREFIX, find_refinable_browser_defects
+from wra.validator.visual import MOBILE_MENU_PREFIX, find_refinable_browser_defects, find_unopenable_menu
 
 pytest.importorskip("playwright.sync_api")
 import playwright.sync_api as pw
@@ -253,6 +253,78 @@ def test_an_icon_button_is_the_toggle_beside_a_cta_link(tmp_path: Path, link: st
     assert probe is not None
     assert "button" in probe.toggle
     assert (probe.opened, probe.closed, probe.keyboard_opened) == (True, True, True)
+
+
+def _nav_page(css: str, header_extra: str = "", before_nav: str = "") -> str:
+    return _page(css, f'{before_nav}<header><a class="logo" href="#top">Brand</a>{header_extra}<nav><ul class="nav-links">{LINKS}</ul></nav></header><main><p>Body</p></main>')
+
+
+HIDDEN_NAV_PAGE = _nav_page("@media(max-width:767px){nav{display:none}}")
+BELOW_FOLD_NAV_PAGE = _page("", f'<div style="height:1200px"></div><header><nav><ul class="nav-links">{LINKS}</ul></nav></header>')
+WRAPPED_NAV_PAGE = _nav_page("header{flex-wrap:wrap}nav ul{display:flex;flex-wrap:wrap;gap:8px}")
+CONTROL_NAV_PAGE = _nav_page("@media(max-width:767px){nav{display:none}}", '<button class="cta">Contact us</button>')
+NEVER_SHOWN_NAV_PAGE = _nav_page("nav{display:none}")
+
+
+def test_a_nav_hidden_on_mobile_without_any_menu_button_is_reported(tmp_path: Path) -> None:
+    probe = _probe(HIDDEN_NAV_PAGE, tmp_path)
+
+    assert probe is not None
+    assert probe.toggle is None
+    assert (probe.opened, probe.keyboard_opened, probe.width) == (False, False, 390)
+    assert "no menu button" in probe.reason
+    findings = find_refinable_browser_defects(_result(probe))
+    assert len(findings) == 1
+    assert findings[0].startswith(MOBILE_MENU_PREFIX)
+    assert "no menu button" in findings[0]
+    assert "toggle button" in findings[0]
+    assert find_unopenable_menu(_result(probe)) == findings
+
+
+@pytest.mark.parametrize("page", [BELOW_FOLD_NAV_PAGE, WRAPPED_NAV_PAGE, CONTROL_NAV_PAGE, NEVER_SHOWN_NAV_PAGE], ids=["below-fold", "wrapped", "header-button", "never-shown"])
+def test_a_nav_that_is_shown_or_may_have_an_undetected_toggle_or_is_never_shown_is_not_reported(tmp_path: Path, page: str) -> None:
+    assert _probe(page, tmp_path) is None
+
+
+HIDE_NAV_CSS = "@media(max-width:767px){nav{display:none}}"
+FIXED_CSS = ".fixed{position:fixed}.top-4{top:16px}.right-4{right:16px}"
+FIXED_BUTTON_OUTSIDE_HEADER_PAGE = _nav_page(HIDE_NAV_CSS + FIXED_CSS, before_nav='<button aria-label="menu" aria-expanded="false" aria-controls="m" class="fixed top-4 right-4">&#9776;</button>')
+DIV_ONCLICK_PAGE = _nav_page(HIDE_NAV_CSS, '<div onclick="document.title=1">&#9776;</div>')
+LINKS_IN_HEADER_DIV_PAGE = _nav_page(HIDE_NAV_CSS, f'<div class="mobile-links"><ul>{LINKS}</ul></div>')
+BOTTOM_BAR_PAGE = _page(HIDE_NAV_CSS, f'<header><a class="logo" href="#top">Brand</a><nav><ul>{LINKS}</ul></nav></header><main><p>Body</p></main><div class="bar"><a href="#a">About us</a><a href="#b">Services</a><a href="#c">Contact</a></div>')
+SECOND_NAV_IN_MAIN_PAGE = _page("@media(max-width:767px){header nav{display:none}}", f'<header><a class="logo" href="#top">Brand</a><nav><ul>{LINKS}</ul></nav></header><main><nav class="mobile"><ul>{LINKS}</ul></nav></main>')
+CHECKBOX_LABEL_PAGE = _nav_page(HIDE_NAV_CSS + ".top-4{margin:0}", before_nav='<input type="checkbox" id="m" style="display:none"><label for="m" class="top-4">Open</label>')
+BRAND_IN_NAV_PAGE = _page("@media(max-width:767px){.links{display:none}}", f'<header><a href="#top">Brand</a><div class="links"><ul>{LINKS}</ul></div></header><main><p>Body</p></main>')
+
+
+@pytest.mark.parametrize(
+    "page",
+    [FIXED_BUTTON_OUTSIDE_HEADER_PAGE, DIV_ONCLICK_PAGE, LINKS_IN_HEADER_DIV_PAGE, BOTTOM_BAR_PAGE, SECOND_NAV_IN_MAIN_PAGE, CHECKBOX_LABEL_PAGE],
+    ids=["fixed-button-outside-header", "div-onclick", "links-in-header-div", "bottom-bar", "second-nav-in-main", "checkbox-label"],
+)
+def test_a_page_that_may_have_a_menu_control_or_shows_the_same_links_elsewhere_is_not_reported(tmp_path: Path, page: str) -> None:
+    assert _probe(page, tmp_path) is None
+
+
+def test_a_brand_link_inside_the_hidden_nav_does_not_hide_a_missing_menu(tmp_path: Path) -> None:
+    probe = _probe(BRAND_IN_NAV_PAGE, tmp_path)
+
+    assert probe is not None
+    assert probe.toggle is None
+
+
+def test_one_body_link_to_a_nav_target_does_not_hide_a_missing_menu(tmp_path: Path) -> None:
+    page = _page(HIDE_NAV_CSS, f'<header><a class="logo" href="#top">Brand</a><nav><ul>{LINKS}</ul></nav></header><main><a href="#a">About us</a></main>')
+    probe = _probe(page, tmp_path)
+
+    assert probe is not None
+    assert probe.toggle is None
+
+
+def test_a_menu_probe_without_a_toggle_round_trips() -> None:
+    probe = MobileMenuProbe(width=390, opened=False, keyboard_opened=False, reason="the navigation links are hidden and the page has no menu button")
+
+    assert BrowserEvaluationResult.model_validate_json(_result(probe).model_dump_json()).mobile_menu == probe
 
 
 def test_an_anchor_hamburger_is_still_the_toggle(tmp_path: Path) -> None:

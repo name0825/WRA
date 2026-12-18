@@ -127,7 +127,7 @@ class BrowserCraftMeasurements(BaseModel):
 
 
 class MobileMenuProbe(BaseModel):
-    toggle: str
+    toggle: str | None = None
     width: int
     opened: bool
     closed: bool | None = None
