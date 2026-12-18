@@ -498,6 +498,15 @@ def find_refinable_browser_defects(browser_result: BrowserEvaluationResult | Non
     return findings
 
 
+def find_unopenable_menu(browser_result: BrowserEvaluationResult | None) -> list[str]:
+    if browser_result is None or not browser_result.enabled:
+        return []
+    menu = browser_result.mobile_menu
+    if menu is None or menu.opened or menu.keyboard_opened is not False:
+        return []
+    return [f"{MOBILE_MENU_PREFIX} tapping `{menu.toggle}` does not show the navigation links at {menu.width}px ({menu.reason})"]
+
+
 def browser_craft_metrics(browser_result: BrowserEvaluationResult | None) -> dict:
     if browser_result is None or not browser_result.enabled or browser_result.craft is None:
         return {}

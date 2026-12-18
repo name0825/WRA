@@ -209,3 +209,55 @@ def test_a_nav_inside_main_is_used_when_the_page_has_no_header(tmp_path: Path) -
 
     assert probe is not None
     assert (probe.opened, probe.closed, probe.keyboard_opened) == (True, True, True)
+
+
+LOGO_ONLY_PAGE = _page(
+    ".nav-links{display:none}",
+    f'<header><a class="nav-logo" href="#top">Brand</a><nav><ul class="nav-links">{LINKS}</ul></nav></header><main><p>Body</p></main>',
+)
+ICON_JS = "const b=document.querySelector('header button'),m=document.querySelector('.nav-links');b.addEventListener('click',()=>m.classList.toggle('open'));"
+LOGO_AND_ICON_PAGE = _page(
+    ".nav-links{display:none}.nav-links.open{display:block}",
+    f'<header><a class="nav-logo" href="#top">Brand</a><button class="p-2">&#9776;</button><nav><ul class="nav-links">{LINKS}</ul></nav></header><main><p>Body</p></main>',
+    ICON_JS,
+)
+def _cta_page(link: str) -> str:
+    return _page(
+        ".nav-links{display:none}.nav-links.open{display:block}",
+        f'<header>{link}<button class="md:hidden p-2">&#9776;</button><nav><ul class="nav-links">{LINKS}</ul></nav></header><main><p>Body</p></main>',
+        ICON_JS,
+    )
+ANCHOR_TOGGLE_PAGE = _page(
+    ".nav-links{display:none}.nav-links.open{display:block}",
+    f'<header><a class="nav-toggle" href="#menu">&#9776;</a><nav><ul class="nav-links">{LINKS}</ul></nav></header><main><p>Body</p></main>',
+    "const b=document.querySelector('.nav-toggle'),m=document.querySelector('.nav-links');b.addEventListener('click',e=>{e.preventDefault();m.classList.toggle('open')});",
+)
+
+
+def test_a_logo_link_beside_hidden_nav_links_is_not_taken_for_the_toggle(tmp_path: Path) -> None:
+    assert _probe(LOGO_ONLY_PAGE, tmp_path) is None
+
+
+def test_an_icon_button_is_the_toggle_beside_a_logo_link(tmp_path: Path) -> None:
+    probe = _probe(LOGO_AND_ICON_PAGE, tmp_path)
+
+    assert probe is not None
+    assert "button" in probe.toggle
+    assert (probe.opened, probe.closed, probe.keyboard_opened) == (True, True, True)
+
+
+@pytest.mark.parametrize("link", ['<a class="nav-cta" href="#contact">Contact</a>', '<a class="nav-btn" href="#contact">Contact</a>', '<a role="button" class="nav-cta" href="#contact">Contact</a>'])
+def test_an_icon_button_is_the_toggle_beside_a_cta_link(tmp_path: Path, link: str) -> None:
+    probe = _probe(_cta_page(link), tmp_path)
+
+    assert probe is not None
+    assert "button" in probe.toggle
+    assert (probe.opened, probe.closed, probe.keyboard_opened) == (True, True, True)
+
+
+def test_an_anchor_hamburger_is_still_the_toggle(tmp_path: Path) -> None:
+    probe = _probe(ANCHOR_TOGGLE_PAGE, tmp_path)
+
+    assert probe is not None
+    assert "nav-toggle" in probe.toggle
+    assert probe.opened is True

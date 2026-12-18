@@ -2,6 +2,7 @@ from pathlib import Path
 
 from test_generator import make_spec
 from test_hill_climbing import _config, _evaluation, _NoteDesigner, _HtmlGenerator, _ScriptedEvaluator
+from wra.browser.models import BrowserEvaluationResult, MobileMenuProbe
 from wra.core.brief import BriefDirectives
 from wra.core.iteration import IterationEngine, _apply_user_design, collect_fact_loss_findings
 from wra.core.models import FeatureModel
@@ -10,6 +11,7 @@ from wra.validator.adherence import DIRECTIVE_PREFIX
 from wra.validator.brief_facts import MISSING_BRIEF_FACT_PREFIX
 from wra.validator.html import HTMLValidationResult
 from wra.validator.language import find_language_drift
+from wra.validator.visual import MOBILE_MENU_PREFIX
 
 BRIEF = "# Profile\n\n## Stack\n\n- Fastify\n- PostgreSQL\n"
 DIRECTIVES = BriefDirectives(palette={"background": "#112233", "primary": "#445566", "muted": "#778899"}, fonts={"heading": "Pretendard", "body": "Noto Sans KR"}, logo="assets/logo.svg", nav=["소개"])
@@ -147,6 +149,25 @@ def test_link_destination_defects_fail_the_floor_of_created_pages_only(tmp_path:
         assert any(word in finding for finding in collect_floor_violations(_page(tmp_path, is_entry=False), html, "madmax"))
         assert not any(word in finding for finding in collect_floor_violations(_page(tmp_path, created=False), html, "madmax"))
     assert collect_floor_violations(_page(tmp_path, brief=""), clean, "low") == []
+
+
+def test_an_unopened_mobile_menu_fails_the_floor_of_created_pages_only(tmp_path: Path) -> None:
+    from wra.core.iteration import collect_floor_violations
+
+    html = "<html><body><p>Body</p></body></html>"
+    unopened = MobileMenuProbe(toggle="a.nav-logo", width=390, opened=False, keyboard_opened=False, reason="links stay hidden")
+    failed = BrowserEvaluationResult(enabled=True, mobile_menu=unopened)
+
+    assert any(item.startswith(MOBILE_MENU_PREFIX) for item in collect_floor_violations(_page(tmp_path), html, "low", failed))
+    assert not any(item.startswith(MOBILE_MENU_PREFIX) for item in collect_floor_violations(_page(tmp_path, created=False), html, "madmax", failed))
+    for browser_result in (
+        BrowserEvaluationResult(enabled=True, mobile_menu=unopened.model_copy(update={"opened": True})),
+        BrowserEvaluationResult(enabled=True, mobile_menu=unopened.model_copy(update={"keyboard_opened": True})),
+        BrowserEvaluationResult(enabled=True, mobile_menu=unopened.model_copy(update={"keyboard_opened": None})),
+        BrowserEvaluationResult(enabled=True, mobile_menu=None),
+        None,
+    ):
+        assert not any(item.startswith(MOBILE_MENU_PREFIX) for item in collect_floor_violations(_page(tmp_path), html, "low", browser_result))
 
 
 def test_dead_and_nested_links_are_fed_back_for_created_pages_only(tmp_path: Path) -> None:

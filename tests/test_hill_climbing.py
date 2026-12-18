@@ -5,14 +5,17 @@ from types import SimpleNamespace
 
 import pytest
 
-from wra.browser.models import BrowserEvaluationResult, BrowserViewportResult
+from wra.browser.models import BrowserEvaluationResult, BrowserViewportResult, MobileMenuProbe
 from wra.core.iteration import IterationEngine, _PageRun
+from wra.core.site_chrome import apply_site_chrome, extract_site_chrome
 from wra.core.models import EvaluationResult, FeatureModel, WRAConfig
 from wra.core.preparation import PreparedPage
 from wra.llm.ollama import LLMTransportError
 from wra.validator.html import HTMLValidationResult
+from wra.validator.visual import MOBILE_MENU_PREFIX
 from support import sample_config_data
 from test_generator import make_spec
+from test_site_chrome import LEAD, SIBLING
 
 
 def _evaluation(score: float, **dimensions) -> EvaluationResult:
@@ -319,6 +322,110 @@ def test_a_lost_visual_inspection_still_saves_the_iteration_then_raises(tmp_path
     assert len(save_calls) == 1
     assert save_calls[0]["evaluation"] is None
     assert save_calls[0]["html"] == "<html>v1</html>"
+
+
+UNOPENED_MENU = BrowserEvaluationResult(enabled=True, mobile_menu=MobileMenuProbe(toggle="a.nav-logo", width=390, opened=False, keyboard_opened=False, reason="links stay hidden"))
+WORKING_MENU = BrowserEvaluationResult(enabled=True, mobile_menu=MobileMenuProbe(toggle="button", width=390, opened=True, closed=True, keyboard_opened=True))
+
+
+class _UnopenedMenuBrowser(_Browser):
+    def evaluate(self, html, output_dir, iteration, asset_root):
+        return UNOPENED_MENU
+
+
+def test_a_saved_page_whose_mobile_menu_does_not_open_carries_the_menu_floor_violation(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr("wra.core.iteration.validate_html", lambda html, features, content_freedom="low": HTMLValidationResult(valid=True))
+    monkeypatch.setattr("wra.core.iteration.find_corrupted_tokens", lambda html, features, content_freedom="low": [])
+
+    config = _config(patience=0)
+    pipeline = config.pipeline.model_copy(update={"output": config.pipeline.output.model_copy(update={"save_mode": "best"})})
+    config = config.model_copy(update={"pipeline": pipeline, "browser": config.browser.model_copy(update={"enabled": True})})
+    engine = IterationEngine(config=config, designer=_Designer(), generator=_Generator(), evaluator=_Evaluator([8.0]), browser_evaluator=_UnopenedMenuBrowser())
+
+    page = PreparedPage(slug="index", relative="index.html", html="", features=FeatureModel(),
+                        run_root=tmp_path, data_dir=tmp_path / "data" / "index", is_entry=True, created=True)
+    state = _PageRun(page=page)
+
+    from wra.core.output import OutputManager
+    output_manager = OutputManager(tmp_path, config.pipeline.output.save_mode)
+    save_calls = []
+    original_save = output_manager.save_iteration
+
+    def spy_save(**kwargs):
+        save_calls.append(kwargs)
+        return original_save(**kwargs)
+
+    monkeypatch.setattr(output_manager, "save_iteration", spy_save)
+    engine._run_one_iteration(state, 1, None, output_manager, tmp_path / ".browser_tmp")
+
+    assert any(item.startswith(MOBILE_MENU_PREFIX) for item in save_calls[0]["floor_violations"])
+
+
+class _SitePageGenerator:
+    def generate(self, features, design_spec, generation_rules, model, think=None, timeout=None, asset_root=None, preserve_facts=False, previous_html=None, spec_changes=None, defect_history=None):
+        return LEAD if features.metadata.title == "lead" else SIBLING
+
+
+class _SiteBrowser:
+    def __init__(self, lead_results) -> None:
+        self.lead_results = list(lead_results)
+
+    def evaluate(self, html, output_dir, iteration, asset_root):
+        if "Lead body" not in html:
+            return WORKING_MENU
+        return self.lead_results.pop(0)
+
+
+def _run_site(tmp_path: Path, monkeypatch, lead_results, iterations: int) -> tuple[list[str], list[str]]:
+    monkeypatch.setattr("wra.core.iteration.validate_html", lambda html, features, content_freedom="low": HTMLValidationResult(valid=True))
+    monkeypatch.setattr("wra.core.iteration.find_corrupted_tokens", lambda html, features, content_freedom="low": [])
+    applied: list[str] = []
+    extracted: list[str] = []
+
+    def spy_apply(html, chrome, name, accept):
+        applied.append(name)
+        return apply_site_chrome(html, chrome, name, accept)
+
+    def spy_extract(html):
+        extracted.append(html)
+        return extract_site_chrome(html)
+
+    monkeypatch.setattr("wra.core.iteration.apply_site_chrome", spy_apply)
+    monkeypatch.setattr("wra.core.iteration.extract_site_chrome", spy_extract)
+    config = _config(patience=0)
+    pipeline = config.pipeline.model_copy(update={
+        "max_iterations": iterations, "evaluation_threshold": 99.0,
+        "revision": config.pipeline.revision.model_copy(update={"mode": "redesign"}),
+        "output": config.pipeline.output.model_copy(update={"save_mode": "best"}),
+    })
+    config = config.model_copy(update={"pipeline": pipeline, "browser": config.browser.model_copy(update={"enabled": True})})
+    engine = IterationEngine(config=config, designer=_NoteDesigner(), generator=_SitePageGenerator(),
+                             evaluator=_ScriptedEvaluator([_evaluation(score) for score in (8.0, 8.0, 9.0, 9.0, 9.5, 9.5)]),
+                             browser_evaluator=_SiteBrowser(lead_results))
+    lead_features, sibling_features = FeatureModel(), FeatureModel()
+    lead_features.metadata.title = "lead"
+    sibling_features.metadata.title = "about"
+    pages = [
+        PreparedPage(slug="index", relative="index.html", html="", features=lead_features, run_root=tmp_path,
+                     data_dir=tmp_path / "data" / "index", is_entry=True, created=True),
+        PreparedPage(slug="about", relative="about.html", html="", features=sibling_features, run_root=tmp_path,
+                     data_dir=tmp_path / "data" / "about", is_entry=False, created=True),
+    ]
+    engine.run_pages(pages)
+    return applied, extracted
+
+
+def test_a_lead_whose_mobile_menu_never_opens_stays_unchromed_while_its_siblings_get_the_chrome(tmp_path: Path, monkeypatch) -> None:
+    applied, _ = _run_site(tmp_path, monkeypatch, [UNOPENED_MENU, UNOPENED_MENU], iterations=2)
+
+    assert applied == ["about.html", "about.html"]
+
+
+def test_a_lead_that_repairs_its_menu_keeps_it_and_the_shared_chrome_stays_frozen(tmp_path: Path, monkeypatch) -> None:
+    applied, extracted = _run_site(tmp_path, monkeypatch, [UNOPENED_MENU, WORKING_MENU, WORKING_MENU], iterations=3)
+
+    assert len(extracted) == 1
+    assert applied == ["about.html", "about.html", "about.html"]
 
 
 def test_the_engine_revises_the_best_page_not_the_last(tmp_path: Path, monkeypatch) -> None:

@@ -35,7 +35,7 @@ from wra.validator.link_targets import find_dead_links, find_mislabeled_links, f
 from wra.validator.regression import find_regressions, source_link_defects, undecidable_source_links
 from wra.validator.syntax import find_syntax_defects
 from wra.validator.tokens import extract_visible_text, find_corrupted_tokens
-from wra.validator.visual import browser_craft_metrics, find_refinable_browser_defects, find_stuck_reveal_defects, find_visual_defects
+from wra.validator.visual import browser_craft_metrics, find_refinable_browser_defects, find_stuck_reveal_defects, find_unopenable_menu, find_visual_defects
 from wra.llm.model_selector import ModelSelector
 
 logger = logging.getLogger(__name__)
@@ -95,6 +95,7 @@ class _PageRun:
     done: bool = False
     design_system: dict | None = None
     chrome: SiteChrome | None = None
+    chrome_menu_broken: bool = False
     results: dict[int, IterationResult] = field(default_factory=dict)
     shared_findings: list[str] = field(default_factory=list)
     site_brief_findings: list[str] = field(default_factory=list)
@@ -363,12 +364,12 @@ def _adherence_findings(page: PreparedPage, html: str, design_spec, frameworks: 
     return findings + _directive_and_language_findings(page, html)
 
 
-def collect_floor_violations(page: PreparedPage, html: str, freedom: ContentFreedom) -> list[str]:
+def collect_floor_violations(page: PreparedPage, html: str, freedom: ContentFreedom, browser_result: BrowserEvaluationResult | None = None) -> list[str]:
     violations: list[str] = []
     if page.created and page.brief and page.is_entry and not coverage_is_enforced(freedom):
         violations += find_dropped_brief_facts(html, page.brief, limit=_FLOOR_BRIEF_FACT_LIMIT)
     if page.created:
-        violations += find_mislabeled_links(html, page.brief or page.site_brief) + find_dead_links(html) + find_nested_links(html)
+        violations += find_mislabeled_links(html, page.brief or page.site_brief) + find_dead_links(html) + find_nested_links(html) + find_unopenable_menu(browser_result)
     return violations + _directive_and_language_findings(page, html)
 
 
@@ -664,7 +665,7 @@ class IterationEngine:
         if not repairs:
             return result
         validation = validate_html(html, page.features, content_freedom=freedom)
-        violations = collect_floor_violations(page, html, freedom)
+        violations = collect_floor_violations(page, html, freedom, result.browser)
         if not validation.valid or len(violations) >= len(_floor_violations(result)):
             logger.warning("Brief record sync did not meet the floor: page=%s valid=%s violations=%d -> %d", page.slug, validation.valid, len(_floor_violations(result)), len(violations))
             return result
@@ -769,7 +770,7 @@ class IterationEngine:
                     route = "redesign"
                     fallback = "context_overflow"
                     spec_changes = None
-        if state.chrome:
+        if state.chrome and not state.chrome_menu_broken:
             freedom = self._config.content.freedom
             baseline = set(_chrome_findings(state.page, html, freedom))
             html, chrome_repairs = apply_site_chrome(html, state.chrome, f"{slug}.html", lambda candidate: set(_chrome_findings(state.page, candidate, freedom)) <= baseline)
@@ -818,7 +819,7 @@ class IterationEngine:
             base_regressions = self._regressions(state, iteration, html, browser_result, evaluation, self._config.content.freedom, anchor=state.base, label="base")
         findings = self._findings(state.page, html, design_spec, browser_result) if evaluation is not None else []
         ledger_after = ledger_history(update_ledger(state.ledger, findings, iteration, inspection_findings), iteration, limit=None) if evaluation is not None else None
-        floor_violations = collect_floor_violations(state.page, html, self._config.content.freedom)
+        floor_violations = collect_floor_violations(state.page, html, self._config.content.freedom, browser_result)
         saved_score = evaluation.overall_score if evaluation and not visual_check_failed else None
         saved = output_manager.save_iteration(iteration=iteration, slug=slug, html=html, design_spec=design_spec, validation=validation, evaluation=evaluation, browser=browser_result, score=saved_score, repairs=state.repairs_stuck_reveal(saved_score, len(floor_violations), browser_result), blocked=state.reintroduces_stuck_reveal(saved_score, browser_result), path=route, refine_failed=refine_failed, adoptable=state.adopts(len(floor_violations), regressions), floor_violations=floor_violations, base_iteration=previous_result.iteration if previous_result is not None else None, reason=reason, hard_regression=state.hard_regression, fallback=fallback, feedback={"defect_history": history, "setback": state.setback, "spec_changes": spec_changes, "ledger_after": ledger_after} if route != "initial" else {"ledger_after": ledger_after})
         for role, source in (("designer", self._designer), ("generator", self._generator), ("refiner", self._refiner)):
@@ -875,6 +876,7 @@ class IterationEngine:
         if spec is None:
             return None
         lead.chrome = extract_site_chrome(source.html)
+        lead.chrome_menu_broken = bool(find_unopenable_menu(getattr(source, "browser", None)))
         lead.design_system = {
             "source_page": f"{lead.page.slug}.html",
             "color_system": spec.design.color_system.model_dump(),

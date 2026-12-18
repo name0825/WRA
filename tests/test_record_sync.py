@@ -459,6 +459,31 @@ def test_the_floor_gate_syncs_the_records_before_publishing_a_page_that_still_mi
     assert json.loads((tmp_path / "result.json").read_text(encoding="utf-8"))["floor_met"] is True
 
 
+def test_the_record_repair_keeps_the_menu_violation_and_reduces_the_rest(tmp_path: Path, monkeypatch) -> None:
+    from wra.browser.models import BrowserEvaluationResult, MobileMenuProbe
+    from wra.core.iteration import IterationResult, _PageRun, collect_floor_violations
+    from wra.validator.visual import MOBILE_MENU_PREFIX
+
+    monkeypatch.setattr("wra.core.iteration.validate_html", lambda html, features, content_freedom="low": HTMLValidationResult(valid=True))
+    brief = "sections:\n  - id: services\n    heading: Services\n    items:\n      - name: Alpha Zeta\n      - name: Bravo Yankee\n"
+    html = "<html><body><main><p>Alpha Zeta</p></main></body></html>"
+    config = _config(patience=0)
+    config = config.model_copy(update={"content": config.content.model_copy(update={"freedom": "high"})})
+    engine = IterationEngine(config=config, designer=None, generator=None, evaluator=None)
+    page = PreparedPage(slug="index", relative="index.html", html="", features=FeatureModel(records=_records(tmp_path, brief)),
+                        run_root=tmp_path, data_dir=tmp_path / "data" / "index", is_entry=True, created=True, brief=brief)
+    unopened = BrowserEvaluationResult(enabled=True, mobile_menu=MobileMenuProbe(toggle="a.nav-logo", width=390, opened=False, keyboard_opened=False, reason="links stay hidden"))
+    before = collect_floor_violations(page, html, "high", unopened)
+    result = IterationResult(slug="index", iteration=1, features=page.features, design_spec=None, html=html, validation=HTMLValidationResult(valid=True),
+                             browser=unopened, evaluation=None, html_path=None, validation_path=None, final_path=tmp_path / "index.html", floor_violations=before)
+    output_manager = SimpleNamespace(replace_best_html=lambda slug, html, violations: None)
+
+    repaired = engine._repair_unmet_floor(_PageRun(page=page), result, output_manager)
+
+    assert any(item.startswith(MOBILE_MENU_PREFIX) for item in repaired.floor_violations)
+    assert len(repaired.floor_violations) < len(before)
+
+
 def test_the_design_constraints_name_every_record_section(tmp_path: Path) -> None:
     from test_hill_climbing import _engine
 

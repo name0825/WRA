@@ -83,6 +83,12 @@ DETECT_SCRIPT = (
     const idc = cls + ' ' + el.id;
     const lab = (el.getAttribute('aria-label') || '') + ' ' + (el.getAttribute('title') || '');
     if (BAD.test(idc + ' ' + lab)) return;
+    if (el.tagName === 'A') {
+      const href = el.getAttribute('href') || '';
+      const navigates = href !== '' && href !== '#' && href !== '#!' && !/^javascript:/i.test(href);
+      const ownToggle = el.hasAttribute('aria-controls') || el.hasAttribute('aria-expanded') || /burger|toggle|menu-?btn|menu-?button/i.test(idc);
+      if (!ownToggle && (navigates || /logo|brand/i.test(idc))) return;
+    }
     const isBtn = el.tagName === 'BUTTON' || el.getAttribute('role') === 'button' || el.tagName === 'SUMMARY';
     const ctrl = el.getAttribute('aria-controls');
     const exp = el.hasAttribute('aria-expanded');
