@@ -1,3 +1,5 @@
+import pytest
+
 from wra.core.models import BriefRecord, BusinessInfo, FeatureModel, RecordSection
 from wra.generator.link_repair import repair_dead_links, repair_profile_labels
 from wra.validator.link_targets import find_dead_links, find_mislabeled_links
@@ -96,6 +98,51 @@ def test_profile_label_with_two_profile_urls_is_left_dead() -> None:
     features.business.contact.append("GitHub: https://github.com/other")
     html = '<a href="#">GitHub 프로필 방문하기</a>'
     assert repair_dead_links(html, features) == (html, [])
+
+
+def test_email_label_with_one_email_gives_the_mailto() -> None:
+    fixed, notes = repair_dead_links('<a href="#" class="btn btn-secondary">이메일로 연락하기</a>', _features())
+    assert fixed == '<a href="mailto:admin@morirt.xyz" class="btn btn-secondary">이메일로 연락하기</a>'
+    assert len(notes) == 1
+
+
+def test_english_email_label_gives_the_mailto() -> None:
+    fixed, _ = repair_dead_links('<a href="#">Send E-mail</a>', _features())
+    assert _hrefs(fixed) == ["mailto:admin@morirt.xyz"]
+
+
+def test_email_label_with_two_emails_is_left_dead() -> None:
+    features = _features()
+    features.business.email.append("other@morirt.xyz")
+    html = '<a href="#">이메일로 연락하기</a>'
+    assert repair_dead_links(html, features) == (html, [])
+
+
+def test_email_copy_button_is_left_dead() -> None:
+    html = '<a href="#">이메일 복사</a>'
+    assert repair_dead_links(html, _features()) == (html, [])
+
+
+def test_label_naming_github_and_email_is_left_dead() -> None:
+    html = '<a href="#">GitHub 또는 이메일</a>'
+    assert repair_dead_links(html, _features()) == (html, [])
+
+
+def test_label_with_mail_inside_another_word_is_left_dead() -> None:
+    html = '<a href="#">우메일 보기</a><a href="#">Mailing list</a>'
+    assert repair_dead_links(html, _features()) == (html, [])
+
+
+@pytest.mark.parametrize("label", ["View Mail Client", "이메일로 로그인", "이메일 구독하기", "이메일 템플릿 보기", "Email newsletter", "이메일 문서"])
+def test_email_label_that_is_not_a_contact_action_is_left_dead(label) -> None:
+    html = f'<a href="#">{label}</a>'
+    assert repair_dead_links(html, _features()) == (html, [])
+
+
+@pytest.mark.parametrize("label", ["이메일", "이메일 보내기", "이메일 문의하기", "메일로 문의해 주세요", "Email me", "Contact via email →"])
+def test_email_contact_labels_give_the_mailto(label) -> None:
+    fixed, _ = repair_dead_links(f'<a href="#">{label}</a>', _features())
+    assert _hrefs(fixed) == ["mailto:admin@morirt.xyz"]
 
 
 def test_bare_label_without_a_rule_is_left_dead() -> None:

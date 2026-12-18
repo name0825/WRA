@@ -257,6 +257,33 @@ def test_repairs_a_doubled_scheme_in_a_single_quoted_attribute() -> None:
     assert applied == ["https://github.com/https://github.com/name0825 -> https://github.com/name0825"]
 
 
+def test_strips_a_hash_in_front_of_an_absolute_href() -> None:
+    html = '<a href="#https://github.com/name0825/dmw">GitHub</a><a href=\'#http://example.com\'>Site</a>'
+
+    repaired, applied = repair_doubled_url_schemes(html)
+
+    assert repaired == '<a href="https://github.com/name0825/dmw">GitHub</a><a href=\'http://example.com\'>Site</a>'
+    assert applied == ["#https://github.com/name0825/dmw -> https://github.com/name0825/dmw", "#http://example.com -> http://example.com"]
+
+
+def test_strips_a_hash_and_the_doubled_scheme_together() -> None:
+    html = '<a href="#https://github.com/https://github.com/name0825">GitHub</a>'
+
+    repaired, applied = repair_doubled_url_schemes(html)
+
+    assert repaired == '<a href="https://github.com/name0825">GitHub</a>'
+    assert applied == ["#https://github.com/https://github.com/name0825 -> https://github.com/name0825"]
+
+
+def test_leaves_a_section_anchor_and_visible_hash_text_untouched() -> None:
+    html = '<a href="#contact">Contact</a><a href="#">Top</a><p>#https://github.com/name0825</p><img src="#https://example.com/a.png">'
+
+    repaired, applied = repair_doubled_url_schemes(html)
+
+    assert applied == []
+    assert repaired == html
+
+
 def test_leaves_html_with_no_doubled_urls_unchanged() -> None:
     html = '<a href="https://github.com/name0825">GitHub</a><img src="https://example.com/logo.png">'
 

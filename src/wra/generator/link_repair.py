@@ -16,6 +16,8 @@ _LANDMARK_RE = re.compile(r"<(?:footer|nav|header|aside)(?=[\s>/])", re.IGNORECA
 _TEMPLATE_RE = re.compile(r"<template\b.*?</template\s*>", re.IGNORECASE | re.DOTALL)
 _TAG_RE = re.compile(r"<[^>]*>")
 _OTHER_KIND_RE = re.compile(r"데모|블로그|메일|문서|사이트|(?<![a-z])(?:demo|blog|e-?mail|mail|docs?|documentation|web-?site|site)(?![a-z])")
+_EMAIL_WORDS_RE = re.compile(r"이메일|(?<![가-힣])메일|(?<![a-z])(?:e-?mail|mail)(?![a-z])")
+_EMAIL_CONTACT_RE = re.compile(r"(?:으로|로|을|를|주소|연락처|연락|문의|보내기|보내|하기|하세요|주세요|해|send|contact|get in touch|me|us|an|a|via|by|[\s→↗()])*")
 _GENERIC_LABEL_RE = re.compile(r"(?:(?:github|gitlab|bitbucket|깃허브|깃랩|에서|프로젝트|저장소|레포지토리|리포지토리|레포|소스|코드|보러|보기|확인|방문|바로|둘러|열기|이동|가기|하기|새|창|링크|view|visit|see|browse|open|the|my|on|repositories|repository|repos|repo|project|source|code|link)[\s→↗()]*)*")
 _NON_TEXT_RE = re.compile(r"(<!--.*?-->|<(?:script|style|template)\b.*?</(?:script|style|template)\s*>|<[^>]*>)", re.IGNORECASE | re.DOTALL)
 
@@ -168,6 +170,13 @@ class _Known:
             return []
         return [target for target in self.every if _destination_kind(target) == "profile"]
 
+    def from_email_label(self, anchor: _Anchor) -> list[str]:
+        label = unicodedata.normalize("NFKC", f"{anchor.text} {anchor.labels}").lower()
+        rest = _EMAIL_WORDS_RE.sub(" ", label)
+        if "data-wra-field" in anchor.attributes or rest == label or _EMAIL_CONTACT_RE.fullmatch(rest) is None:
+            return []
+        return [target for target in self.every if target.startswith("mailto:")]
+
     def from_heading_section(self, anchor: _Anchor) -> list[str]:
         name = anchor.attributes.get("data-wra-field", (None,))[0] or ""
         holders = [(heading, fields[name]) for heading, fields in self.sections if name in fields]
@@ -182,7 +191,7 @@ class _Known:
         if found is not None:
             return found[0] if len(found) == 1 else None
         recorded = "data-wra-record" in anchor.attributes
-        for rule in [self.from_record, self.from_label_section] + ([] if recorded else [self.from_field]) + [self.from_profile_label] + ([] if recorded else [self.from_heading_section]):
+        for rule in [self.from_record, self.from_label_section] + ([] if recorded else [self.from_field]) + [self.from_profile_label, self.from_email_label] + ([] if recorded else [self.from_heading_section]):
             found = rule(anchor)
             if len(found) == 1:
                 return found[0]
@@ -201,8 +210,8 @@ def repair_dead_links(html: str, features: FeatureModel) -> tuple[str, list[str]
     Only a page built from brief records is touched; a redesigned page keeps
     its source links. The target comes from the link's own visible URL or
     email, its `data-wra-record` field, the record section its label names, its
-    `data-wra-field`, its profile label or the heading it sits under, in that
-    order, and only when that rule leaves exactly one candidate. Anything
+    `data-wra-field`, its profile label, its email label or the heading it sits
+    under, in that order, and only when that rule leaves exactly one candidate. Anything
     else stays as written.
     """
     if not features.records:

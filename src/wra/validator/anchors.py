@@ -109,6 +109,7 @@ _TEXT_URL_RE = re.compile(r'https?://[^\s<>"\']+')
 _SCHEME_RE = re.compile(r"https?://", re.IGNORECASE)
 _HOST_PREFIX_RE = re.compile(r"https?://([^/]+)/", re.IGNORECASE)
 _HOST_RE = re.compile(r"https?://([^/]+)", re.IGNORECASE)
+_HASH_URL_RE = re.compile(r"#https?://", re.IGNORECASE)
 
 
 def _strip_www(host: str) -> str:
@@ -137,14 +138,15 @@ def repair_doubled_url_schemes(html: str) -> tuple[str, list[str]]:
     real URL doubled behind a scheme (or a `scheme://host/` prefix naming the
     same host). The doubling is stripped down to the innermost URL; values
     whose outer and inner hosts differ, such as an archive.org wrapper URL,
-    are left untouched. The same repair is applied to doubled URLs appearing
+    are left untouched. An `href` that is `#` followed by an absolute URL
+    loses the `#`. The same doubled-URL repair is applied to URLs appearing
     in visible text nodes, skipping `<script>`, `<style>`, `<textarea>` and
     `<template>` content.
     """
     applied: list[str] = []
 
-    def _replace_value(value: str) -> str | None:
-        new_value = value
+    def _replace_value(value: str, strip_hash: bool = False) -> str | None:
+        new_value = value[1:] if strip_hash and _HASH_URL_RE.match(value) else value
         while True:
             deduped = _dedupe_scheme_once(new_value)
             if deduped is None:
@@ -159,7 +161,7 @@ def repair_doubled_url_schemes(html: str) -> tuple[str, list[str]]:
 
     def _replace_attr(match: re.Match[str]) -> str:
         value = match.group("value")
-        new_value = _replace_value(value)
+        new_value = _replace_value(value, match.group("name").lower() == "href")
         if new_value is None:
             return match.group(0)
         quote = match.group("quote")
