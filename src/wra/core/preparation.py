@@ -340,6 +340,8 @@ class InputPreparer:
             features.source_assets = SourceAssets(assets=asset_infos)
             if len(draft.pages) == 1 and index == 0:
                 features.records = bundle.records
+            elif len(draft.pages) > 1:
+                features.link_records = bundle.records
             (data_dir / "created.json").write_text(page.model_dump_json(indent=2), encoding="utf-8")
             logger.info("Created page ready: slug=%s entry=%s headings=%d images=%d", page.slug, index == 0, len(page.headings), len(page.images))
             prepared.append(PreparedPage(

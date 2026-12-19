@@ -221,3 +221,11 @@ def test_a_date_label_is_not_split_and_a_stacked_bullet_keeps_its_list(tmp_path:
     assert by_id["section1.1"] == {"date": "2021.03", "items": ["Python", "Django", "React"]}
     assert by_id["section1.2"] == {"기간": "2021.03 - 현재"}
     assert by_id["section1.3"] == {"date": "2020.03 ~ 현재", "text": "OO회사 개발팀"}
+
+
+def test_a_multi_page_site_keeps_the_records_for_link_repair_only(tmp_path: Path) -> None:
+    pages = _prepared(tmp_path, 2)
+
+    assert all(page.features.records == [] and page.features.link_records for page in pages)
+    assert all("link_records" not in page.features.model_dump_json() for page in pages)
+    assert (_prepared(tmp_path / "single", 1)[0].features.link_records) == []

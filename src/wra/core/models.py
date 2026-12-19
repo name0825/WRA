@@ -783,6 +783,7 @@ class FeatureModel(BaseModel):
     navigation: dict[str, object] = Field(default_factory=dict)
     requirements: Requirements = Field(default_factory=Requirements)
     records: list[RecordSection] = Field(default_factory=list)
+    link_records: list[RecordSection] = Field(default_factory=list, exclude=True)
 
     @model_serializer(mode="wrap")
     def _omit_empty_records(self, handler):
