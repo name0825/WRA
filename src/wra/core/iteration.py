@@ -715,6 +715,21 @@ class IterationEngine:
             "instruction": "These pages form one site. Keep navigation, header, footer, and visual language consistent across them, and link between them using the listed file names.",
         }
 
+    def _refine_base(self, state: _PageRun, previous_result: IterationResult, output_manager: OutputManager, refiner_model, history: list[dict]) -> str:
+        features = state.page.features
+        restorable_dates = _restorable_dates(state.page, previous_result.html)
+        dropped_facts = list(restorable_dates.values())
+        return self._refiner.refine(features, previous_result.html, previous_result.evaluation, design_spec=previous_result.design_spec, content_findings=[finding for finding in collect_content_findings(state.page, previous_result.html, self._config.content.freedom) if finding not in restorable_dates] + _source_fact_loss_findings(state.page, previous_result.html, self._config.content.freedom),ux_findings=list(state.shared_findings) + find_broken_anchors(previous_result.html) + _link_target_findings(state.page, previous_result.html) + find_browser_errors(previous_result.browser) + find_syntax_defects(previous_result.html) + _brief_fact_findings(state.page, previous_result.html) + _invented_form_findings(state.page, previous_result.html) +find_refinable_craft_defects(previous_result.html, features) + find_refinable_browser_defects(previous_result.browser), visual_findings=find_visual_defects(previous_result.html, features, previous_result.browser) + previous_result.visual_inspection_findings + _adherence_findings(state.page, previous_result.html, previous_result.design_spec, self._config.frameworks), model=refiner_model.name, think=refiner_model.think, timeout=refiner_model.timeout, asset_root=output_manager.run_dir, regressions=(state.setback or {}).get("regressions"), **({"missing_brief_facts": dropped_facts} if dropped_facts else _missing_facts_kwargs(state.page, previous_result.html, self._config.content.freedom) or _site_facts_kwargs(state)), **_language_kwargs(state.page), **({"defect_history": history} if history else {}))
+
+    def _refine_or_keep(self, state: _PageRun, previous_result: IterationResult, output_manager: OutputManager, refiner_model, history: list[dict]) -> tuple[str, bool]:
+        """Refine the base page in place of a no-op edit; a refinement that fails keeps the base page as it is."""
+        logger.info("Current task: refining the base page instead of a no-op edit (score=%.2f)", previous_result.evaluation.overall_score)
+        try:
+            return self._refine_base(state, previous_result, output_manager, refiner_model, history), False
+        except Exception as exc:
+            logger.warning("Refinement of an unchanged edit failed, keeping the base page: %s", exc)
+            return previous_result.html, True
+
     def _run_one_iteration(self, state: _PageRun, iteration: int, site_context: dict | None, output_manager: OutputManager, browser_tmp: Path, models: dict | None = None, design_system: dict | None = None) -> IterationResult:
         features = state.page.features
         slug = state.page.slug
@@ -747,14 +762,13 @@ class IterationEngine:
         spec_changes = None
         used_roles = {"designer", "generator"}
         design_spec = previous_result.design_spec if previous_result is not None else None
+        refine_no_op_edits = route == "edit" and self._config.pipeline.revision.mode == "auto" and self._refiner is not None
 
         if route == "refine":
             used_roles = {"refiner"}
             logger.info("Current task: refining the base page (score=%.2f)", previous_result.evaluation.overall_score)
-            restorable_dates = _restorable_dates(state.page, previous_result.html)
-            dropped_facts = list(restorable_dates.values())
             try:
-                html = self._refiner.refine(features, previous_result.html, previous_result.evaluation, design_spec=previous_result.design_spec, content_findings=[finding for finding in collect_content_findings(state.page, previous_result.html, self._config.content.freedom) if finding not in restorable_dates] + _source_fact_loss_findings(state.page, previous_result.html, self._config.content.freedom),ux_findings=list(state.shared_findings) + find_broken_anchors(previous_result.html) + _link_target_findings(state.page, previous_result.html) + find_browser_errors(previous_result.browser) + find_syntax_defects(previous_result.html) + _brief_fact_findings(state.page, previous_result.html) + _invented_form_findings(state.page, previous_result.html) +find_refinable_craft_defects(previous_result.html, features) + find_refinable_browser_defects(previous_result.browser), visual_findings=find_visual_defects(previous_result.html, features, previous_result.browser) + previous_result.visual_inspection_findings + _adherence_findings(state.page, previous_result.html, previous_result.design_spec, self._config.frameworks), model=refiner_model.name, think=refiner_model.think, timeout=refiner_model.timeout, asset_root=output_manager.run_dir, regressions=(state.setback or {}).get("regressions"), **({"missing_brief_facts": dropped_facts} if dropped_facts else _missing_facts_kwargs(state.page, previous_result.html, self._config.content.freedom) or _site_facts_kwargs(state)), **_language_kwargs(state.page), **({"defect_history": history} if history else {}))
+                html = self._refine_base(state, previous_result, output_manager, refiner_model, history)
             except Exception as exc:
                 # A refinement that will not come out valid is not worth an
                 # iteration; fall through and rebuild the page properly.
@@ -783,6 +797,13 @@ class IterationEngine:
                 edit_kwargs = {}
                 if route == "edit":
                     spec_changes = spec_diff(previous_result.design_spec, design_spec)
+                    if refine_no_op_edits and not spec_changes:
+                        logger.info("The design revision changed nothing: refining the base page instead of generating")
+                        html, refine_failed = self._refine_or_keep(state, previous_result, output_manager, refiner_model, history)
+                        route, fallback = "refine", "empty_spec_changes"
+                        design_spec = previous_result.design_spec
+                        used_roles = {"designer", "refiner"}
+                        break
                     edit_kwargs = {"previous_html": previous_result.html, "spec_changes": spec_changes}
                 if route != "initial" and history:
                     edit_kwargs["defect_history"] = history
@@ -796,6 +817,12 @@ class IterationEngine:
                     route = "redesign"
                     fallback = "context_overflow"
                     spec_changes = None
+            if route == "edit" and refine_no_op_edits and html == previous_result.html:
+                logger.info("The edit returned the base page unchanged: refining it instead")
+                html, refine_failed = self._refine_or_keep(state, previous_result, output_manager, refiner_model, history)
+                route, fallback = "refine", "edit_unchanged"
+                design_spec = previous_result.design_spec
+                used_roles = {"designer", "generator", "refiner"}
         if state.chrome and not state.chrome_menu_broken:
             freedom = self._config.content.freedom
             lead_page = bool(state.chrome.file) and state.chrome.file.lower() == f"{slug}.html".lower()
@@ -811,14 +838,22 @@ class IterationEngine:
         html, nav_repairs = ensure_site_navigation(html, state.page.site_pages, slug)
         if nav_repairs:
             logger.info("Repaired missing site navigation: page=%s %s", slug, nav_repairs)
+        reused = previous_result is not None and route != "initial" and previous_result.evaluation is not None and html == previous_result.html
         logger.info("Current task: HTML validation")
-        validation = validate_html(html, features, content_freedom=self._config.content.freedom)
+        validation = previous_result.validation if reused else validate_html(html, features, content_freedom=self._config.content.freedom)
         browser_result = BrowserEvaluationResult(enabled=False)
         evaluation = None
         evaluation_error = None
         inspection_findings: list[str] = []
         visual_check_failed = False
-        if validation.valid:
+        if reused:
+            logger.info("Iteration %d of page '%s' ended on the base page unchanged: reusing the base's validation and evaluation", iteration, slug)
+            browser_result = previous_result.browser
+            evaluation = previous_result.evaluation
+            inspection_findings = list(previous_result.visual_inspection_findings)
+            visual_check_failed = getattr(previous_result, "visual_check_failed", False)
+            design_spec = previous_result.design_spec
+        elif validation.valid:
             if self._browser_evaluator is not None and self._config.browser.enabled:
                 logger.info("Current task: browser evaluation")
                 browser_result = self._browser_evaluator.evaluate(html=html, output_dir=browser_tmp / slug, iteration=iteration, asset_root=output_manager.run_dir)

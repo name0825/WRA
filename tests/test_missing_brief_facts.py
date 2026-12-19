@@ -242,7 +242,7 @@ def _run_rejections(tmp_path: Path, monkeypatch, pages, scores) -> _KwargGenerat
 
 
 def test_facts_dropped_by_successive_rejected_attempts_reach_the_generator_until_one_is_adopted(tmp_path: Path, monkeypatch) -> None:
-    generator = _run_rejections(tmp_path, monkeypatch, [FULL_PAGE, WITHOUT_RESUME, WITHOUT_ADMISSION, FULL_PAGE, FULL_PAGE], [7.0, 6.0, 6.0, 8.0, 6.0])
+    generator = _run_rejections(tmp_path, monkeypatch, [FULL_PAGE, WITHOUT_RESUME, WITHOUT_ADMISSION, FULL_PAGE + "\n", FULL_PAGE], [7.0, 6.0, 6.0, 8.0, 6.0])
 
     received = generator.received
     assert all("at_risk_facts" not in kwargs for kwargs in (received[0], received[1], received[4]))

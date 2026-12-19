@@ -330,10 +330,12 @@ def test_prepared_source_reaches_actual_evaluator_with_offline_client(experiment
         def revise(self, *args, **kwargs):
             return spec
     html = '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Prepared sample</title></head><body><main><h1>Grounded heading</h1><p>Grounded sample content.</p></main></body></html>'
+    generated = []
     class Generator:
         def generate(self, received, *args, **kwargs):
             assert received is pages[0].features
-            return html
+            generated.append(None)
+            return html + f'<!-- {len(generated)} -->'
     prompts = []
     class Client:
         def generate(self, prompt, **kwargs):

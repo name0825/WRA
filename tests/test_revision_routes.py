@@ -6,7 +6,8 @@ from types import SimpleNamespace
 import pytest
 
 from support import sample_config_data
-from test_hill_climbing import FULL, PHONE, _HtmlGenerator, _NoteDesigner, _ScriptedEvaluator, _config, _evaluation, _refining_engine, _result, _state
+from test_generator import make_spec
+from test_hill_climbing import FULL, PHONE, RESTRUCTURED, _HtmlGenerator, _NoteDesigner, _ScriptedEvaluator, _config, _evaluation, _refining_engine, _result, _state
 from wra.browser.models import BrowserEvaluationResult
 from wra.core.iteration import IterationEngine, _dropped_source_facts, _focus_dimensions, _restorable_dates
 from wra.validator.dates import MISPAIRED_DATE_PREFIX
@@ -166,7 +167,15 @@ class _FailingRefiner:
         raise RuntimeError("refiner failed")
 
 
-def _run(tmp_path: Path, monkeypatch, mode: str, generator, refiner=None, evaluations=None, threshold: float = 99.0, page_html: str = "", created: bool = True):
+class _ChangingDesigner(_NoteDesigner):
+    def revise(self, *args, **kwargs):
+        super().revise(*args, **kwargs)
+        spec = make_spec()
+        spec.design.concept = "Changed"
+        return spec
+
+
+def _run(tmp_path: Path, monkeypatch, mode: str, generator, refiner=None, evaluations=None, threshold: float = 99.0, page_html: str = "", created: bool = True, designer=None):
     monkeypatch.setattr("wra.core.iteration.validate_html", lambda html, features, content_freedom="low": HTMLValidationResult(valid=True))
     monkeypatch.setattr("wra.core.iteration.find_corrupted_tokens", lambda html, features, content_freedom="low": [])
     monkeypatch.setattr(OutputManager, "_write_json", lambda self, path, value: path.write_text(json.dumps(value, ensure_ascii=False, default=lambda item: getattr(item, "__dict__", str(item))), encoding="utf-8"))
@@ -177,7 +186,7 @@ def _run(tmp_path: Path, monkeypatch, mode: str, generator, refiner=None, evalua
         "output": config.pipeline.output.model_copy(update={"save_mode": "all"}),
     })
     config = config.model_copy(update={"pipeline": pipeline, "browser": config.browser.model_copy(update={"enabled": False})})
-    designer = _NoteDesigner()
+    designer = designer or _NoteDesigner()
     engine = IterationEngine(config=config, designer=designer, generator=generator, evaluator=_ScriptedEvaluator(evaluations or [_evaluation(7.0), _evaluation(7.5)]), refiner=refiner)
     features = FeatureModel(business={"phone": [PHONE]})
     page = PreparedPage(slug="index", relative="index.html", html=page_html, features=features, run_root=tmp_path, data_dir=tmp_path / "data" / "index", is_entry=True, created=created)
@@ -216,13 +225,13 @@ def test_every_iteration_records_its_ledger_and_only_revisions_keep_the_history(
 
 
 def test_an_edit_the_router_aims_at_a_dimension_carries_that_dimension_and_its_score(tmp_path, monkeypatch):
-    route, designer = _run(tmp_path, monkeypatch, "auto", _HtmlGenerator([FULL]), refiner=_FailingRefiner(), evaluations=[_evaluation(7.5, visual_hierarchy=4.5), _evaluation(7.5)], threshold=8.0)
+    route, designer = _run(tmp_path, monkeypatch, "auto", _HtmlGenerator([FULL, RESTRUCTURED]), refiner=_FailingRefiner(), evaluations=[_evaluation(7.5, visual_hierarchy=4.5), _evaluation(7.5)], threshold=8.0, designer=_ChangingDesigner())
     assert route["path"] == "edit"
     assert designer.constraints[0]["focus_dimensions"] == [{"name": "visual_hierarchy", "score": 4.5}]
 
 
 def test_an_edit_that_falls_back_to_redesign_drops_the_focus(tmp_path, monkeypatch):
-    route, designer = _run(tmp_path, monkeypatch, "auto", _OverflowGenerator([FULL]), refiner=_FailingRefiner(), evaluations=[_evaluation(7.5, visual_hierarchy=4.5), _evaluation(7.5)], threshold=8.0)
+    route, designer = _run(tmp_path, monkeypatch, "auto", _OverflowGenerator([FULL, RESTRUCTURED]), refiner=_FailingRefiner(), evaluations=[_evaluation(7.5, visual_hierarchy=4.5), _evaluation(7.5)], threshold=8.0, designer=_ChangingDesigner())
     assert (route["path"], route["fallback"]) == ("redesign", "context_overflow")
     assert "focus_dimensions" in designer.constraints[0] and "focus_dimensions" not in designer.constraints[1]
 
