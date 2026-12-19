@@ -55,6 +55,11 @@ def _guarded(repair, html: str, *args, **kwargs) -> tuple[str, Any]:
 # whether or not the DesignSpec happened to cite the asset.
 _ALWAYS_KEEP = ("site", "metadata", "navigation", "requirements", "business", "source_assets", "records")
 
+# An edit returns about the page it was given, so its output headroom is sized
+# from that page, capped at the configured headroom.
+_EDIT_HEADROOM_RATIO = 1.5
+_MIN_EDIT_HEADROOM_TOKENS = 4096
+
 
 class GeneratorError(ValueError):
     """Raised when a DesignSpec cannot be converted into valid HTML."""
@@ -80,7 +85,7 @@ class HTMLGenerator:
 
     last_prompt: str | None = None
 
-    def generate(self, features: FeatureModel, design_spec: DesignSpec, generation_rules: list[str] | None = None, model: str | None = None, think: bool | None = None, timeout: float | None = None, asset_root: str | Path | None = None, preserve_facts: bool = False, missing_brief_facts: list[dict] | None = None, source_fact_findings: list[str] | None = None, previous_html: str | None = None, spec_changes: dict | None = None, defect_history: list[dict] | None = None) -> str:
+    def generate(self, features: FeatureModel, design_spec: DesignSpec, generation_rules: list[str] | None = None, model: str | None = None, think: bool | None = None, timeout: float | None = None, asset_root: str | Path | None = None, preserve_facts: bool = False, missing_brief_facts: list[dict] | None = None, source_fact_findings: list[str] | None = None, previous_html: str | None = None, spec_changes: dict | None = None, defect_history: list[dict] | None = None, at_risk_facts: list[dict] | None = None) -> str:
         selected_model = model or self._generator_model
         selected_think = self._generator_think if think is None else think
         selected_timeout = self._generator_timeout if timeout is None else timeout
@@ -91,26 +96,29 @@ class HTMLGenerator:
         revision_template = self._recovery_prompt_path.read_text(encoding="utf-8")
         protected_features, placeholder_map = protect_features(features)
         protected_previous = protect_text(previous_html, placeholder_map) if previous_html is not None else None
-        original_prompt = self._build_prompt(prompt_template, protected_features, design_spec, generation_rules, cdn_tags, self._frameworks, preserve_facts, missing_brief_facts, source_fact_findings, protected_previous, spec_changes, defect_history)
+        original_prompt = self._build_prompt(prompt_template, protected_features, design_spec, generation_rules, cdn_tags, self._frameworks, preserve_facts, missing_brief_facts, source_fact_findings, protected_previous, spec_changes, defect_history, at_risk_facts)
         self.last_prompt = original_prompt
         prompt = original_prompt
         previous_response = None
-        base_num_ctx = estimate_num_ctx(original_prompt, self._recovery_policy.initial_num_ctx, self._recovery_policy.max_num_ctx, ceiling=self._recovery_policy.ceiling_num_ctx, headroom_tokens=self._recovery_policy.output_headroom_tokens)
+        headroom = self._recovery_policy.output_headroom_tokens
+        if previous_html is not None:
+            headroom = min(headroom, max(_MIN_EDIT_HEADROOM_TOKENS, int(estimate_tokens(previous_html) * _EDIT_HEADROOM_RATIO)))
+        base_num_ctx = estimate_num_ctx(original_prompt, self._recovery_policy.initial_num_ctx, self._recovery_policy.max_num_ctx, ceiling=self._recovery_policy.ceiling_num_ctx, headroom_tokens=headroom)
         num_ctx = base_num_ctx
         last_error = None
         first_valid_html = None
 
         for attempt in range(self._recovery_policy.max_retries + 1):
-            num_ctx = estimate_num_ctx(prompt, num_ctx, self._recovery_policy.max_num_ctx, ceiling=None, headroom_tokens=self._recovery_policy.output_headroom_tokens)
-            if estimate_tokens(prompt) + self._recovery_policy.output_headroom_tokens > num_ctx and attempt:
+            num_ctx = estimate_num_ctx(prompt, num_ctx, self._recovery_policy.max_num_ctx, ceiling=None, headroom_tokens=headroom)
+            if estimate_tokens(prompt) + headroom > num_ctx and attempt:
                 prompt = (
                     f"{original_prompt}\n\n# WRA HTML Generator Recovery\nFailure type: {error.value}\n"
                     "Previous response omitted to preserve source input and output space. "
                     "Regenerate the complete HTML document from the authoritative FeatureModel and DesignSpec. "
                     "Keep CSS and JavaScript concise without dropping source content or required sections."
                 )
-                num_ctx = estimate_num_ctx(prompt, num_ctx, self._recovery_policy.max_num_ctx, ceiling=None, headroom_tokens=self._recovery_policy.output_headroom_tokens)
-            if estimate_tokens(prompt) + self._recovery_policy.output_headroom_tokens > num_ctx:
+                num_ctx = estimate_num_ctx(prompt, num_ctx, self._recovery_policy.max_num_ctx, ceiling=None, headroom_tokens=headroom)
+            if estimate_tokens(prompt) + headroom > num_ctx:
                 raise GeneratorContextError("Authoritative generation input and output headroom exceed the maximum context window")
             logger.info("HTML Generator attempt %d/%d: model=%s num_ctx=%d think=%s timeout=%s", attempt + 1, self._recovery_policy.max_retries + 1, selected_model, num_ctx, selected_think, selected_timeout)
             try:
@@ -318,6 +326,16 @@ class HTMLGenerator:
         )
 
     @staticmethod
+    def _at_risk_facts_block(facts: list[dict] | None) -> str:
+        if not facts:
+            return ""
+        return (
+            "Earlier rejected attempts at this page dropped these brief facts, so every one must appear verbatim in the section it belongs to "
+            "(keep it if the page already has it), using the wording of its source_line; an entry with restore_as is a link, give it as that anchor with a working href:\n"
+            f"{json.dumps(facts, ensure_ascii=False, separators=COMPACT_JSON)}\n\n"
+        )
+
+    @staticmethod
     def _source_fact_findings_block(findings: list[str] | None) -> str:
         if not findings:
             return ""
@@ -335,7 +353,7 @@ class HTMLGenerator:
         )
 
     @staticmethod
-    def _build_prompt(prompt_template, features, design_spec, generation_rules, cdn_tags, frameworks=None, preserve_facts=False, missing_brief_facts=None, source_fact_findings=None, previous_html=None, spec_changes=None, defect_history=None):
+    def _build_prompt(prompt_template, features, design_spec, generation_rules, cdn_tags, frameworks=None, preserve_facts=False, missing_brief_facts=None, source_fact_findings=None, previous_html=None, spec_changes=None, defect_history=None, at_risk_facts=None):
         """Assemble the generator prompt with input data first and instructions last.
 
         Ollama discards the front of an over-long prompt, so the role, quality
@@ -358,6 +376,7 @@ class HTMLGenerator:
             f"{tokens_block}"
             f"{HTMLGenerator._required_facts_block(features) if preserve_facts else ''}"
             f"{HTMLGenerator._missing_brief_facts_block(missing_brief_facts)}"
+            f"{HTMLGenerator._at_risk_facts_block(at_risk_facts)}"
             f"{HTMLGenerator._source_fact_findings_block(source_fact_findings)}"
             f"{defect_history_block(defect_history)}"
             f"{HTMLGenerator._edit_block(previous_html, spec_changes)}"

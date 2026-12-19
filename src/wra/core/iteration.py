@@ -99,6 +99,7 @@ class _PageRun:
     results: dict[int, IterationResult] = field(default_factory=dict)
     shared_findings: list[str] = field(default_factory=list)
     site_brief_findings: list[str] = field(default_factory=list)
+    lost_facts: list[dict] = field(default_factory=list)
 
     @property
     def best_score(self) -> float | None:
@@ -329,6 +330,29 @@ def _missing_facts_kwargs(page: PreparedPage, html: str, freedom: ContentFreedom
     return {"missing_brief_facts": facts} if facts else {}
 
 
+def _remember_lost_facts(state: _PageRun, html: str | None, freedom: ContentFreedom) -> None:
+    """Keep the brief facts a rejected attempt dropped, so later generations are told about them even though the base still has them."""
+    if html is None:
+        return
+    known = {fact["fact"] for fact in state.lost_facts}
+    base_html = getattr(state.base, "html", None)
+    if base_html is not None:
+        known |= {fact["fact"] for fact in collect_missing_brief_facts(state.page, base_html, freedom)}
+    for fact in collect_missing_brief_facts(state.page, html, freedom):
+        if len(state.lost_facts) >= _MAX_MISSING_BRIEF_FACTS:
+            break
+        if fact["fact"] not in known:
+            known.add(fact["fact"])
+            state.lost_facts.append(fact)
+
+
+def _generation_fact_kwargs(state: _PageRun, html: str, freedom: ContentFreedom) -> dict:
+    kwargs = {**(_missing_facts_kwargs(state.page, html, freedom) or _site_facts_kwargs(state)), **_source_fact_kwargs(state.page, html, freedom)}
+    missing = {fact["fact"] for fact in kwargs.get("missing_brief_facts", [])}
+    at_risk = [fact for fact in state.lost_facts if fact["fact"] not in missing]
+    return {**kwargs, "at_risk_facts": at_risk} if at_risk else kwargs
+
+
 def _site_facts_kwargs(state: _PageRun) -> dict:
     facts = locate_brief_facts(state.page.site_brief, state.site_brief_findings)
     return {"missing_brief_facts": facts} if facts else {}
@@ -543,8 +567,10 @@ class IterationEngine:
                         continue
                     regressions = getattr(result, "regressions", [])
                     if state.record(result, regressions, getattr(result, "base_regressions", None)):
+                        state.lost_facts.clear()
                         logger.info("Page '%s' improved at iteration %d: best=%s", state.page.slug, iteration, f"{state.best_score:.2f}" if state.best_score is not None else "n/a")
                     else:
+                        _remember_lost_facts(state, getattr(result, "html", None), self._config.content.freedom)
                         logger.info("Page '%s' did not improve at iteration %d (%s vs best %s%s); %s", state.page.slug, iteration,
                                     "visual check failed" if getattr(result, "visual_check_failed", False) else f"{result.evaluation.overall_score:.2f}" if result.evaluation else "invalid", f"{state.best_score:.2f}" if state.best_score is not None else "n/a",
                                     f", {len(regressions)} regression(s)" if regressions else "",
@@ -761,7 +787,7 @@ class IterationEngine:
                 if route != "initial" and history:
                     edit_kwargs["defect_history"] = history
                 try:
-                    html = self._generator.generate(features, design_spec, generation_rules=generation_rules, model=generator_model.name, think=generator_model.think, timeout=generator_model.timeout, asset_root=output_manager.run_dir, preserve_facts=iteration > 1, **({**(_missing_facts_kwargs(state.page, previous_result.html, self._config.content.freedom) or _site_facts_kwargs(state)), **_source_fact_kwargs(state.page, previous_result.html, self._config.content.freedom)} if previous_result is not None else {}), **edit_kwargs)
+                    html = self._generator.generate(features, design_spec, generation_rules=generation_rules, model=generator_model.name, think=generator_model.think, timeout=generator_model.timeout, asset_root=output_manager.run_dir, preserve_facts=iteration > 1, **(_generation_fact_kwargs(state, previous_result.html, self._config.content.freedom) if previous_result is not None else {}), **edit_kwargs)
                     break
                 except GeneratorContextError as exc:
                     if route != "edit":
@@ -899,9 +925,10 @@ class IterationEngine:
     def _choose_route(self, state: _PageRun) -> tuple[str, str]:
         """How this iteration revises the base page: initial, refine, edit or redesign, and why.
 
-        A fixed mode always takes its own route. In auto mode a hard regression, a
-        poor first page or stalled iterations call for a redesign, except that a
-        page whose good score is only held down by the content gate over
+        A fixed mode always takes its own route. In auto mode a poor first page or
+        stalled iterations call for a redesign, and so does a hard regression
+        unless the page was created from a brief and its base meets the floor: that
+        base is revised locally, since a redesign risks the facts it holds. A page whose good score is only held down by the content gate over
         confirmed dropped source facts is refined first, for up to
         `redesign_after_stalls` (else GATE_FIX_ATTEMPTS) stalled iterations.
         Otherwise the page is refined when its worst dimension is one a local edit can
@@ -915,7 +942,7 @@ class IterationEngine:
             return revision.mode, f"fixed mode {revision.mode}"
         if state.shared_findings:
             return "redesign", "shared-source facts are missing"
-        if state.hard_regression:
+        if state.hard_regression and (not state.page.created or _floor_violations(base)):
             return "redesign", f"hard regression ({state.hard_regression})"
         if self._refiner is not None and state.stalled < (revision.redesign_after_stalls or GATE_FIX_ATTEMPTS) and (gated := self._gate_fix_reason(state)):
             return "refine", gated

@@ -36,11 +36,40 @@ def test_auto_refines_a_weakness_a_local_edit_reaches_and_edits_a_structural_one
     assert _route(_based({"visual_hierarchy": 3.0})) == "edit"
 
 
-def test_auto_redesigns_after_a_hard_regression_or_stalls_but_never_when_stalls_are_off():
-    assert _route(_based({"readability": 3.0}, hard_regression="score_drop")) == "redesign"
+def test_auto_redesigns_after_a_hard_regression_on_a_base_with_violations_or_after_stalls_but_never_when_stalls_are_off():
+    violating = _created_based({"readability": 3.0}, hard_regression="score_drop")
+    violating.base.floor_violations = ["no phone"]
+    assert _route(violating) == "redesign"
     assert _route(_based({"readability": 3.0}, stalled=2)) == "redesign"
     assert _route(_based({"readability": 3.0}, stalled=1)) == "refine"
     assert _route(_based({"readability": 3.0}, stalled=5), redesign_after_stalls=0) == "refine"
+
+
+def _created_based(*args, **fields):
+    state = _based(*args, **fields)
+    state.page = replace(state.page, created=True)
+    return state
+
+
+def test_a_hard_regression_on_a_floor_clean_base_of_a_created_page_is_revised_locally():
+    assert _route(_created_based({"readability": 3.0}, hard_regression="score_drop")) == "refine"
+    assert _route(_created_based({"visual_hierarchy": 3.0}, hard_regression="floor_violations")) == "edit"
+
+
+def test_a_source_page_still_redesigns_after_a_hard_regression():
+    assert _route(_based({"readability": 3.0}, hard_regression="score_drop")) == "redesign"
+
+
+def test_a_floor_clean_base_with_a_hard_regression_still_redesigns_for_a_poor_first_page_or_stalls():
+    state = _created_based(first=5.9, hard_regression="score_drop")
+    state.best = state.base = state.results[1]
+    assert _route(state) == "redesign"
+    assert _route(_created_based({"readability": 3.0}, stalled=2, hard_regression="score_drop")) == "redesign"
+    assert _route(_created_based({"readability": 3.0}, stalled=1, hard_regression="score_drop")) == "refine"
+
+
+def test_shared_findings_outrank_a_floor_clean_base_with_a_hard_regression():
+    assert _route(_created_based({"readability": 3.0}, hard_regression="score_drop", shared_findings=["missing: x"])) == "redesign"
 
 
 def test_auto_redesigns_only_when_the_first_page_is_two_below_the_threshold():

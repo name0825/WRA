@@ -562,3 +562,67 @@ def test_generator_repairs_dead_links_and_profile_labels_of_a_brief_page(tmp_pat
 
     assert 'href="https://morirt.xyz"' in repaired and "GitHub 프로필 확인하기" in repaired
     assert 'href="#"' in untouched and "GitHub 저장소 확인하기" in untouched
+
+
+def test_generator_prompt_lists_at_risk_facts_only_when_given() -> None:
+    facts = [{"fact": "2026.03", "source_line": "- date: 2026.03 ~ | title: 복학"}, {"fact": "https://github.com/name0825/homelab", "restore_as": '<a href="https://github.com/name0825/homelab">'}]
+
+    prompt = HTMLGenerator._build_prompt("TEMPLATE", FeatureModel(), make_spec(), [], "", None, True, None, None, None, None, None, facts)
+
+    assert "Earlier rejected attempts at this page dropped these brief facts" in prompt
+    assert '"fact":"2026.03"' in prompt and "restore_as" in prompt
+    assert "Earlier rejected attempts" not in HTMLGenerator._build_prompt("TEMPLATE", FeatureModel(), make_spec(), [], "", None, True)
+    assert "Earlier rejected attempts" not in HTMLGenerator._build_prompt("TEMPLATE", FeatureModel(), make_spec(), [], "", None, True, None, None, None, None, None, [])
+
+
+def _edit_generator(tmp_path, maximum: int, client: FakeLLMClient) -> HTMLGenerator:
+    prompt_path = tmp_path / "system.md"
+    prompt_path.write_text("Generate HTML.", encoding="utf-8")
+    policy = RecoveryPolicy(initial_num_ctx=1024, ceiling_num_ctx=1024, max_num_ctx=maximum, output_headroom_tokens=16384)
+    return HTMLGenerator(client, "generator-model", FrameworkConfig(), prompt_path, recovery_policy=policy)
+
+
+_EDITED = '<!DOCTYPE html><html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><style>body{margin:0}</style></head><body></body></html>'
+
+
+def test_edit_headroom_is_sized_from_the_page_being_edited(tmp_path) -> None:
+    from wra.llm.context import estimate_tokens
+
+    previous = "<p>x</p>" * 1500
+    prompt = HTMLGenerator._build_prompt("Generate HTML.", FeatureModel(), make_spec(), [], "", None, False, None, None, previous, {})
+    maximum = estimate_tokens(prompt) + int(estimate_tokens(previous) * 1.5) + 200
+    assert estimate_tokens(prompt) + 16384 > maximum
+
+    client = FakeLLMClient(_EDITED)
+    _edit_generator(tmp_path, maximum, client).generate(FeatureModel(), make_spec(), previous_html=previous, spec_changes={})
+
+    assert len(client.calls) == 1 and client.calls[0]["options"]["num_ctx"] <= maximum
+
+
+def test_a_small_page_edit_keeps_a_minimum_headroom(tmp_path) -> None:
+    from wra.llm.context import estimate_tokens
+
+    previous = "<p>x</p>" * 10
+    prompt = HTMLGenerator._build_prompt("Generate HTML.", FeatureModel(), make_spec(), [], "", None, False, None, None, previous, {})
+    client = FakeLLMClient(_EDITED)
+
+    with pytest.raises(GeneratorError, match="Authoritative generation input"):
+        _edit_generator(tmp_path, estimate_tokens(prompt) + 4000, client).generate(FeatureModel(), make_spec(), previous_html=previous, spec_changes={})
+
+    assert client.calls == []
+
+
+def test_an_oversized_edit_still_raises_and_a_non_edit_call_keeps_the_configured_headroom(tmp_path) -> None:
+    from wra.llm.context import estimate_tokens
+
+    previous = "<p>x</p>" * 1500
+    prompt = HTMLGenerator._build_prompt("Generate HTML.", FeatureModel(), make_spec(), [], "", None, False, None, None, previous, {})
+    maximum = estimate_tokens(prompt) + int(estimate_tokens(previous) * 1.5) + 200
+    client = FakeLLMClient(_EDITED)
+
+    with pytest.raises(GeneratorError, match="Authoritative generation input"):
+        _edit_generator(tmp_path, maximum, client).generate(FeatureModel(), make_spec(), previous_html="<p>x</p>" * 4500, spec_changes={})
+    with pytest.raises(GeneratorError, match="Authoritative generation input"):
+        _edit_generator(tmp_path, maximum, client).generate(FeatureModel(), make_spec())
+
+    assert client.calls == []

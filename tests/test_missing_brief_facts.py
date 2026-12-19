@@ -210,3 +210,68 @@ def test_the_generator_prompt_lists_source_fact_findings_only_when_given() -> No
     assert "Source facts the previous page dropped" in prompt
     assert "- dropped quantity: '800 lm'" in prompt
     assert "Source facts the previous page dropped" not in HTMLGenerator._build_prompt("TEMPLATE", FeatureModel(), make_spec(), [], "", None, True, None, None)
+
+
+FULL_PAGE = '<html><body><main><p>영남대학교 정보통신공학과 복학 2026.03 ~</p><p>영남대학교 정보통신공학과 입학 2023.03</p><a href="https://github.com/name0825/homelab">Home Lab</a><p>Proxmox Tailscale</p></main></body></html>'
+WITHOUT_RESUME = FULL_PAGE.replace("2026.03", "")
+WITHOUT_ADMISSION = FULL_PAGE.replace("2023.03", "")
+
+
+class _KwargGenerator(_HtmlGenerator):
+    def __init__(self, pages) -> None:
+        super().__init__(pages)
+        self.received: list[dict] = []
+
+    def generate(self, features, design_spec, generation_rules, model, think=None, timeout=None, asset_root=None, preserve_facts=False, **kwargs):
+        self.received.append(kwargs)
+        return super().generate(features, design_spec, generation_rules, model, think, timeout, asset_root, preserve_facts)
+
+
+def _run_rejections(tmp_path: Path, monkeypatch, pages, scores) -> _KwargGenerator:
+    monkeypatch.setattr("wra.core.iteration.validate_html", lambda html, features, content_freedom="low": HTMLValidationResult(valid=True))
+    monkeypatch.setattr("wra.core.iteration.find_corrupted_tokens", lambda html, features, content_freedom="low": [])
+    config = _config(patience=0)
+    config = config.model_copy(update={
+        "pipeline": config.pipeline.model_copy(update={"max_iterations": len(pages), "evaluation_threshold": 99.0, "revision": config.pipeline.revision.model_copy(update={"mode": "redesign"}), "output": config.pipeline.output.model_copy(update={"save_mode": "best"})}),
+        "content": config.content.model_copy(update={"freedom": "madmax"}),
+    })
+    generator = _KwargGenerator(pages)
+    engine = IterationEngine(config=config, designer=_SpecDesigner(), generator=generator, evaluator=_RecordingEvaluator([_evaluation(score) for score in scores]))
+    engine.run_pages([_page(tmp_path, brief=BRIEF)])
+    return generator
+
+
+def test_facts_dropped_by_successive_rejected_attempts_reach_the_generator_until_one_is_adopted(tmp_path: Path, monkeypatch) -> None:
+    generator = _run_rejections(tmp_path, monkeypatch, [FULL_PAGE, WITHOUT_RESUME, WITHOUT_ADMISSION, FULL_PAGE, FULL_PAGE], [7.0, 6.0, 6.0, 8.0, 6.0])
+
+    received = generator.received
+    assert all("at_risk_facts" not in kwargs for kwargs in (received[0], received[1], received[4]))
+    assert [fact["fact"] for fact in received[2]["at_risk_facts"]] == ["2026.03"]
+    assert [fact["fact"] for fact in received[3]["at_risk_facts"]] == ["2026.03", "2023.03"]
+    assert "missing_brief_facts" not in received[3]
+
+
+def test_at_risk_facts_leave_out_what_the_base_already_lacks(tmp_path: Path) -> None:
+    from wra.core.iteration import _generation_fact_kwargs
+    from wra.core.iteration import _PageRun
+
+    state = _PageRun(page=_page(tmp_path, brief=BRIEF))
+    missing = collect_missing_brief_facts(state.page, EMPTY_PAGE, "madmax")
+    state.lost_facts = [missing[0], {"fact": "Elsewhere", "source_line": "- Elsewhere"}]
+
+    kwargs = _generation_fact_kwargs(state, EMPTY_PAGE, "madmax")
+
+    assert kwargs["missing_brief_facts"] == missing
+    assert kwargs["at_risk_facts"] == [{"fact": "Elsewhere", "source_line": "- Elsewhere"}]
+    assert "at_risk_facts" not in _generation_fact_kwargs(replace(state, lost_facts=[missing[0]]), EMPTY_PAGE, "madmax")
+
+
+def test_facts_the_base_already_lacks_do_not_take_room_among_the_lost_ones(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    from wra.core.iteration import _PageRun, _remember_lost_facts
+
+    state = _PageRun(page=_page(tmp_path, brief=BRIEF), base=SimpleNamespace(html=WITHOUT_RESUME))
+    _remember_lost_facts(state, FULL_PAGE.replace("2026.03", "").replace("2023.03", ""), "madmax")
+
+    assert [fact["fact"] for fact in state.lost_facts] == ["2023.03"]
