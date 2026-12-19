@@ -1230,3 +1230,110 @@ def test_a_profile_url_repeated_in_the_brief_still_counts_once() -> None:
     from wra.creator.creator import _with_profile_labels
     draft = _with_profile_labels(_profile_draft([], ["GitHub 저장소 확인하기"]), PROFILE_BRIEF + "* 링크: https://github.com/name0825/\n")
     assert draft.pages[0].buttons == ["GitHub 프로필 확인하기"]
+
+
+SINGLE_PAGE_BRIEF = "# 박민재 포트폴리오\n\n## 디자인 방향\n\n* 단일 랜딩 페이지\n* 분위기: 깔끔한, 전문적인, 신뢰가는\n\n## 소개\n\n대구에서 일하는 개발자입니다.\n"
+SINGLE_PAGE_DRAFT = dict(DRAFT, pages=DRAFT["pages"][:1])
+
+
+def test_a_brief_asking_for_one_page_rejects_a_two_page_draft_and_retries() -> None:
+    client = ReplyClient(json.dumps(DRAFT), json.dumps(SINGLE_PAGE_DRAFT))
+
+    draft = _creator(client, max_pages=4).create(SINGLE_PAGE_BRIEF, ASSETS)
+
+    assert [page.slug for page in draft.pages] == ["index"]
+    assert client.calls == 2
+    assert "at most 1 page(s)" in client.prompts[0] and "asks for a single page" in client.prompts[0]
+    assert "at most 1 are allowed" in client.prompts[1]
+
+
+def test_a_single_page_brief_does_not_change_the_creators_own_limit() -> None:
+    creator = _creator(ReplyClient(json.dumps(SINGLE_PAGE_DRAFT)), max_pages=4)
+    creator.create(SINGLE_PAGE_BRIEF, ASSETS)
+    assert creator._max_pages == 4
+
+
+@pytest.mark.parametrize("brief", [
+    BRIEF,
+    "# 포트폴리오\n\n## 프로젝트\n\n### WRA\n\nReact single page application으로 만든 서비스입니다.\n",
+    "# 포트폴리오\n\n## 프로젝트\n\n### WRA\n\n단일 페이지 애플리케이션 기반 도구입니다.\n",
+    "# 포트폴리오\n\n## 디자인 방향\n\n* 단일 페이지가 아닌 여러 페이지로 구성\n",
+    "# 포트폴리오\n\n## 디자인 방향\n\n* Not a single page; use several pages\n",
+    "# 포트폴리오\n\n## 디자인 방향\n\n* single page application 느낌의 부드러운 전환\n",
+    "# 포트폴리오\n\n## 프로젝트\n\n* 원페이지 소개 사이트를 만들었습니다\n",
+])
+def test_a_brief_that_does_not_ask_for_one_page_keeps_the_page_limit(brief) -> None:
+    client = ReplyClient(json.dumps(DRAFT))
+
+    draft = _creator(client, max_pages=4, max_retries=0).create(brief, ASSETS)
+
+    assert len(draft.pages) == 2
+    assert "at most 4 page(s)" in client.prompts[0] and "asks for a single page" not in client.prompts[0]
+
+
+@pytest.mark.parametrize("line", ["단일 페이지", "원페이지로 구성", "원 페이지 사이트", "한 페이지로 만들어 주세요", "한 페이지짜리 사이트","single-page site", "one page landing", "Single Page"])
+def test_phrases_asking_for_one_page_are_recognised_in_the_direction_part(line) -> None:
+    from wra.creator.creator import _requests_single_page
+
+    assert _requests_single_page(f"# 제목\n\n{line}\n")
+    assert _requests_single_page(f"# 제목\n\n## 소개\n\n안녕\n\n## 요구 사항\n\n- {line}\n")
+    assert not _requests_single_page(f"# 제목\n\n## 소개\n\n- {line}\n")
+
+
+@pytest.mark.parametrize("brief", [
+    "## 디자인 방향\n* 단일 랜딩 페이지",
+    "단일 페이지 포트폴리오를 만들어 주세요.",
+    "- 페이지 구성: 원페이지",
+    "single-page site",
+])
+def test_a_directed_line_that_only_names_one_page_is_a_single_page_request(brief) -> None:
+    from wra.creator.creator import _requests_single_page
+
+    assert _requests_single_page(brief)
+
+
+@pytest.mark.parametrize("brief", [
+    "## 사이트 구성\n* 회원 페이지\n* 지원 페이지",
+    "병원 페이지를 새로 만들어 주세요. 소개, 진료, 예약 페이지가 필요합니다.",
+    "## 페이지 구성\n- 소개: 한 페이지로 요약\n- 프로젝트: 별도 페이지",
+    "Put one page per service.",
+    "단일 페이지 대신 여러 페이지",
+    "avoid a single page layout",
+    "한 페이지에 3개씩 표시",
+    "single page application",
+    "## 디자인 방향\n* 단일 페이지\n* 프로젝트마다 별도 페이지",
+    "single page, 3 pages in total",
+])
+def test_a_line_that_says_more_than_one_page_or_something_else_is_not_a_single_page_request(brief) -> None:
+    from wra.creator.creator import _requests_single_page
+
+    assert not _requests_single_page(brief)
+
+
+def test_a_detected_single_page_limit_does_not_abort_a_run_the_site_limit_allows(caplog: pytest.LogCaptureFixture) -> None:
+    client = ReplyClient(json.dumps(DRAFT))
+
+    with caplog.at_level(logging.WARNING, logger="wra.creator.creator"):
+        draft = _creator(client, max_pages=4).create(SINGLE_PAGE_BRIEF, ASSETS)
+
+    assert [page.slug for page in draft.pages] == ["index", "products"]
+    assert client.calls == 3
+    assert "exceeded the single-page limit" in caplog.text
+
+
+def test_a_draft_over_the_sites_own_limit_still_fails_under_a_single_page_brief() -> None:
+    with pytest.raises(CreatorError):
+        _creator(ReplyClient(json.dumps(DRAFT)), max_pages=1).create(SINGLE_PAGE_BRIEF, ASSETS)
+
+
+def test_an_over_limit_draft_does_not_replace_a_cleaned_single_page_draft(caplog: pytest.LogCaptureFixture) -> None:
+    offered = dict(SINGLE_PAGE_DRAFT, pages=[dict(SINGLE_PAGE_DRAFT["pages"][0], buttons=["견적은 무료입니다", "견적 문의"])])
+    client = ReplyClient(json.dumps(DRAFT), json.dumps(offered), json.dumps(offered))
+
+    with caplog.at_level(logging.WARNING, logger="wra.creator.creator"):
+        draft = _creator(client, max_pages=4).create(SINGLE_PAGE_BRIEF, ASSETS)
+
+    assert [page.slug for page in draft.pages] == ["index"]
+    assert "견적은 무료입니다" not in draft.pages[0].buttons
+    assert client.calls == 3
+    assert "exceeded the single-page limit" not in caplog.text
