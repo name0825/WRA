@@ -37,6 +37,20 @@ _INVISIBLE_KEYS = ("id", "href", "url", "src", "link", "github", "label")
 _FACT_LABEL_MIN_LENGTH = 8
 _TOKEN_RE = re.compile(r"[가-힣]{2,}|[A-Za-z][A-Za-z0-9+#.\-]*")
 _DATE_SPELLING_RE = re.compile(r"'([^']+)' is in the source")
+_PAREN_RE = re.compile(r"\(([^()]{3,40})\)")
+_DURATION_RE = re.compile(r"^\d+(?:\.\d+)?\s*(?:시간|분|일|주|개월|년)$")
+_PERIOD_MEMBERS = frozenset({"일간", "주간", "월간", "연간", "매일", "매주", "매월", "매년", "주당", "월당", "일일"})
+_PERIOD_WORDS = "주당|매주|주간|하루|매일|매월|월간|월당"
+_RUN_BREAK = "\ue000"
+_TRANSLITERATIONS = {
+    "docker": "도커", "python": "파이썬", "websocket": "웹소켓", "react": "리액트", "node": "노드", "java": "자바",
+    "javascript": "자바스크립트", "typescript": "타입스크립트", "linux": "리눅스", "windows": "윈도우", "github": "깃허브",
+    "kubernetes": "쿠버네티스", "redis": "레디스", "playwright": "플레이라이트", "vite": "비트",
+}
+_REMAINING_RE = re.compile(r"([가-힣A-Za-z0-9]+)까지\s*남은\s*(?:시간|기간|일수)")
+_RESET_WORDS = ("리셋", "초기화", "재설정", "reset")
+_DATE_IN_VALUE_RE = re.compile(r"(?<![\d.])(20\d{2})\s*(?:[.\-/]|년)\s*(\d{1,2})(?:\s*(?:[.\-/]|월)\s*(\d{1,2})(?!\d))?(?!\d)")
+_LABEL_WINDOW = 60
 _STOPWORDS = frozenset({
     "and", "the", "using", "use", "with", "for", "of", "to", "in", "on", "an", "or", "is", "are", "by", "from", "as", "at", "be",
 })
@@ -155,6 +169,15 @@ def _is_group_label(lines: list[str], index: int) -> bool:
 
 def _list_items(brief: str) -> list[str]:
     items: list[str] = []
+    for label, value, _ in _list_entries(brief):
+        if label:
+            items.append(label)
+        items.append(value)
+    return items
+
+
+def _list_entries(brief: str) -> list[tuple[str, str, str]]:
+    items: list[tuple[str, str, str]] = []
     levels = [len(match.group(1)) for match in _HEADING_RE.finditer(brief)]
     has_sections = any(level >= 2 for level in levels)
     context, level = "", 0
@@ -168,7 +191,7 @@ def _list_items(brief: str) -> list[str]:
         if flow:
             key = line.split(":", 1)[0].strip().lower()
             if not _is_directive(key) and not _is_directive(context) and not (has_sections and level < 2):
-                items.extend(member.strip() for member in flow.group(1).split(",") if member.strip())
+                items.extend(("", member.strip(), member.strip()) for member in flow.group(1).split(",") if member.strip())
             continue
         match = _LIST_ITEM_RE.match(line)
         if not match:
@@ -179,15 +202,17 @@ def _list_items(brief: str) -> list[str]:
         if _is_directive(context) or (has_sections and level < 2) or _is_group_label(lines, index):
             continue
         item = match.group(1)
+        raw = item
+        fact_label = ""
         labelled = _LABEL_RE.match(item)
         if labelled:
             label = item.split(":", 1)[0].strip()
             if label.lower() in _INVISIBLE_KEYS:
                 continue
             if len(_squash(label)) >= _FACT_LABEL_MIN_LENGTH and re.search("[가-힣]", label) and not re.search("[A-Za-z]", label):
-                items.append(label)
+                fact_label = label
             item = labelled.group(1)
-        items.append(item)
+        items.append((fact_label, item, raw))
     return items
 
 
@@ -221,6 +246,91 @@ def _token_on_page(token: str, page: str, words: str | None = None) -> bool:
     return needle in page
 
 
+def _transliterated_on_page(token: str, page: str) -> bool:
+    hangul = _TRANSLITERATIONS.get(token.lower())
+    if hangul is None:
+        return False
+    for other in _TRANSLITERATIONS.values():
+        if other != hangul and hangul in other:
+            page = page.replace(other, "")
+    return hangul in page
+
+
+def _merged_rate(quantities: list[str], text: str, brief_squashed: str) -> bool:
+    for quantity in quantities:
+        pattern = rf"(?:{_PERIOD_WORDS}) ?" + r" ?".join(re.escape(part) for part in quantity.lower().split())
+        for found in re.finditer(pattern, text):
+            if _squash(found.group(0)) not in brief_squashed:
+                return True
+    return False
+
+
+def _quantity_enumeration_findings(item: str, page: str, text: str, brief_squashed: str) -> list[str]:
+    findings = []
+    for match in _PAREN_RE.finditer(item):
+        inner = match.group(1).strip()
+        members = [member.strip() for member in re.split(r"[·/,]", inner)]
+        if len(members) < 2 or any(not member or len(member) > 12 for member in members):
+            continue
+        if not all(_DURATION_RE.match(member) or member in _PERIOD_MEMBERS for member in members):
+            continue
+        quantities = [member for member in members if _DURATION_RE.match(member)]
+        if not quantities:
+            continue
+        merged = _merged_rate(quantities, text, brief_squashed)
+        if merged or any(_squash(member) not in page for member in members):
+            findings.append(f"{MISSING_BRIEF_FACT_PREFIX}: item {inner}")
+    return findings
+
+
+def _remaining_time_findings(item: str, page: str, words: str) -> list[str]:
+    findings = []
+    for match in _REMAINING_RE.finditer(item):
+        subject = match.group(1)
+        same = _RESET_WORDS if subject.lower() in _RESET_WORDS else (subject,)
+        if not any(_token_on_page(word, page, words) for word in same):
+            findings.append(f"{MISSING_BRIEF_FACT_PREFIX}: item {match.group(0)}")
+    return findings
+
+
+def _dated_entry_findings(label: str, value: str, raw: str, text: str) -> list[str]:
+    needles = []
+    for index, token in enumerate(_tokens(label)):
+        squashed = _squash(token)
+        if re.fullmatch(r"[가-힣]+", token) and len(squashed) >= 3:
+            if index == 0 and len(squashed) >= 5:
+                needles.append(squashed[:3])
+            squashed = squashed[:-1]
+        needles.append(squashed)
+    if not label or not needles:
+        return []
+    squashed_text, positions = [], []
+    for index, char in enumerate(text):
+        if not re.match(r"[\s\-]", char):
+            squashed_text.append(char)
+            positions.append(index)
+    squashed_text = "".join(squashed_text)
+    for date in _DATE_IN_VALUE_RE.finditer(value):
+        year, month, day = date.group(1), int(date.group(2)), date.group(3)
+        pattern = rf"(?<!\d){year}\s*[.\-/년]\s*0?{month}(?!\d)"
+        if day:
+            pattern += rf"\s*[.\-/월]\s*0?{int(day)}(?!\d)"
+        spans = [occurrence.span() for occurrence in re.finditer(pattern, text)]
+        if not spans:
+            continue
+        labelled = False
+        for start, end in spans:
+            first = next((i for i, position in enumerate(positions) if position >= start), len(positions))
+            last = next((i for i, position in enumerate(positions) if position >= end), len(positions))
+            window = squashed_text[max(0, first - _LABEL_WINDOW): last + _LABEL_WINDOW]
+            if any(needle in window for needle in needles):
+                labelled = True
+                break
+        if not labelled:
+            return [f"{MISSING_BRIEF_FACT_PREFIX}: item {raw}"]
+    return []
+
+
 def find_dropped_brief_facts(html: str, brief: str, limit: int = _MAX_FINDINGS) -> list[str]:
     """Dates, URLs and list items the brief states that the page no longer carries.
 
@@ -251,18 +361,36 @@ def find_dropped_brief_facts(html: str, brief: str, limit: int = _MAX_FINDINGS) 
     page_text = extract_visible_text(html) + " " + _attribute_text(html)
     page = _squash(page_text)
     words = unicodedata.normalize("NFKC", page_text).lower()
+    visible = unicodedata.normalize("NFKC", extract_visible_text(html)).lower()
+    runs = re.sub(rf"[^\S{_RUN_BREAK}]+", " ", unicodedata.normalize("NFKC", extract_visible_text(html, _RUN_BREAK)).lower())
+    brief_squashed = _squash(brief)
     seen_items: set[str] = set()
-    for item in _list_items(brief):
-        for member in _list_members(item):
-            tokens = _tokens(member)
-            if not tokens:
-                continue
-            key = _squash(member)
-            if key in seen_items:
-                continue
-            seen_items.add(key)
-            if not any(_token_on_page(token, page, words) for token in tokens):
-                findings.append(f"{MISSING_BRIEF_FACT_PREFIX}: item {member.strip()}")
+    for label, value, raw in _list_entries(brief):
+        extra = _quantity_enumeration_findings(value, page, runs, brief_squashed) + _remaining_time_findings(value, page, words)
+        if label:
+            extra += _dated_entry_findings(label, value, raw, visible)
+        for finding in extra:
+            key = _squash(finding)
+            if key not in seen_items:
+                seen_items.add(key)
+                findings.append(finding)
+        for item in ([label] if label else []) + [value]:
+            members = _list_members(item)
+            for member in members:
+                tokens = _tokens(member)
+                if not tokens:
+                    continue
+                key = _squash(member)
+                if key in seen_items:
+                    continue
+                seen_items.add(key)
+                transliterate = False
+                if len(members) > 1:
+                    latin = [token for token in tokens if len(token) >= 3 and re.match("[A-Za-z]", token)]
+                    if latin and any(re.match("[가-힣]", token) for token in tokens):
+                        tokens, transliterate = latin, True
+                if not any(_token_on_page(token, page, words) or (transliterate and _transliterated_on_page(token, page)) for token in tokens):
+                    findings.append(f"{MISSING_BRIEF_FACT_PREFIX}: item {member.strip()}")
 
     return findings[:limit]
 

@@ -263,3 +263,104 @@ def test_an_unclosed_link_does_not_hide_the_links_after_it() -> None:
     brief = f"## 프로젝트\n* 저장소: {URL}\n* 다른: {other}\n"
 
     assert find_dropped_brief_facts(page, brief) == [f"{MISSING_BRIEF_FACT_PREFIX}: url {URL}"]
+
+
+def _items(findings: list[str]) -> list[str]:
+    return [finding.removeprefix(f"{MISSING_BRIEF_FACT_PREFIX}: item ") for finding in findings if " item " in finding]
+
+
+def test_a_mixed_hangul_latin_list_member_needs_its_latin_identifier() -> None:
+    brief = "## 기능\n- 주요 기능: 장치 등록, WebSocket 실시간 갱신, SSH 원격 명령\n"
+
+    assert _items(find_dropped_brief_facts("<p>장치 등록, 실시간 알림, SSH 접속</p>", brief)) == ["WebSocket 실시간 갱신"]
+    assert find_dropped_brief_facts("<p>장치 등록, websocket 기반 실시간 갱신, SSH 접속</p>", brief) == []
+
+
+def test_a_mixed_member_outside_a_list_keeps_the_any_token_rule() -> None:
+    brief = "## 기능\n- WebSocket 실시간 갱신\n"
+
+    assert find_dropped_brief_facts("<p>실시간 알림</p>", brief) == []
+
+
+QUANTITY_BRIEF = "## 프로젝트\n- 설명: 사용량 한도(5시간·주간) 사용률을 보여줍니다.\n"
+
+
+def test_a_quantity_enumeration_merged_into_a_rate_is_flagged() -> None:
+    assert _items(find_dropped_brief_facts("<p>주당 5시간 사용량 한도</p>", QUANTITY_BRIEF)) == ["5시간·주간"]
+    assert _items(find_dropped_brief_facts("<p>사용량 한도: 주간 5시간 사용률</p>", QUANTITY_BRIEF)) == ["5시간·주간"]
+    assert _items(find_dropped_brief_facts("<p>사용량 한도 5시간 사용률</p>", QUANTITY_BRIEF)) == ["5시간·주간"]
+
+
+def test_a_quantity_enumeration_kept_apart_passes() -> None:
+    for page in ("<p>사용량 한도(5시간·주간) 사용률</p>", "<p>사용량 한도 5시간/주간 사용률</p>", "<p>사용량 한도 5시간 및 주간 사용률</p>"):
+        assert find_dropped_brief_facts(page, QUANTITY_BRIEF) == []
+
+
+def test_a_single_parenthetical_is_not_an_enumeration() -> None:
+    assert find_dropped_brief_facts("<p>언어 사용</p>", "## 기술\n- 언어 사용(C#)\n") == []
+
+
+REMAINING_BRIEF = "## 프로젝트\n- 설명: 사용률과 리셋까지 남은 시간을 보여줍니다.\n"
+
+
+def test_a_remaining_time_without_its_subject_is_flagged() -> None:
+    assert _items(find_dropped_brief_facts("<p>사용률 표시, 남은 시간 표시</p>", REMAINING_BRIEF)) == ["리셋까지 남은 시간"]
+
+
+def test_a_remaining_time_with_a_synonym_subject_passes() -> None:
+    assert find_dropped_brief_facts("<p>사용률과 초기화 시점까지의 시간</p>", REMAINING_BRIEF) == []
+    assert find_dropped_brief_facts("<p>사용률, 리셋 시각까지 남은 시간</p>", REMAINING_BRIEF) == []
+
+
+EDUCATION_BRIEF = "# 이력\n\n## 소개\n- 현재: 영남대학교 정보통신공학과에 재학 중입니다.\n\n## 학력\n- 영남대학교 정보통신공학과: 2023.03 입학, 재학 중\n"
+EDUCATION_ITEM = "영남대학교 정보통신공학과: 2023.03 입학, 재학 중"
+
+
+def test_a_dated_entry_without_its_label_beside_the_date_is_flagged() -> None:
+    page = "<h1>영남대학교 정보통신공학과 재학</h1>" + "<p>소개 문장</p>" * 30 + "<li>2023.03 입학, 재학 중</li>"
+
+    assert _items(find_dropped_brief_facts(page, EDUCATION_BRIEF)) == [EDUCATION_ITEM]
+
+
+def test_a_dated_entry_with_its_label_beside_the_date_passes() -> None:
+    page = "<h1>영남대학교 정보통신공학과 재학</h1>" + "<p>소개 문장</p>" * 30 + "<li>영남대학교 정보통신공학과 2023.03 입학, 재학 중</li>"
+
+    assert find_dropped_brief_facts(page, EDUCATION_BRIEF) == []
+
+
+def test_a_dated_entry_whose_date_is_absent_is_left_to_the_date_check() -> None:
+    findings = find_dropped_brief_facts("<p>영남대학교 정보통신공학과 재학</p>", EDUCATION_BRIEF)
+
+    assert EDUCATION_ITEM not in _items(findings)
+    assert any(" date " in finding for finding in findings)
+
+
+def test_a_dated_entry_finding_locates_the_education_line_not_the_intro() -> None:
+    located = locate_brief_facts(EDUCATION_BRIEF, [f"{MISSING_BRIEF_FACT_PREFIX}: item {EDUCATION_ITEM}"])
+
+    assert EDUCATION_ITEM in located[0]["source_line"]
+    assert "현재" not in located[0]["source_line"]
+
+
+def test_only_duration_and_period_enumerations_are_checked() -> None:
+    for inner in ("11시/14시", "2인, 35000원", "3개월, 4명", "10인, 프로젝터 포함", "2시간/주 3회", "11 am, 9 pm", "5 courses, wine pairing"):
+        assert inner not in _items(find_dropped_brief_facts("<p>모집 안내 공지</p>", f"## 정보\n- 모집 안내({inner}) 공지\n")), inner
+    assert _items(find_dropped_brief_facts("<p>학습 시간 공지</p>", "## 정보\n- 학습 시간(2시간, 매주) 공지\n")) == ["2시간, 매주"]
+
+
+def test_a_merged_rate_the_brief_states_or_that_spans_elements_is_not_flagged() -> None:
+    stated = "## 정보\n- 학습 안내(2시간·매일) 공지\n- 학습량 하루 2시간 권장\n"
+    assert find_dropped_brief_facts("<p>2시간 매일 학습</p><p>학습량 하루 2시간</p>", stated) == []
+    assert _items(find_dropped_brief_facts("<p>2시간 매일 학습</p><p>학습량 하루 2시간</p>", stated.replace("- 학습량 하루 2시간 권장\n", ""))) == ["2시간·매일"]
+    assert find_dropped_brief_facts("<p>사용량 한도 5시간/주간</p><span>주간</span><span>5시간</span>", QUANTITY_BRIEF) == []
+    assert find_dropped_brief_facts("<span>주간</span><span>5시간</span><p>사용량 한도 5시간/주간</p>", QUANTITY_BRIEF) == []
+    assert _items(find_dropped_brief_facts("<p>5시간/주간 사용량 한도</p><p>주당 5시간</p>", QUANTITY_BRIEF)) == ["5시간·주간"]
+    assert _items(find_dropped_brief_facts("<p>사용량 한도 5시간/주간 주당\n5시간</p>", QUANTITY_BRIEF)) == ["5시간·주간"]
+
+
+def test_a_hangul_transliteration_satisfies_a_latin_identifier_but_not_a_longer_one() -> None:
+    brief = "## 기술\n- 구성: 도구 모음, Java 서버 개발, Docker 컨테이너 배포\n"
+
+    assert find_dropped_brief_facts("<p>도구 모음, 도커 컨테이너 배포, 자바 서버 개발</p>", brief) == []
+    assert _items(find_dropped_brief_facts("<p>도구 모음, 도커 컨테이너 배포, 자바스크립트 서버 개발</p>", brief)) == ["Java 서버 개발"]
+    assert _items(find_dropped_brief_facts("<p>도구 모음, 자바 서버 개발, 컨테이너 배포</p>", brief)) == ["Docker 컨테이너 배포"]
