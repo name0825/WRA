@@ -1354,3 +1354,58 @@ def test_the_sample_config_declares_the_wide_viewport_last() -> None:
     viewports = WRAConfig.model_validate(sample_config_data()).browser.viewports
 
     assert [(viewport.name, viewport.width, viewport.height) for viewport in viewports] == [("desktop", 1440, 900), ("tablet", 768, 1024), ("mobile", 390, 844), ("wide", 1920, 1080)]
+
+
+def _split_words(body: str, width: int = 390) -> list[tuple[str, str]]:
+    from wra.browser.evaluator import SPLIT_WORD_SCRIPT
+
+    html = f'<!DOCTYPE html><html><head><style>body{{margin:0;font-size:16px}}a{{display:block}}</style></head><body>{body}</body></html>'
+    try:
+        with pw.sync_playwright() as playwright:
+            browser = playwright.chromium.launch()
+            try:
+                page = browser.new_page()
+                page.set_viewport_size({"width": width, "height": 800})
+                page.set_content(html)
+                return [(item["text"], item["split"]) for item in page.evaluate(SPLIT_WORD_SCRIPT)]
+            finally:
+                browser.close()
+    except Exception:
+        pytest.skip("Playwright launch unavailable in this environment")
+
+
+@pytest.mark.parametrize("label", ["소개", "학력", "연락처", "기술 스택"])
+def test_a_korean_label_broken_inside_a_word_is_reported(label: str) -> None:
+    flagged = _split_words(f'<nav><ul><li><a href="#x" style="width:20px">{label}</a></li></ul></nav>')
+
+    assert [text for text, _ in flagged] == [label]
+    assert "/" in flagged[0][1]
+
+
+def test_a_latin_label_broken_inside_a_word_is_reported() -> None:
+    flagged = _split_words('<a href="#x" style="width:3em;word-break:break-all">Contact</a>')
+
+    assert [text for text, _ in flagged] == ["Contact"]
+
+
+def test_a_heading_and_a_button_broken_inside_a_word_are_reported() -> None:
+    flagged = _split_words('<h2 style="width:20px">소개</h2><button style="width:20px">학력</button>')
+
+    assert [text for text, _ in flagged] == ["소개", "학력"]
+
+
+@pytest.mark.parametrize("body", [
+    '<a href="#x" style="width:40px">기술 스택</a>',
+    '<a href="#x" style="width:200px">소개</a>',
+    '<p style="width:20px">가나다라</p>',
+    '<a href="mailto:a@b.co" style="width:20px">a@b.co</a>',
+    '<a href="#x" style="width:20px">https://a.co</a>',
+    '<nav style="display:none"><a href="#x" style="width:20px">소개</a></nav>',
+    '<nav style="max-height:0;overflow:hidden"><a href="#x" style="width:20px">소개</a></nav>',
+    '<nav style="transform:translateX(-300px)"><a href="#x" style="width:20px">소개</a></nav>',
+    '<a href="#x" style="width:200px">Con<span>tact</span></a>',
+    '<a href="#x" style="width:200px">소<br>개</a>',
+    '<a href="#x" style="width:20px">가나다라마바사아자차카타하</a>',
+])
+def test_labels_not_broken_inside_a_word_are_not_reported(body: str) -> None:
+    assert _split_words(body) == []

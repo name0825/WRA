@@ -5,7 +5,7 @@ import logging
 import pytest
 from PIL import Image
 
-from wra.browser.models import BrowserEvaluationResult, BrowserViewportResult, ContrastFailure, EdgeHuggingTextElement, HeaderOverlapPair, OccludedTextElement, OverflowElement, VerticalGapBand, WrappedTextElement
+from wra.browser.models import BrowserEvaluationResult, BrowserViewportResult, ContrastFailure, EdgeHuggingTextElement, HeaderOverlapPair, OccludedTextElement, OverflowElement, SplitWordElement, VerticalGapBand, WrappedTextElement
 from wra.evaluator.screenshots import PIXELS_PER_IMAGE_TOKEN
 from wra.evaluator.visual_check import VISUAL_CHECK_SCHEMA, VISUAL_INSPECTION_PREFIX, VisualInspector
 from wra.llm.client import LLMClient
@@ -663,3 +663,29 @@ def test_a_claim_naming_the_wide_viewport_by_name_or_width_keeps_its_overflow(tm
     findings = _inspector(tmp_path, FakeClient(response)).inspect(_wide_overflow_browser(), "<html></html>", model="vision-model")
 
     assert len(findings) == 1
+
+
+def test_clipped_text_and_broken_layout_kept_with_a_split_word_signal(tmp_path) -> None:
+    response = json.dumps({"defects": [
+        {"viewport": "mobile", "kind": "clipped_text", "description": "Nav labels are cut in two.", "severity": "high"},
+        {"viewport": "mobile", "kind": "broken_layout", "description": "Nav labels are cut in two.", "severity": "high"},
+    ]})
+    browser_result = BrowserEvaluationResult(enabled=True, viewports=[
+        BrowserViewportResult(name="mobile", width=390, height=844, screenshot_path="mobile.png", split_word_elements=[SplitWordElement(selector="li", text="소개", split="소/개", line_count=2)]),
+    ])
+
+    findings = _inspector(tmp_path, FakeClient(response)).inspect(browser_result, "<html></html>", model="vision-model")
+
+    assert findings == [f"{VISUAL_INSPECTION_PREFIX} [mobile] clipped_text: Nav labels are cut in two.", f"{VISUAL_INSPECTION_PREFIX} [mobile] broken_layout: Nav labels are cut in two."]
+
+
+def test_split_word_on_another_viewport_is_not_evidence(tmp_path) -> None:
+    response = json.dumps({"defects": [
+        {"viewport": "desktop", "kind": "clipped_text", "description": "Nav labels are cut in two.", "severity": "high"},
+    ]})
+    browser_result = BrowserEvaluationResult(enabled=True, viewports=[
+        BrowserViewportResult(name="desktop", width=1440, height=900, screenshot_path="desktop.png"),
+        BrowserViewportResult(name="mobile", width=390, height=844, screenshot_path="mobile.png", split_word_elements=[SplitWordElement(selector="li", text="소개", split="소/개", line_count=2)]),
+    ])
+
+    assert _inspector(tmp_path, FakeClient(response)).inspect(browser_result, "<html></html>", model="vision-model") == []

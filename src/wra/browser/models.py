@@ -60,6 +60,13 @@ class WrappedTextElement(BaseModel):
     char_count: int
 
 
+class SplitWordElement(BaseModel):
+    selector: str
+    text: str
+    split: str
+    line_count: int
+
+
 class VerticalGapBand(BaseModel):
     top: int
     height: int
@@ -109,6 +116,7 @@ class BrowserViewportResult(BaseModel):
     clipped_tables: list[ClippedTable] = Field(default_factory=list)
     first_screen_max_right: int | None = None
     wrapped_text_elements: list[WrappedTextElement] = Field(default_factory=list)
+    split_word_elements: list[SplitWordElement] = Field(default_factory=list)
     vertical_gap_bands: list[VerticalGapBand] = Field(default_factory=list)
     header_logo_elements: list[HeaderLogoElement] = Field(default_factory=list)
     edge_hugging_text_elements: list[EdgeHuggingTextElement] = Field(default_factory=list)

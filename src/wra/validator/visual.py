@@ -20,6 +20,7 @@ CLIPPED_TABLE_PREFIX = "Clipped table:"
 SCROLLABLE_TABLE_PREFIX = "Scrollable table:"
 STUCK_REVEAL_PREFIX = "Invisible content:"
 RENDER_COLLAPSE_PREFIX = "Render collapse:"
+SPLIT_WORD_PREFIX = "Split word:"
 VERTICAL_GAP_PREFIX = "Vertical gap:"
 VERTICAL_GAP_MIN_VIEWPORT_RATIO = 0.6
 OVERSIZED_HEADER_LOGO_PREFIX = "Oversized header image:"
@@ -344,6 +345,27 @@ def find_render_collapse_defects(html: str, browser_result: BrowserEvaluationRes
     return findings
 
 
+def find_split_word_defects(browser_result: BrowserEvaluationResult | None) -> list[str]:
+    """Report short labels (links, buttons, headings, nav items) whose single word breaks across lines.
+
+    Evidence only, not folded into any cap: the label is still readable, but a
+    word cut mid-way ("소/개") signals a container too narrow for its label.
+    """
+    if browser_result is None or not browser_result.enabled:
+        return []
+    findings = []
+    for viewport in browser_result.viewports:
+        elements = viewport.split_word_elements
+        if not elements:
+            continue
+        examples = "; ".join(f'{element.selector} "{element.text}" breaks as "{element.split}"' for element in elements[:4])
+        findings.append(
+            f"{SPLIT_WORD_PREFIX} {viewport.name} {viewport.width}px: {len(elements)} short label(s) break a single word across lines, e.g. {examples}. "
+            "Give the label room (white-space: nowrap, word-break: keep-all, smaller gap/padding/font-size, or fewer items per row)"
+        )
+    return findings
+
+
 def find_vertical_gap_defects(browser_result: BrowserEvaluationResult | None) -> list[str]:
     """Report a viewport with a blank vertical band at least 60% as tall as the viewport.
 
@@ -555,6 +577,7 @@ def find_visual_defects(
     findings.extend(find_clipped_table_defects(browser_result))
     findings.extend(find_stuck_reveal_defects(browser_result))
     findings.extend(find_render_collapse_defects(html, browser_result))
+    findings.extend(find_split_word_defects(browser_result))
     findings.extend(find_vertical_gap_defects(browser_result))
     findings.extend(find_oversized_header_logo_defects(browser_result))
     findings.extend(find_edge_hugging_text_defects(browser_result))

@@ -77,12 +77,12 @@ def _has_dom_evidence(kind: str, viewport_hint: str, browser_result: BrowserEval
     if kind == "overlapping_elements":
         return any(viewport.occluded_text_elements or viewport.header_overlap_pairs for viewport in matched)
     if kind == "clipped_text":
-        return any(viewport.overflow_elements or viewport.edge_hugging_text_elements for viewport in matched)
+        return any(viewport.overflow_elements or viewport.edge_hugging_text_elements or viewport.split_word_elements for viewport in matched)
     if kind == "unreadable_text":
         return any(viewport.contrast_failures for viewport in matched)
     collapse_findings = find_render_collapse_defects(html, browser_result)
     for viewport in matched:
-        if viewport.horizontal_overflow or viewport.overflow_elements or viewport.wrapped_text_elements:
+        if viewport.horizontal_overflow or viewport.overflow_elements or viewport.wrapped_text_elements or viewport.split_word_elements:
             return True
         marker = f"{viewport.name} {viewport.width}px:"
         if any(marker in finding or "px:" not in finding for finding in collapse_findings):

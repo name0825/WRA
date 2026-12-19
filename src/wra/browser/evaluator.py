@@ -303,6 +303,75 @@ CHAR_WRAP_SCRIPT = """() => {
   }
   return out;
 }"""
+SPLIT_WORD_SCRIPT = """() => {
+  const out = [];
+  const seen = new Set();
+  const labelSelector = 'a, button, h1, h2, h3, h4, h5, h6, [role="button"], [role="tab"], nav li';
+  function selectorFor(el) {
+    const tag = el.tagName.toLowerCase();
+    if (el.id) return `${tag}#${CSS.escape(el.id)}`;
+    if (el.classList.length) return `${tag}.${Array.from(el.classList).slice(0, 2).map(c => CSS.escape(c)).join('.')}`;
+    return tag;
+  }
+  function isShown(el) {
+    if (typeof el.checkVisibility === 'function' && !el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return false;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 2 || rect.height <= 2) return false;
+    if (rect.right <= 0 || rect.left >= window.innerWidth || rect.bottom + window.scrollY <= 0) return false;
+    for (let p = el.parentElement; p && p !== document.documentElement; p = p.parentElement) {
+      const style = getComputedStyle(p);
+      if (style.overflow === 'visible' && style.overflowX === 'visible' && style.overflowY === 'visible') continue;
+      const box = p.getBoundingClientRect();
+      if (rect.right <= box.left || rect.left >= box.right || rect.bottom <= box.top || rect.top >= box.bottom) return false;
+    }
+    return true;
+  }
+  const checked = new Set();
+  for (const label of document.body.querySelectorAll(labelSelector)) {
+    if (out.length >= 8) break;
+    const labelText = (label.textContent || '').replace(/\\s+/g, ' ').trim();
+    if (labelText.length < 2 || labelText.length > 12) continue;
+    if (!isShown(label)) continue;
+    const walker = document.createTreeWalker(label, NodeFilter.SHOW_TEXT);
+    let node;
+    while ((node = walker.nextNode())) {
+      if (checked.has(node) || !node.textContent.trim()) continue;
+      checked.add(node);
+      const parent = node.parentElement;
+      if (!parent || ['script', 'style', 'code', 'pre', 'textarea'].includes(parent.tagName.toLowerCase())) continue;
+      const text = node.textContent;
+      const wordRe = /\\S+/g;
+      let match;
+      while ((match = wordRe.exec(text))) {
+        const word = match[0];
+        if (/@|:\\/\\/|^www\\./i.test(word)) continue;
+        const chars = Array.from(word);
+        if (chars.length < 2) continue;
+        let offset = match.index;
+        const lines = [];
+        for (const ch of chars) {
+          const range = document.createRange();
+          range.setStart(node, offset);
+          range.setEnd(node, offset + ch.length);
+          offset += ch.length;
+          const rect = Array.from(range.getClientRects()).find(r => r.width > 0 && r.height > 0);
+          if (!rect) continue;
+          const center = (rect.top + rect.bottom) / 2;
+          const last = lines[lines.length - 1];
+          if (last && Math.abs(center - last.center) <= last.height * 0.6) last.text += ch;
+          else lines.push({ center, height: rect.height, text: ch });
+        }
+        if (lines.length < 2) continue;
+        const key = `${selectorFor(label)}|${labelText}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push({ selector: selectorFor(label), text: labelText, split: lines.map(l => l.text).join('/'), line_count: lines.length });
+        break;
+      }
+    }
+  }
+  return out;
+}"""
 # Gaps between merged content intervals (visible text, images, svg/canvas/
 # video/iframe, or background-image boxes), measured over the whole document
 # in page coordinates, not just the first screen. A band this tall between
@@ -1326,6 +1395,11 @@ class BrowserEvaluator:
                                     logger.warning("Browser viewport char-wrap check failed: name=%s error=%s", viewport.name, exc)
                                     wrapped_text_elements = []
                                 try:
+                                    split_word_elements = page.evaluate(SPLIT_WORD_SCRIPT)
+                                except Exception as exc:
+                                    logger.warning("Browser viewport split-word check failed: name=%s error=%s", viewport.name, exc)
+                                    split_word_elements = []
+                                try:
                                     vertical_gap_bands = page.evaluate(VERTICAL_GAP_SCRIPT)
                                 except Exception as exc:
                                     logger.warning("Browser viewport vertical-gap check failed: name=%s error=%s", viewport.name, exc)
@@ -1350,7 +1424,7 @@ class BrowserEvaluator:
                                 except Exception as exc:
                                     logger.warning("Browser viewport text-occlusion check failed: name=%s error=%s", viewport.name, exc)
                                     occluded_text_elements = []
-                                results.append(BrowserViewportResult(name=viewport.name, width=viewport.width, height=viewport.height, horizontal_overflow=metrics["scrollWidth"] > metrics["viewportWidth"], scroll_width=metrics["scrollWidth"], viewport_width=metrics["viewportWidth"], page_height=metrics["pageHeight"], console_errors=console_errors, page_errors=page_errors, screenshot_path=screenshot_path, stylesheet_rule_count=metrics["cssRuleCount"], contrast_failures=failures, broken_images=broken_images, overflow_elements=overflow_elements, clipped_tables=clipped_tables, first_screen_max_right=first_screen_max_right, wrapped_text_elements=wrapped_text_elements, vertical_gap_bands=vertical_gap_bands, header_logo_elements=header_logo_elements, edge_hugging_text_elements=edge_hugging_text_elements, header_overlap_pairs=header_overlap_pairs, occluded_text_elements=occluded_text_elements, forced_visible=revealed))
+                                results.append(BrowserViewportResult(name=viewport.name, width=viewport.width, height=viewport.height, horizontal_overflow=metrics["scrollWidth"] > metrics["viewportWidth"], scroll_width=metrics["scrollWidth"], viewport_width=metrics["viewportWidth"], page_height=metrics["pageHeight"], console_errors=console_errors, page_errors=page_errors, screenshot_path=screenshot_path, stylesheet_rule_count=metrics["cssRuleCount"], contrast_failures=failures, broken_images=broken_images, overflow_elements=overflow_elements, clipped_tables=clipped_tables, first_screen_max_right=first_screen_max_right, wrapped_text_elements=wrapped_text_elements, split_word_elements=split_word_elements, vertical_gap_bands=vertical_gap_bands, header_logo_elements=header_logo_elements, edge_hugging_text_elements=edge_hugging_text_elements, header_overlap_pairs=header_overlap_pairs, occluded_text_elements=occluded_text_elements, forced_visible=revealed))
                                 logger.info("Browser viewport completed: name=%s overflow=%s console_errors=%d page_errors=%d", viewport.name, results[-1].horizontal_overflow, len(console_errors), len(page_errors))
                                 if not text_width_measured:
                                     text_width_measured = True

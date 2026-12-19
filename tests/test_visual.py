@@ -2,11 +2,11 @@ import re
 
 import pytest
 
-from wra.browser.models import BrowserEvaluationResult,BrowserViewportResult, EdgeHuggingTextElement, HeaderLogoElement, HeaderOverlapPair, OccludedTextElement, OverflowElement, VerticalGapBand, WrappedTextElement
+from wra.browser.models import BrowserEvaluationResult,BrowserViewportResult, EdgeHuggingTextElement, HeaderLogoElement, HeaderOverlapPair, OccludedTextElement, OverflowElement, SplitWordElement, VerticalGapBand, WrappedTextElement
 from wra.browser.models import ClippedTable
 from wra.core.models import FeatureModel, Image, Media
 from wra.validator.visual import STUCK_REVEAL_PREFIX, find_clipped_table_defects, find_refinable_browser_defects, find_stuck_reveal_defects
-from wra.validator.visual import EDGE_HUGGING_TEXT_PREFIX, HEADER_OVERLAP_PREFIX, IMAGES_DROPPED_PREFIX, IMAGES_MISSING_PREFIX, OCCLUDED_TEXT_PREFIX, OVERSIZED_HEADER_LOGO_PREFIX, OVERWIDE_CONTENT_PREFIX, RENDER_COLLAPSE_PREFIX, VERTICAL_GAP_PREFIX, WIDE_TEXT_WIDTH_PREFIX, find_broken_image_markup, find_edge_hugging_text_defects, find_exposed_markup, find_header_overlap_defects, find_missing_content_images, find_occluded_text_defects, find_oversized_header_logo_defects, find_overflow_defects, find_overwide_content_defects, find_render_collapse_defects, find_vertical_gap_defects, find_visual_defects, find_wide_text_width_defects, _is_unstyled
+from wra.validator.visual import EDGE_HUGGING_TEXT_PREFIX, HEADER_OVERLAP_PREFIX, IMAGES_DROPPED_PREFIX, IMAGES_MISSING_PREFIX, OCCLUDED_TEXT_PREFIX, OVERSIZED_HEADER_LOGO_PREFIX, OVERWIDE_CONTENT_PREFIX, RENDER_COLLAPSE_PREFIX, SPLIT_WORD_PREFIX, VERTICAL_GAP_PREFIX, WIDE_TEXT_WIDTH_PREFIX, find_split_word_defects, find_broken_image_markup, find_edge_hugging_text_defects, find_exposed_markup, find_header_overlap_defects, find_missing_content_images, find_occluded_text_defects, find_oversized_header_logo_defects, find_overflow_defects, find_overwide_content_defects, find_render_collapse_defects, find_vertical_gap_defects, find_visual_defects, find_wide_text_width_defects, _is_unstyled
 
 
 def test_truncated_css_is_reported_as_a_render_collapse() -> None:
@@ -813,3 +813,32 @@ def test_a_stuck_reveal_flows_through_find_visual_defects() -> None:
     findings = find_visual_defects("<style>body{color:red}</style>", _features([]), _stuck_reveal_result(3, 0))
 
     assert any(finding.startswith(STUCK_REVEAL_PREFIX) for finding in findings)
+
+
+def _split_word_result(*elements: SplitWordElement, width: int = 390) -> BrowserEvaluationResult:
+    return BrowserEvaluationResult(enabled=True, viewports=[BrowserViewportResult(name="mobile", width=width, height=844, viewport_width=width, split_word_elements=list(elements))])
+
+
+def test_a_word_split_across_lines_is_reported_with_viewport_and_examples() -> None:
+    result = _split_word_result(SplitWordElement(selector="li", text="소개", split="소/개", line_count=2), SplitWordElement(selector="li", text="학력", split="학/력", line_count=2))
+
+    findings = find_split_word_defects(result)
+
+    assert len(findings) == 1
+    assert findings[0].startswith(SPLIT_WORD_PREFIX)
+    assert "mobile 390px" in findings[0]
+    assert '"소개" breaks as "소/개"' in findings[0]
+
+
+def test_no_split_word_means_no_finding() -> None:
+    assert find_split_word_defects(_split_word_result()) == []
+    assert find_split_word_defects(None) == []
+
+
+def test_a_split_word_flows_through_find_visual_defects_without_a_render_collapse() -> None:
+    result = _split_word_result(SplitWordElement(selector="li", text="소개", split="소/개", line_count=2))
+
+    findings = find_visual_defects("<style>body{color:red}</style>", _features([]), result)
+
+    assert any(finding.startswith(SPLIT_WORD_PREFIX) for finding in findings)
+    assert not any(finding.startswith(RENDER_COLLAPSE_PREFIX) for finding in findings)
