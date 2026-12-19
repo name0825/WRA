@@ -55,6 +55,7 @@ class _Best:
     evaluation_stale: bool = False
     publication: str | None = None
     evidence: dict[str, Any] | None = None
+    repaired: bool = False
 
 
 def outranks(score: float | None, violations: int, best_score: float | None, best_violations: int) -> bool:
@@ -70,10 +71,18 @@ def outranks(score: float | None, violations: int, best_score: float | None, bes
 
 
 def _site_entries(history: Mapping[int, Mapping[str, _Best]], slugs: Sequence[str], iteration: int) -> dict[str, _Best] | None:
-    """Each page as it stood at `iteration`: its latest scored result up to then, so a page that stopped early or missed an iteration carries its last one."""
+    """Each page as it stood at `iteration`: its result then, or for a page that stopped early or missed that iteration its best one up to then, ranked as `outranks` does with the earliest winning ties, except that an adopted repair replaces the best before it."""
     entries: dict[str, _Best] = {}
     for slug in slugs:
-        found = next((history[earlier][slug] for earlier in sorted(history, reverse=True) if earlier <= iteration and slug in history[earlier]), None)
+        found = None
+        for earlier in sorted(history):
+            if earlier > iteration:
+                break
+            entry = history[earlier].get(slug)
+            if entry is None:
+                continue
+            if earlier == iteration or found is None or entry.repaired or outranks(entry.score, len(entry.floor_violations or ()), found.score, len(found.floor_violations or ())):
+                found = entry
         if found is None:
             return None
         entries[slug] = found
@@ -215,7 +224,7 @@ class OutputManager:
                 if floor_violations is not None:
                     items["floor.json"] = {"passed": not floor_violations, "violations": list(floor_violations)}
                 evidence = {name: self._dump(value) for name, value in items.items() if value is not None}
-            entry = _Best(iteration=iteration, score=score, html=html, browser_source=self._browser_source(browser), floor_violations=list(floor_violations) if floor_violations is not None else None, evidence=evidence)
+            entry = _Best(iteration=iteration, score=score, html=html, browser_source=self._browser_source(browser), floor_violations=list(floor_violations) if floor_violations is not None else None, evidence=evidence, repaired=repairs)
             if best is None or repairs or not blocked:
                 self._history.setdefault(iteration, {})[slug] = entry
             if best is None or repairs or (not blocked and outranks(score, len(floor_violations or ()), best.score, len(best.floor_violations or ()))):

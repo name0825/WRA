@@ -267,6 +267,41 @@ def find_dropped_brief_facts(html: str, brief: str, limit: int = _MAX_FINDINGS) 
     return findings[:limit]
 
 
+_ADDRESS_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?![A-Za-z0-9-]|:[^\s/]*/)")
+
+
+class _MailtoParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.addresses: dict[str, str] = {}
+        self._template_depth = 0
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag == "template":
+            self._template_depth += 1
+        href = dict(attrs).get("href")
+        if tag in ("a", "area") and href and not self._template_depth and href.strip().lower().startswith("mailto:"):
+            self.addresses.update({address.lower(): address for address in _ADDRESS_RE.findall(unquote(href.strip()[7:].partition("?")[0]))})
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "template":
+            self._template_depth = max(0, self._template_depth - 1)
+
+
+def find_invented_emails(html: str, brief: str) -> list[str]:
+    """Email addresses the page shows or links with `mailto:` that the brief never gives."""
+    if not brief or not brief.strip():
+        return []
+    given = {address.lower(): address for address in _ADDRESS_RE.findall(unquote(unescape(brief)))}
+    parser = _MailtoParser()
+    parser.feed(html)
+    parser.close()
+    found = dict(parser.addresses)
+    found.update({address.lower(): address for address in _ADDRESS_RE.findall(extract_visible_text(html))})
+    own = ", ".join(given.values()) or "none"
+    return [f'invented email: "{address}" is not in the brief; the brief\'s own email address(es): {own}' for key, address in found.items() if key not in given]
+
+
 def _indent(line: str) -> int:
     return len(line) - len(line.lstrip(" "))
 

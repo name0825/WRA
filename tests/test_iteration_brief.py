@@ -198,3 +198,21 @@ def test_the_kept_reason_follows_the_recorded_iterations() -> None:
     assert reason(state, higher, True, False) == "record sync repaired the floor"
     assert reason(state, higher, False, True) == "taken from the site iteration with the fewest floor violations"
     assert reason(state, higher, True, True).startswith("taken from the site iteration")
+
+
+def test_an_invented_email_or_a_broken_anchor_fails_the_floor_of_created_pages_only(tmp_path: Path) -> None:
+    from wra.core.iteration import _link_target_findings, collect_floor_violations
+
+    brief = "# Profile\n\n- Email: Hello@Morirt.xyz\n"
+    invented = '<html><body><a href="mailto:hello@gmail.com">메일</a></body></html>'
+    own = '<html><body><a href="mailto:hello@morirt.xyz?subject=Hi">hello@MORIRT.xyz</a></body></html>'
+    anchor = '<html><body><a href="#skills">소개</a><p id="intro">x</p></body></html>'
+
+    findings = collect_floor_violations(_page(tmp_path, brief=brief), invented, "low")
+    assert any("hello@gmail.com" in finding and "Hello@Morirt.xyz" in finding for finding in findings)
+    assert not any("invented email" in finding for finding in collect_floor_violations(_page(tmp_path, brief=brief), own, "low"))
+    assert not any("invented email" in finding for finding in collect_floor_violations(_page(tmp_path, brief=""), invented, "low"))
+    assert not any("invented email" in finding for finding in collect_floor_violations(_page(tmp_path, brief=brief, created=False), invented, "low"))
+    assert any('anchor "#skills"' in finding for finding in collect_floor_violations(_page(tmp_path), anchor, "low"))
+    assert not any("anchor" in finding for finding in collect_floor_violations(_page(tmp_path, created=False), anchor, "low"))
+    assert len([finding for finding in _link_target_findings(_page(tmp_path, brief=brief), invented) if "invented email" in finding]) == 1

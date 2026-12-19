@@ -3,6 +3,7 @@ import logging
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
+from html import unescape
 from string import Template
 from urllib.parse import parse_qs, unquote, urlsplit
 
@@ -23,6 +24,7 @@ _CURRENT_ATTR_RE = re.compile(r"""\saria-current\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]
 _CLASS_ATTR_RE = re.compile(r"""\sclass\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))""", re.IGNORECASE)
 _ID_ATTR_RE = re.compile(r"""\sid\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))""", re.IGNORECASE)
 _ANCHOR_TAG_RE = re.compile(r"<a\b[^>]*>", re.IGNORECASE)
+_HASH_HREF_RE = re.compile(r"""(?P<head>\shref\s*=\s*)(?P<quote>["'])#(?P<target>[^"']*)(?P=quote)""", re.IGNORECASE)
 _CSS_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
 _SELECTOR_TOKEN_RE = re.compile(r"([.#])(-?[_a-zA-Z][\w-]*)")
 _LEFTMOST_RE = re.compile(r"^(\s*(?:(?:html\s+)?body\s*>\s*)?)(header|footer)(?![\w-])", re.IGNORECASE)
@@ -64,6 +66,7 @@ class SiteChrome:
     fixed_header: bool = False
     toggle: str | None = None
     toggle_tokens: frozenset[str] = frozenset()
+    file: str | None = None
 
 
 def _blank_comments(html: str) -> str:
@@ -223,6 +226,16 @@ def _mark_page(fragment: str, chrome: SiteChrome, file: str) -> str:
     for start, end, text in sorted(edits, reverse=True):
         fragment = fragment[:start] + text + fragment[end:]
     return fragment
+
+
+def _retarget_anchors(fragment: str, lead_file: str, ids: set[str]) -> str:
+    def retarget(match: re.Match) -> str:
+        target = unquote(unescape(match.group("target")))
+        if not target or target.lower() == "top" or target.startswith(("!", "/")) or f"#{target}" in ids:
+            return match.group(0)
+        return f"{match.group('head')}{match.group('quote')}{lead_file}#{match.group('target')}{match.group('quote')}"
+
+    return _ANCHOR_TAG_RE.sub(lambda tag: _HASH_HREF_RE.sub(retarget, tag.group(0)), fragment)
 
 
 def _split_top(text: str, separator: str = ",") -> list[str]:
@@ -726,6 +739,8 @@ def _apply(html: str, chrome: SiteChrome, file: str, accepts: Callable[[str], bo
             notes.append(f"skipped the site {name} on {file}: the page has no <{name}>")
             continue
         new = _mark_page(fragment, chrome, file)
+        if chrome.file and chrome.file.lower() != file.lower():
+            new = _retarget_anchors(new, chrome.file, _tokens(_mask(work[:span[0]] + new + work[span[1]:])) | {f"#{name}" for name in re.findall(r"""<a\b[^>]*\sname\s*=\s*["']?([^\s"'>]+)""", _mask(work), re.IGNORECASE)})
         reason = _skip_reason(work, name, span, new, accepts)
         if reason:
             notes.append(f"skipped the site {name} on {file}: {reason}")

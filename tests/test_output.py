@@ -6,7 +6,7 @@ import pytest
 
 from wra.browser.models import BrowserEvaluationResult, BrowserViewportResult
 from wra.core.models import InputConfig
-from wra.core.output import OutputManager, _Best, reroot_assets, select_site_iteration
+from wra.core.output import OutputManager, _Best, _site_entries, reroot_assets, select_site_iteration
 from wra.core.publication import published_html_path, recover_publication, replace_text
 from wra.viewer.data import asset_folder
 
@@ -714,3 +714,50 @@ def test_an_interrupted_run_is_not_reported_as_completed(tmp_path: Path) -> None
     manager.mark_finished(interrupted=True)
 
     assert _floor_result(tmp_path)["status"] == "interrupted"
+
+
+def test_a_page_that_stopped_early_carries_its_best_result_forward() -> None:
+    history = _history(
+        {"a": _entry(1, 6.0), "b": _entry(1, 7.0)},
+        {"a": _entry(2, 8.0), "b": _entry(2, 7.0)},
+        {"a": _entry(3, 7.0), "b": _entry(3, 7.0)},
+        {"b": _entry(4, 7.0)},
+    )
+    assert _site_entries(history, ["a", "b"], 4)["a"].iteration == 2
+    assert _site_entries(history, ["a", "b"], 1)["a"].iteration == 1
+
+
+def test_a_stopped_pages_best_prefers_meeting_the_floor_then_the_earliest() -> None:
+    history = _history(
+        {"a": _entry(1, 9.0, ["x"]), "b": _entry(1, 7.0)},
+        {"a": _entry(2, 6.0, []), "b": _entry(2, 7.0)},
+        {"a": _entry(3, 6.0, []), "b": _entry(3, 7.0)},
+        {"b": _entry(4, 7.0)},
+    )
+    assert _site_entries(history, ["a", "b"], 4)["a"].iteration == 2
+
+
+def test_a_page_with_a_result_at_the_iteration_keeps_it_even_when_an_earlier_one_was_better() -> None:
+    history = _history({"a": _entry(1, 9.0), "b": _entry(1, 7.0)}, {"a": _entry(2, 5.0), "b": _entry(2, 7.0)})
+    assert _site_entries(history, ["a", "b"], 2)["a"].iteration == 2
+
+
+def test_a_stopped_pages_adopted_repair_is_carried_over_the_higher_scoring_entry_it_replaced() -> None:
+    repaired = _Best(iteration=3, score=7.25, html="<html>3</html>", browser_source=None, repaired=True)
+    history = _history(
+        {"a": _entry(1, 7.625), "b": _entry(1, 7.0)},
+        {"b": _entry(2, 7.0)},
+        {"a": repaired, "b": _entry(3, 7.0)},
+        {"b": _entry(4, 7.0)},
+    )
+    assert _site_entries(history, ["a", "b"], 4)["a"].iteration == 3
+    assert _site_entries(history, ["a", "b"], 2)["a"].iteration == 1
+
+
+def test_save_iteration_marks_the_entry_a_repair_adopted_over_the_best(tmp_path: Path) -> None:
+    manager = OutputManager(tmp_path, "all")
+    manager.save_iteration(iteration=1, slug="index", html="<html>stuck</html>", score=7.625)
+    manager.save_iteration(iteration=2, slug="index", html="<html>repaired</html>", score=7.25, repairs=True)
+
+    assert manager._history[2]["index"].repaired and not manager._history[1]["index"].repaired
+    assert _site_entries(manager._history, ["index"], 3)["index"].iteration == 2

@@ -1043,8 +1043,8 @@ def test_a_candidate_that_fixes_an_inherited_link_misplacement_is_adopted_within
     fixed = _result(2, _evaluation(7.8))
     fixed.html = correct
 
-    assert state.restores_source_links(fixed, 7.8, 0, [])
-    assert not state.restores_source_links(best, 7.8, 0, [])
+    assert state.restores_source_links(fixed.html, 7.8, 0, [])
+    assert not state.restores_source_links(best.html, 7.8, 0, [])
 
 
 def test_a_candidate_that_only_renames_the_heading_does_not_restore_a_misplaced_link() -> None:
@@ -1058,4 +1058,70 @@ def test_a_candidate_that_only_renames_the_heading_does_not_restore_a_misplaced_
     renamed = _result(2, _evaluation(7.8))
     renamed.html = '<h3>Data</h3><a href="https://x.io/dmw">a</a><h3>Web</h3><a href="https://x.io/wra">a</a>'
 
-    assert not state.restores_source_links(renamed, 7.8, 0, [])
+    assert not state.restores_source_links(renamed.html, 7.8, 0, [])
+
+
+class _FixedGenerator:
+    def __init__(self, html: str) -> None:
+        self.html = html
+
+    def generate(self, features, design_spec, generation_rules, model, think=None, timeout=None, asset_root=None, preserve_facts=False, previous_html=None, spec_changes=None, defect_history=None):
+        return self.html
+
+
+def _engine_and_manager(tmp_path: Path, monkeypatch, html: str, scores):
+    monkeypatch.setattr("wra.core.iteration.validate_html", lambda html, features, content_freedom="low": HTMLValidationResult(valid=True))
+    monkeypatch.setattr("wra.core.iteration.find_corrupted_tokens", lambda html, features, content_freedom="low": [])
+    config = _config(patience=0)
+    pipeline = config.pipeline.model_copy(update={"revision": config.pipeline.revision.model_copy(update={"mode": "redesign"}), "output": config.pipeline.output.model_copy(update={"save_mode": "best"})})
+    config = config.model_copy(update={"pipeline": pipeline})
+    engine = IterationEngine(config=config, designer=_Designer(), generator=_FixedGenerator(html), evaluator=_Evaluator(scores))
+    from wra.core.output import OutputManager
+    output_manager = OutputManager(tmp_path, "best")
+    saved = []
+    original_save = output_manager.save_iteration
+
+    def spy_save(**kwargs):
+        saved.append(kwargs)
+        return original_save(**kwargs)
+
+    monkeypatch.setattr(output_manager, "save_iteration", spy_save)
+    return engine, output_manager, saved
+
+
+def test_the_lead_page_keeps_its_own_header_when_the_cached_one_would_break_its_anchors(tmp_path: Path, monkeypatch) -> None:
+    from dataclasses import replace
+    from wra.validator.anchors import find_broken_anchors
+
+    old = '<html><body><header><nav><a href="#education-awards">E</a><a href="projects.html">P</a></nav></header><main><section id="education-awards">x</section></main><footer>old footer</footer></body></html>'
+    redesigned = '<html><body><header><nav><a href="#education">E</a></nav></header><main><section id="education">x</section></main><footer>new footer</footer></body></html>'
+    engine, output_manager, saved = _engine_and_manager(tmp_path, monkeypatch, redesigned, [8.0])
+    page = PreparedPage(slug="index", relative="index.html", html="", features=FeatureModel(), run_root=tmp_path, data_dir=tmp_path / "data" / "index", is_entry=True)
+    state = _PageRun(page=page)
+    state.chrome = replace(extract_site_chrome(old), file="index.html")
+
+    engine._run_one_iteration(state, 1, None, output_manager, tmp_path / ".browser_tmp")
+
+    assert find_broken_anchors(saved[0]["html"]) == []
+    assert 'href="#education"' in saved[0]["html"] and 'href="#education-awards"' not in saved[0]["html"]
+    assert "old footer" in saved[0]["html"]
+
+
+def test_a_candidate_that_restores_source_links_is_saved_as_a_repair(tmp_path: Path, monkeypatch) -> None:
+    features = FeatureModel(content={"links": [
+        {"text": "a", "href": "https://x.io/dmw", "section": "DMW"}, {"text": "a", "href": "https://x.io/wra", "section": "WRA"}]})
+    shifted = '<h3>DMW</h3><a href="https://x.io/wra">a</a><h3>WRA</h3><a href="https://x.io/dmw">a</a>'
+    correct = '<h3>DMW</h3><a href="https://x.io/dmw">a</a><h3>WRA</h3><a href="https://x.io/wra">a</a>'
+    engine, output_manager, saved = _engine_and_manager(tmp_path, monkeypatch, correct, [7.8])
+    page = PreparedPage(slug="index", relative="index.html", html="", features=features, run_root=tmp_path, data_dir=tmp_path / "data" / "index", is_entry=True)
+    state = _PageRun(page=page)
+    best = _result(1, _evaluation(8.0))
+    best.html, best.design_spec = shifted, make_spec()
+    best.validation = None
+    state.record(best)
+    output_manager.save_iteration(iteration=1, slug="index", html=shifted, score=8.0)
+
+    engine._run_one_iteration(state, 2, None, output_manager, tmp_path / ".browser_tmp")
+
+    assert saved[-1]["repairs"] is True
+    assert output_manager._best["index"].html == correct

@@ -426,3 +426,29 @@ def test_mailto_placeholders_need_every_address_to_be_a_placeholder_and_a_to_que
         assert _placeholder(href), href
     for href in ("mailto:?to=hello@morirt.xyz", "mailto:hello@morirt.xyz,a@example.com", "mailto:a@example.com,hello@morirt.xyz", "https://[bad"):
         assert not _placeholder(href), href
+
+
+ANCHOR_LEAD = LEAD.replace('<a href="about.html">About</a>', '<a href="about.html">About</a><a href="#skills">Skills</a><a href="#intro">Intro</a><a href="#top">Top</a><a href="#">Menu</a><a href="#!/x">Route</a>')
+ANCHOR_SIBLING = SIBLING.replace('<main>', '<main id="intro">')
+
+
+def test_a_lead_anchor_with_no_target_on_the_sibling_points_back_at_the_lead_page() -> None:
+    from dataclasses import replace
+
+    chrome = replace(extract_site_chrome(ANCHOR_LEAD), file="index.html")
+
+    result, _ = apply_site_chrome(ANCHOR_SIBLING, chrome, "about.html", _always)
+    header = _part(result, "header")
+
+    assert 'href="index.html#skills"' in header
+    assert 'href="#intro"' in header and 'href="#top"' in header and 'href="#"' in header and 'href="#!/x"' in header
+    assert 'aria-current="page">About<' in header and header.count("aria-current") == 1
+
+    lead_result, _ = apply_site_chrome(ANCHOR_LEAD, chrome, "index.html", _always)
+    assert 'href="#skills"' in _part(lead_result, "header")
+
+
+def test_anchors_are_left_alone_when_the_chrome_does_not_know_its_lead_file() -> None:
+    result, _ = apply_site_chrome(ANCHOR_SIBLING, extract_site_chrome(ANCHOR_LEAD), "about.html", _always)
+
+    assert 'href="#skills"' in _part(result, "header")

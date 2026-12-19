@@ -239,3 +239,39 @@ def test_brief_links_match_by_destination_not_by_substring(html: str, brief: str
     from wra.validator.brief_facts import find_dropped_brief_facts
 
     assert bool(find_dropped_brief_facts(html, brief)) is dropped
+
+
+def test_find_invented_emails_flags_only_addresses_the_brief_does_not_give() -> None:
+    from wra.validator.brief_facts import find_invented_emails
+
+    brief = "- 이메일: Hello@Morirt.xyz\n- 보조: mail@Example.org"
+    page = (
+        '<a href="mailto:HELLO@morirt.xyz?subject=hi&amp;body=x">a</a><a href="mailto:hello%40morirt.xyz">b</a>'
+        '<input placeholder="you@example.com"><script>var m="s@script.dev"</script><style>.a{content:"s@style.dev"}</style>'
+        '<template><a href="mailto:t@template.dev">t</a></template><!-- c@comment.dev --><p>MAIL@example.org</p>'
+    )
+    assert find_invented_emails(page, brief) == []
+
+    findings = find_invented_emails('<a href="mailto:fake%40gmail.com,hello@morirt.xyz">x</a><p>Reach me: other&#64;site.io.</p>', brief)
+    assert len(findings) == 2
+    assert any("fake@gmail.com" in finding and "Hello@Morirt.xyz" in finding and "mail@Example.org" in finding for finding in findings)
+    assert any("other@site.io" in finding for finding in findings)
+
+
+def test_find_invented_emails_needs_brief_text() -> None:
+    from wra.validator.brief_facts import find_invented_emails
+
+    assert find_invented_emails('<a href="mailto:a@b.co">a</a>', "") == []
+    assert find_invented_emails('<a href="mailto:a@b.co">a</a>', "  \n") == []
+    assert "none" in find_invented_emails('<a href="mailto:a@b.co">a</a>', "no address here")[0]
+
+
+def test_find_invented_emails_ignores_git_remotes_and_package_versions_but_not_real_addresses() -> None:
+    from wra.validator.brief_facts import find_invented_emails
+
+    brief = "- 이메일: hello@morirt.xyz"
+    page = "<pre>git clone git@github.com:u/dmw.git</pre><p>git@github.com:u/dmw.git</p><code>npm i react@18.2.0</code>"
+    assert find_invented_emails(page, brief) == []
+
+    findings = find_invented_emails("<p>Mail contact@example.com.</p><p>or sales@example.org: call us</p><p>x@host.dev</p>", brief)
+    assert [address for address in ("contact@example.com", "sales@example.org", "x@host.dev") if any(f'"{address}"' in finding for finding in findings)] == ["contact@example.com", "sales@example.org", "x@host.dev"]

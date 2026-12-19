@@ -20,7 +20,7 @@ from wra.generator.record_sync import sync_brief_records
 from wra.designer.schema import DesignSpec
 from wra.validator.adherence import find_directive_deviations, find_unapplied_design_tokens
 from wra.validator.anchors import find_broken_anchors
-from wra.validator.brief_facts import MISSING_BRIEF_FACT_PREFIX, brief_fact_sections, find_dropped_brief_facts, locate_brief_facts
+from wra.validator.brief_facts import MISSING_BRIEF_FACT_PREFIX, brief_fact_sections, find_dropped_brief_facts, find_invented_emails, locate_brief_facts
 from wra.validator.browser_errors import find_browser_errors
 from wra.validator.claims import find_unsupported_claims
 from wra.validator.craft import find_refinable_craft_defects
@@ -120,10 +120,10 @@ class _PageRun:
         best_score = self.best.evaluation.overall_score
         return (best_score if self.peak is None else max(self.peak, best_score)) - REPAIR_TOLERANCE
 
-    def restores_source_links(self, result: IterationResult, score: float | None, violations: int, regressions: Sequence[str]) -> bool:
+    def restores_source_links(self, html: str | None, score: float | None, violations: int, regressions: Sequence[str]) -> bool:
         if regressions or score is None or self.best is None or self.best.evaluation is None:
             return False
-        best_html, html = getattr(self.best, "html", None), getattr(result, "html", None)
+        best_html = getattr(self.best, "html", None)
         if best_html is None or html is None:
             return False
         before = source_link_defects(best_html, self.page.features)
@@ -167,7 +167,7 @@ class _PageRun:
         best_violations = len(_floor_violations(self.best)) if self.best is not None else 0
         outranked = self.best is None or outranks(score, violations, self.best_score, best_violations)
         reveal_repaired = not outranked and self.repairs_stuck_reveal(score, violations, getattr(result, "browser", None))
-        links_restored = not outranked and not reveal_repaired and self.restores_source_links(result, score, violations, regressions)
+        links_restored = not outranked and not reveal_repaired and self.restores_source_links(getattr(result, "html", None), score, violations, regressions)
         repaired = reveal_repaired or links_restored
         blocked = self.reintroduces_stuck_reveal(score, getattr(result, "browser", None))
         improved = publishable and not blocked and (outranked or repaired) and self.adopts(violations, regressions)
@@ -204,7 +204,7 @@ def _brief_fact_findings(page: PreparedPage, html: str) -> list[str]:
 
 def _link_target_findings(page: PreparedPage, html: str) -> list[str]:
     findings = find_mislabeled_links(html, (page.brief or page.site_brief) if page.created else "")
-    return findings + find_dead_links(html) + find_nested_links(html) if page.created else findings
+    return findings + find_dead_links(html) + find_nested_links(html) + find_invented_emails(html, page.brief or page.site_brief) if page.created else findings
 
 
 def _dropped_date_findings(page: PreparedPage, html: str) -> list[str]:
@@ -369,7 +369,7 @@ def collect_floor_violations(page: PreparedPage, html: str, freedom: ContentFree
     if page.created and page.brief and page.is_entry and not coverage_is_enforced(freedom):
         violations += find_dropped_brief_facts(html, page.brief, limit=_FLOOR_BRIEF_FACT_LIMIT)
     if page.created:
-        violations += find_mislabeled_links(html, page.brief or page.site_brief) + find_dead_links(html) + find_nested_links(html) + find_unopenable_menu(browser_result)
+        violations += _link_target_findings(page, html) + find_broken_anchors(html) + find_unopenable_menu(browser_result)
     return violations + _directive_and_language_findings(page, html)
 
 
@@ -772,8 +772,9 @@ class IterationEngine:
                     spec_changes = None
         if state.chrome and not state.chrome_menu_broken:
             freedom = self._config.content.freedom
-            baseline = set(_chrome_findings(state.page, html, freedom))
-            html, chrome_repairs = apply_site_chrome(html, state.chrome, f"{slug}.html", lambda candidate: set(_chrome_findings(state.page, candidate, freedom)) <= baseline)
+            lead_page = bool(state.chrome.file) and state.chrome.file.lower() == f"{slug}.html".lower()
+            baseline = set(_chrome_findings(state.page, html, freedom)) | (set(find_broken_anchors(html)) if lead_page else set())
+            html, chrome_repairs = apply_site_chrome(html, state.chrome, f"{slug}.html", lambda candidate: set(_chrome_findings(state.page, candidate, freedom)) | (set(find_broken_anchors(candidate)) if lead_page else set()) <= baseline)
             if chrome_repairs:
                 logger.info("Applied the lead page's site chrome: page=%s %s", slug, chrome_repairs)
         brief_logo = state.page.directives.logo if state.page.directives is not None else None
@@ -821,7 +822,8 @@ class IterationEngine:
         ledger_after = ledger_history(update_ledger(state.ledger, findings, iteration, inspection_findings), iteration, limit=None) if evaluation is not None else None
         floor_violations = collect_floor_violations(state.page, html, self._config.content.freedom, browser_result)
         saved_score = evaluation.overall_score if evaluation and not visual_check_failed else None
-        saved = output_manager.save_iteration(iteration=iteration, slug=slug, html=html, design_spec=design_spec, validation=validation, evaluation=evaluation, browser=browser_result, score=saved_score, repairs=state.repairs_stuck_reveal(saved_score, len(floor_violations), browser_result), blocked=state.reintroduces_stuck_reveal(saved_score, browser_result), path=route, refine_failed=refine_failed, adoptable=state.adopts(len(floor_violations), regressions), floor_violations=floor_violations, base_iteration=previous_result.iteration if previous_result is not None else None, reason=reason, hard_regression=state.hard_regression, fallback=fallback, feedback={"defect_history": history, "setback": state.setback, "spec_changes": spec_changes, "ledger_after": ledger_after} if route != "initial" else {"ledger_after": ledger_after})
+        blocked = state.reintroduces_stuck_reveal(saved_score, browser_result)
+        saved = output_manager.save_iteration(iteration=iteration, slug=slug, html=html, design_spec=design_spec, validation=validation, evaluation=evaluation, browser=browser_result, score=saved_score, repairs=state.repairs_stuck_reveal(saved_score, len(floor_violations), browser_result) or (not blocked and state.restores_source_links(html, saved_score, len(floor_violations), regressions)), blocked=blocked, path=route, refine_failed=refine_failed, adoptable=state.adopts(len(floor_violations), regressions), floor_violations=floor_violations, base_iteration=previous_result.iteration if previous_result is not None else None, reason=reason, hard_regression=state.hard_regression, fallback=fallback, feedback={"defect_history": history, "setback": state.setback, "spec_changes": spec_changes, "ledger_after": ledger_after} if route != "initial" else {"ledger_after": ledger_after})
         for role, source in (("designer", self._designer), ("generator", self._generator), ("refiner", self._refiner)):
             prompt = getattr(source, "last_prompt", None)
             if role in used_roles and isinstance(prompt, str):
@@ -876,6 +878,8 @@ class IterationEngine:
         if spec is None:
             return None
         lead.chrome = extract_site_chrome(source.html)
+        if lead.chrome is not None:
+            lead.chrome = replace(lead.chrome, file=f"{lead.page.slug}.html")
         lead.chrome_menu_broken = bool(find_unopenable_menu(getattr(source, "browser", None)))
         lead.design_system = {
             "source_page": f"{lead.page.slug}.html",
