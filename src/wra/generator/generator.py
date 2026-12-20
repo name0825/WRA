@@ -30,7 +30,7 @@ from .overflow_repair import repair_horizontal_overflow
 from .table_wrap_repair import repair_wide_tables
 from .script_repair import repair_script_mixing
 from .skiplink_repair import repair_protruding_skip_link
-from .style_check import find_missing_stylesheet
+from .style_check import find_missing_stylesheet, find_undefined_classes
 from .hangul_wrap import repair_hangul_heading_wrap
 from .squeeze_repair import repair_squeezed_text
 from .theme_repair import repair_overridden_root_theme
@@ -222,7 +222,7 @@ class HTMLGenerator:
                 if contrast_repairs:
                     logger.info("Repaired low contrast: %s", contrast_repairs)
                 validation = validate_html(html, features, content_freedom=self._content_freedom)
-                style_errors = find_missing_stylesheet(html) if validation.valid and attempt < self._recovery_policy.max_retries else []
+                style_errors = (find_missing_stylesheet(html) or find_undefined_classes(html)) if validation.valid and attempt < self._recovery_policy.max_retries else []
                 if validation.valid and not style_errors:
                     logger.info("HTML generation validated successfully: chars=%d", len(html))
                     return html

@@ -216,3 +216,13 @@ def test_an_invented_email_or_a_broken_anchor_fails_the_floor_of_created_pages_o
     assert any('anchor "#skills"' in finding for finding in collect_floor_violations(_page(tmp_path), anchor, "low"))
     assert not any("anchor" in finding for finding in collect_floor_violations(_page(tmp_path, created=False), anchor, "low"))
     assert len([finding for finding in _link_target_findings(_page(tmp_path, brief=brief), invented) if "invented email" in finding]) == 1
+
+
+def test_undefined_classes_fail_the_floor_of_created_pages_only(tmp_path: Path) -> None:
+    from wra.core.iteration import collect_floor_violations
+
+    names = ("container", "project-card", "btn", "btn-primary", "hero-title", "date-badge")
+    html = "<html><head><style>.other{margin:0}</style></head><body>" + "".join(f'<div class="{name}">x</div>' for name in names) + "</body></html>"
+
+    assert any("no CSS rule" in finding for finding in collect_floor_violations(_page(tmp_path, brief=""), html, "low"))
+    assert not any("no CSS rule" in finding for finding in collect_floor_violations(_page(tmp_path, created=False), html, "madmax"))

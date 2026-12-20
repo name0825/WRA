@@ -68,3 +68,100 @@ def find_missing_stylesheet(html: str) -> list[str]:
     if scan.tailwind_script and len(scan.utility_classes) >= _MIN_UTILITY_CLASSES:
         return []
     return ["generated page has no CSS of its own: no <style> rules, no stylesheet link, and no framework utility classes; write the complete stylesheet in a <style> block"]
+
+
+_TAILWIND_WORDS = frozenset({
+    "flex", "grid", "block", "inline", "inline-block", "inline-flex", "inline-grid", "hidden", "relative", "absolute", "fixed", "sticky", "static",
+    "italic", "not-italic", "underline", "overline", "line-through", "no-underline", "uppercase", "lowercase", "capitalize", "normal-case",
+    "transition", "transform", "antialiased", "subpixel-antialiased", "group", "peer", "grow", "shrink", "truncate", "sr-only", "not-sr-only",
+    "isolate", "visible", "invisible", "outline", "border", "rounded", "shadow", "ring", "blur",
+    "backdrop-blur", "flex-row", "flex-col", "flex-wrap", "flex-nowrap", "flex-1", "flex-auto", "flex-none", "pointer-events-none", "pointer-events-auto",
+})
+_TAILWIND_PREFIXES = (
+    "p", "px", "py", "pt", "pb", "pl", "pr", "ps", "pe", "m", "mx", "my", "mt", "mb", "ml", "mr", "ms", "me", "gap", "gap-x", "gap-y", "space-x", "space-y",
+    "w", "h", "size", "min-w", "max-w", "min-h", "max-h", "text", "bg", "border", "rounded", "font", "leading", "tracking", "items", "justify", "content",
+    "place", "self", "order", "basis", "grow", "shrink", "flex", "shadow", "opacity", "z", "top", "left", "right", "bottom", "start", "end", "inset", "col",
+    "row", "grid-cols", "grid-rows", "grid-flow", "auto-cols", "auto-rows", "object", "overflow", "overscroll", "ring", "outline", "divide", "list", "animate",
+    "duration", "ease", "delay", "transition", "scale", "rotate", "translate", "skew", "origin", "cursor", "select", "whitespace", "break", "line-clamp",
+    "aspect", "columns", "from", "via", "to", "fill", "stroke", "backdrop", "blur", "brightness", "contrast", "grayscale", "drop-shadow", "saturate",
+    "mix-blend", "accent", "caret", "decoration", "underline-offset", "indent", "align", "float", "clear", "box", "scroll", "snap", "touch", "will-change",
+    "appearance", "sr", "underline", "pointer-events",
+)
+_TAILWIND_RE = re.compile(rf"^(?:{'|'.join(re.escape(word) for word in _TAILWIND_WORDS)}|(?:{'|'.join(re.escape(prefix) for prefix in _TAILWIND_PREFIXES)})-[\w./\[\]%#()'\",:=&>*+!-]+)$")
+_HOOK_CLASS_RE = re.compile(r"^(?:active|js-.*|is-.*)$")
+_CSS_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
+_CSS_CLASS_RE = re.compile(r"\.((?:\\.|[\w-])+)")
+_CSS_UTILITY_RE = re.compile(r"@utility\s+([\w-]+)")
+_MIN_UNDEFINED_CLASSES = 5
+_UNDEFINED_SHARE = 0.8
+_LISTED_CLASSES = 6
+
+
+def _is_tailwind_utility(token: str) -> bool:
+    if ":" in token and not token.startswith(("[", ".")):
+        return True
+    return bool(_TAILWIND_RE.match(token.lstrip("!-")))
+
+
+class _ClassScan(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.linked_css = False
+        self.tailwind_script = False
+        self.used: set[str] = set()
+        self.style_text: list[str] = []
+        self._in_style = False
+        self._skipped = 0
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        values = dict(attrs)
+        if tag == "style":
+            self._in_style = True
+        elif tag == "link":
+            if "stylesheet" in (values.get("rel") or "").lower() and not _FONT_HREF_RE.search(values.get("href") or ""):
+                self.linked_css = True
+        elif tag == "script":
+            if _TAILWIND_SRC_RE.search(values.get("src") or ""):
+                self.tailwind_script = True
+            self._skipped += 1
+        elif tag == "svg":
+            self._skipped += 1
+        if not self._skipped:
+            self.used.update((values.get("class") or "").split())
+
+    def handle_data(self, data: str) -> None:
+        if self._in_style:
+            self.style_text.append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "style":
+            self._in_style = False
+        elif tag in ("script", "svg") and self._skipped:
+            self._skipped -= 1
+
+
+def find_undefined_classes(html: str) -> list[str]:
+    """Report a page whose classes name rules that no `<style>` block defines.
+
+    A page can carry inline styles or load the Tailwind script and still have
+    its layout classes (`container`, `project-card`) point at nothing. The
+    classes count as undefined only when they make up nearly all of the
+    semantic classes used and outnumber the utility classes the page really
+    has, so a utility-styled page with a few hook classes passes.
+    """
+    scan = _ClassScan()
+    scan.feed(html)
+    if scan.linked_css:
+        return []
+    css = _CSS_COMMENT_RE.sub("", "\n".join(scan.style_text))
+    defined = {re.sub(r"\\(.)", r"\1", name) for name in _CSS_CLASS_RE.findall(css)} | set(_CSS_UTILITY_RE.findall(css))
+    candidates = {token for token in scan.used if not _HOOK_CLASS_RE.match(token)}
+    utilities = {token for token in candidates if scan.tailwind_script and token != "container" and token not in defined and _is_tailwind_utility(token)}
+    if scan.tailwind_script and utilities and "container" in candidates:
+        utilities.add("container")
+    semantic = candidates - utilities
+    undefined = sorted(semantic - defined)
+    if len(undefined) < _MIN_UNDEFINED_CLASSES or len(undefined) < _UNDEFINED_SHARE * len(semantic) or len(undefined) <= len(utilities):
+        return []
+    listed = ", ".join(undefined[:_LISTED_CLASSES])
+    return [f"{len(undefined)} classes used on the page have no CSS rule ({listed}); write the CSS rules for them in a <style> block"]

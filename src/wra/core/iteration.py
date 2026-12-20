@@ -17,6 +17,7 @@ from wra.core.publication import recover_publication
 from wra.generator.generator import GeneratorContextError
 from wra.generator.logo_insert import insert_missing_logo
 from wra.generator.record_sync import sync_brief_records
+from wra.generator.style_check import find_undefined_classes
 from wra.designer.schema import DesignSpec
 from wra.validator.adherence import find_directive_deviations, find_unapplied_design_tokens
 from wra.validator.anchors import find_broken_anchors
@@ -397,7 +398,7 @@ def collect_floor_violations(page: PreparedPage, html: str, freedom: ContentFree
     if page.created and page.brief and page.is_entry and not coverage_is_enforced(freedom):
         violations += find_dropped_brief_facts(html, page.brief, limit=_FLOOR_BRIEF_FACT_LIMIT)
     if page.created:
-        violations += _link_target_findings(page, html) + find_broken_anchors(html) + find_unopenable_menu(browser_result)
+        violations += _link_target_findings(page, html) + find_broken_anchors(html) + find_unopenable_menu(browser_result) + find_undefined_classes(html)
     return violations + _directive_and_language_findings(page, html)
 
 
