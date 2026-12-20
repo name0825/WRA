@@ -208,19 +208,36 @@ def test_a_bullet_that_leads_with_a_date_gives_the_date_its_own_field(tmp_path: 
     by_id = {record.id: record.fields for section in discover(_write(tmp_path, "brief.md", text)).records for record in section.records}
 
     assert by_id["section1.0"] == {"date": "2021.11", "text": "제3회 청소년 ICT창업가 캠프 동상"}
-    assert by_id["section2.0"] == {"date": "2023.03", "영남대학교 정보통신공학과": "입학, 재학 중"}
+    assert by_id["section2.0"] == {"date": "2023.03", "title": "영남대학교 정보통신공학과", "text": "입학, 재학 중"}
     assert by_id["section3.0"] == {"기술": "C#, .NET 10, WPF"}
     assert by_id["section3.1"] == {"취급 품목": "절삭공구(인서트, 드릴)"}
 
 
 def test_a_date_label_is_not_split_and_a_stacked_bullet_keeps_its_list(tmp_path: Path) -> None:
-    text = "## 경력\n* date: 2021.03 행사\n* 2021.03 Python, Django, React\n* 기간: 2021.03 - 현재\n* 2020.03 ~ 현재 OO회사 개발팀\n"
+    text = "## 경력\n* date: 2021.03 행사\n* 2021.03 Python, Django, React\n* 기간: 2021.03 - 현재\n* 2020.03 ~ 현재 OO회사 개발팀\n* 기간: 2021.03 입사\n"
     by_id = {record.id: record.fields for section in discover(_write(tmp_path, "brief.md", text)).records for record in section.records}
 
     assert by_id["section1.0"] == {"date": "2021.03 행사"}
     assert by_id["section1.1"] == {"date": "2021.03", "items": ["Python", "Django", "React"]}
     assert by_id["section1.2"] == {"기간": "2021.03 - 현재"}
     assert by_id["section1.3"] == {"date": "2020.03 ~ 현재", "text": "OO회사 개발팀"}
+    assert by_id["section1.4"] == {"date": "2021.03", "기간": "입사"}
+
+
+@pytest.mark.parametrize(
+    ("bullet", "fields"),
+    [
+        ("입학: 2023.03 영남대학교", {"date": "2023.03", "입학": "영남대학교"}),
+        ("수상: 2022.10 동상", {"date": "2022.10", "수상": "동상"}),
+        ("근무 기간: 2021.03 입사", {"date": "2021.03", "근무 기간": "입사"}),
+        ("홈페이지: 2023.03 https://foo.com", {"date": "2023.03", "홈페이지": "https://foo.com"}),
+        ("에이콘: 2021.03 입사", {"date": "2021.03", "title": "에이콘", "text": "입사"}),
+    ],
+)
+def test_only_a_name_before_a_dated_value_becomes_a_title(tmp_path: Path, bullet: str, fields: dict) -> None:
+    records = discover(_write(tmp_path, "brief.md", f"## 경력\n* {bullet}\n")).records
+
+    assert records[0].records[0].fields == fields
 
 
 def test_a_multi_page_site_keeps_the_records_for_link_repair_only(tmp_path: Path) -> None:

@@ -172,6 +172,10 @@ def parse_brief_records(files) -> list[RecordSection]:
 
 _SENTENCE_END_RE = re.compile(r"[.!?。]\s*$|[.!?]\s")
 _MAX_LIST_PART = 24
+_CATEGORY_LABEL_RE = re.compile(
+    r"dates?|period|duration|.*(?:기간|날짜|일자|일시)|(?:입학|졸업|수료|입사|퇴사|재직|재학|수상|취득|참가|참여|발표|출시|출간|시작|종료|완료|개설|설립|창립)(?:일|연도|년도)?",
+    re.IGNORECASE,
+)
 
 
 def _split_commas(text: str) -> list[str]:
@@ -209,7 +213,11 @@ def _bullet_fields(item: str) -> dict[str, str | list[str]] | None:
             return {"text": item}
         value = labelled.group(1).strip()
         lead = split_leading_date(value) if key.lower() != "date" else None
-        return {"date": lead[0], key: lead[1]} if lead else {key: value}
+        if lead is None:
+            return {key: value}
+        if _CATEGORY_LABEL_RE.fullmatch(key) or re.match(r"https?://", lead[1], re.IGNORECASE):
+            return {"date": lead[0], key: lead[1]}
+        return {"date": lead[0], "title": key, "text": lead[1]}
     parts = _comma_list(item)
     return {"items": parts} if parts else {"text": item}
 

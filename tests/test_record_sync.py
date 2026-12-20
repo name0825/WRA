@@ -595,6 +595,98 @@ def test_the_rest_of_a_date_split_record_stays_verbatim_even_when_it_reads_like_
     assert sync_brief_records(reworded, undated, "madmax")[0] == reworded
 
 
+def test_a_school_name_shown_only_in_the_hero_is_restored_to_its_education_record(tmp_path: Path) -> None:
+    path = tmp_path / "brief.md"
+    path.write_text("## 학력\n* 영남대학교 정보통신공학과: 2023.03 입학, 재학 중\n", encoding="utf-8")
+    records = parse_brief_records([SimpleNamespace(kind="brief", relative="brief.md", path=path)])
+    page = _page('<p>영남대학교 정보통신공학과에 재학 중입니다.</p><section><h2>학력</h2><div data-wra-record="section1.0"><p data-wra-field="text">입학, 재학 중</p><p data-wra-field="date">2023.03</p></div></section>')
+
+    fixed, _ = sync_brief_records(page, records, "madmax")
+    assert "영남대학교 정보통신공학과" in extract_visible_text(fixed.split("<h2>학력</h2>")[1])
+    assert sync_brief_records(fixed, records, "madmax") == (fixed, [])
+
+
+@pytest.mark.parametrize("tag", ["section1", "section1.0"])
+def test_a_section_tagged_with_its_own_id_is_repaired_as_its_only_record(tag: str) -> None:
+    records = [RecordSection(id="section1", heading="학력", records=[BriefRecord(id="section1.0", fields={"date": "2023.03", "title": "영남대학교", "text": "입학, 재학 중"})])]
+    page = _page(f'<p>영남대학교에 재학 중입니다.</p><section data-wra-record="{tag}"><h2>학력</h2><div><p data-wra-field="text">입학, 재학 중</p><p data-wra-field="date">2023.03</p></div></section>')
+
+    fixed, _ = sync_brief_records(page, records, "madmax")
+    assert "<p>영남대학교에 재학 중입니다.</p>" in fixed
+    assert fixed.split("<h2>학력</h2>")[1].count("영남대학교") == 1
+    assert sync_brief_records(fixed, records, "madmax") == (fixed, [])
+
+
+def test_a_dated_record_is_not_attached_to_a_mention_outside_its_section() -> None:
+    records = [RecordSection(id="section1", heading="학력", records=[BriefRecord(id="section1.0", fields={"date": "2023.03", "title": "영남대학교", "text": "입학, 재학 중"})])]
+    hero = "<p>영남대학교에 다니는 개발자입니다.</p>"
+
+    fixed, _ = sync_brief_records(_page(f"{hero}<section><h2>학력</h2></section>"), records, "madmax")
+    assert hero in fixed
+    education = extract_visible_text(fixed.split("<h2>학력</h2>")[1])
+    assert all(value in education for value in ("2023.03", "영남대학교", "입학, 재학 중"))
+
+
+def test_a_section_tagged_record_split_over_two_columns_is_left_alone() -> None:
+    records = [RecordSection(id="section1", heading="학력", records=[BriefRecord(id="section1.0", fields={"date": "2023.03", "title": "영남대학교", "text": "입학, 재학 중"})])]
+    page = _page('<a data-wra-record="section1" href="#e">학력</a><section data-wra-record="section1" id="e"><h2>학력</h2><div><div><span data-wra-field="date">2023.03</span></div><div><h3>영남대학교</h3><p>입학, 재학 중</p></div></div></section>')
+
+    assert sync_brief_records(page, records, "madmax") == (page, [])
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        '<section><div class="head"><h2>경력</h2></div><ul><li><h3>에이콘 개발팀</h3></li></ul></section>',
+        '<section><h2 id="exp">경력</h2><ul><li><h3>에이콘 개발팀</h3></li></ul></section>',
+        "<section><h2>걸어온 길</h2><div><h3>에이콘 개발팀</h3><p>백엔드</p></div></section>",
+        "<section><h2>걸어온 길</h2><div><strong>에이콘 개발팀</strong><p>백엔드</p></div></section>",
+        '<section><div class="head"><span>02</span><h2>경력</h2><p>함께한 팀</p></div><ul><li><h3>에이콘 개발팀</h3></li></ul></section>',
+        '<div id="exp"></div><h2>경력</h2><div><h3>에이콘 개발팀</h3><p>백엔드</p></div>',
+        '<section><div class="head"><h2>경력</h2></div><div><strong>에이콘 개발팀</strong><p>백엔드</p></div></section>',
+    ],
+)
+def test_a_dated_entry_outside_the_matched_section_still_gets_its_date(body: str) -> None:
+    records = [RecordSection(id="exp", heading="경력", records=[BriefRecord(id="exp.0", fields={"title": "에이콘 개발팀", "date": "2021.03"})])]
+
+    fixed, _ = sync_brief_records(_page(body), records, "madmax")
+    assert fixed.count("에이콘 개발팀") == 1 and "2021.03" in fixed
+    assert sync_brief_records(fixed, records, "madmax") == (fixed, [])
+
+
+@pytest.mark.parametrize("hero", ["<h1>영남대학교 홍길동</h1><p>개발자</p>", "<ul><li>영남대학교</li></ul>"])
+@pytest.mark.parametrize("entry", ["<p>2023.03 입학, 재학 중</p>", ""])
+def test_a_hero_heading_or_list_naming_the_school_is_not_its_education_record(hero: str, entry: str) -> None:
+    records = [RecordSection(id="section1", heading="학력", records=[BriefRecord(id="section1.0", fields={"date": "2023.03", "title": "영남대학교", "text": "입학, 재학 중"})])]
+
+    fixed, _ = sync_brief_records(_page(f'<section class="hero">{hero}</section><section><h2>학력</h2>{entry}</section>'), records, "madmax")
+    education = extract_visible_text(fixed.split("<h2>학력</h2>")[1])
+    assert hero in fixed
+    assert all(education.count(value) == 1 for value in ("2023.03", "영남대학교", "입학, 재학 중"))
+    assert sync_brief_records(fixed, records, "madmax") == (fixed, [])
+
+
+def test_an_entry_with_the_date_wins_over_a_hero_naming_the_school_when_the_heading_is_renamed() -> None:
+    records = [RecordSection(id="section1", heading="학력", records=[BriefRecord(id="section1.0", fields={"date": "2023.03", "title": "영남대학교", "text": "입학, 재학 중"})])]
+    hero = '<section class="hero"><h1>영남대학교 홍길동</h1><p>개발자</p></section>'
+
+    fixed, _ = sync_brief_records(_page(f"{hero}<section><h2>배움</h2><p>2023.03 입학, 재학 중</p></section>"), records, "madmax")
+    assert hero in fixed
+    assert "영남대학교" in fixed.split("<h2>배움</h2>")[1]
+
+
+def test_records_sharing_a_title_are_told_apart_by_date_and_text() -> None:
+    entries = [("2021.05", "정보처리기능사"), ("2023.06", "정보처리기사")]
+    records = [RecordSection(id="s", heading="자격", records=[BriefRecord(id=f"s.{index}", fields={"date": date, "title": "자격증", "text": text}) for index, (date, text) in enumerate(entries)])]
+
+    fixed, _ = sync_brief_records(_page("<section><h2>자격</h2><ul><li>2023.06 자격증 정보처리기사</li></ul></section>"), records, "madmax")
+    items = [extract_visible_text(item) for item in re.findall(r"<li.*?</li>", fixed)]
+    assert len(items) == 2 and not any("2021.05" in item and "2023.06" in item for item in items)
+
+    untitled, _ = sync_brief_records(_page("<section><h2>자격</h2><ul><li>2021.05 정보처리기능사</li><li>2023.06 정보처리기사</li></ul></section>"), records, "madmax")
+    assert untitled.count("<li") == 2 and untitled.count("2021.05") == 1 and untitled.count("2023.06") == 1
+
+
 def test_a_record_with_a_date_and_a_list_is_injected_once_and_the_sync_is_idempotent() -> None:
     records = [RecordSection(id="exp", heading="경력", records=[BriefRecord(id="exp.0", fields={"date": "2021.03", "items": ["Python", "Django", "React"]})])]
     page = _page("<section><h2>경력</h2></section>")

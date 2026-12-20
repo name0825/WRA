@@ -356,12 +356,61 @@ def _section_styles(doc: _Doc, section: RecordSection, skip: str) -> dict[str, _
     return styles
 
 
-def _locate(doc: _Doc, record: BriefRecord, freedom: ContentFreedom) -> _Node | None:
-    anchor = next((_squash(value) for key in _ANCHOR_KEYS for value in [record.fields.get(key)] if isinstance(value, str) and _squash(value)), None)
+def _section_item(doc: _Doc, section: RecordSection) -> _Node | None:
+    """The element holding a section's only record when the page tagged it with the section id."""
+    if len(section.records) != 1:
+        return None
+    for node in doc.tagged(RECORD_ATTR).get(section.id, []):
+        if node.tag != "a" and not any(other.tag in _CHROME for other in [node, *node.ancestors()]):
+            return node
+    return None
+
+
+def _field_row(node: _Node, fields: dict[str, _Node]) -> _Node:
+    parent = next((field.parent for field in fields.values()), node)
+    return parent if all(parent.start <= field.start and field.end <= parent.end for field in fields.values()) else node
+
+
+def _names(doc: _Doc, node: _Node, anchor: str) -> bool:
+    """Whether the element is an entry for the anchor rather than prose that mentions it."""
+    if node.tag in _SELF_SUFFICIENT:
+        return True
+    for other in node.descendants():
+        text = _squash(extract_visible_text(doc.inner(other)))
+        if text == anchor or (anchor in text and (other.tag in _HEADINGS or FIELD_ATTR in other.attrs)):
+            return True
+    return False
+
+
+def _home(doc: _Doc, section: RecordSection) -> _Node | None:
+    """The section's element, or the one around it when the match is only a heading wrapper or an anchor target."""
+    node = _find_section(doc, section)
+    if node is None:
+        return None
+    enclosing = next((other for other in [node, *node.ancestors()] if other.tag in ("section", "article")), None)
+    if enclosing is not None:
+        return enclosing
+    while node is not None and _squash(extract_visible_text(doc.inner(node))) in ("", _squash(section.heading)):
+        node = node.parent
+    return None if node is None or node.tag in ("#root", "html", "body", "main") else node
+
+
+def _locate(doc: _Doc, section: RecordSection, record: BriefRecord, freedom: ContentFreedom) -> _Node | None:
+    node = _locate_by(doc, section, record, freedom, _ANCHOR_KEYS, needs_date=True)
+    if node is None and all(isinstance(record.fields.get(key), str) for key in ("date", "title", "text")):
+        node = _locate_by(doc, section, record, freedom, ("text",), needs_date=True)
+    return node or _locate_by(doc, section, record, freedom, _ANCHOR_KEYS)
+
+
+def _locate_by(doc: _Doc, section: RecordSection, record: BriefRecord, freedom: ContentFreedom, keys: tuple[str, ...], needs_date: bool = False) -> _Node | None:
+    anchor = next((_squash(value) for key in keys for value in [record.fields.get(key)] if isinstance(value, str) and _squash(value)), None)
     if anchor is None:
         return None
     scope = doc.main() or doc.root
     facts = [(key, value) for key, value in record.fields.items() if isinstance(value, str) and _is_fact(key, value) and not _is_prose(key, value, freedom, "date" in record.fields)]
+    date = record.fields.get("date")
+    home = _home(doc, section) if isinstance(date, str) else None
+    others = [value for _, value in facts if value != date and _squash(value) != anchor]
     best: tuple[int, int, _Node] | None = None
     for node in scope.descendants():
         if node.tag not in _CONTAINERS or RECORD_ATTR in node.attrs:
@@ -374,6 +423,11 @@ def _locate(doc: _Doc, record: BriefRecord, freedom: ContentFreedom) -> _Node | 
         view = _view(fragment)
         if anchor not in view.squashed or (view.squashed == anchor and node.tag not in _SELF_SUFFICIENT):
             continue
+        if isinstance(date, str) and not _present(date, view):
+            if needs_date or (others and date_keys(view.visible) and not any(_present(value, view) for value in others)):
+                continue
+            if not (_names(doc, node, anchor) if home is None else home.start <= node.start and node.end <= home.end):
+                continue
         score = sum(1 for _, value in facts if _present(value, view))
         candidate = (-score, node.end - node.start, node)
         if best is None or candidate[:2] < best[:2]:
@@ -446,12 +500,16 @@ def _sync_record(html: str, section: RecordSection, record: BriefRecord, freedom
     doc = _Doc(html)
     tagged = doc.tagged(RECORD_ATTR).get(record.id, [])
     node = tagged[0] if tagged else None
+    by_section = node is None
+    if node is None:
+        node = _section_item(doc, section)
     located = node
     if node is None:
-        node = _locate(doc, record, freedom)
+        node = _locate(doc, section, record, freedom)
         if node is None:
             return _inject(doc, section, record, freedom, repairs)
     fields = doc.fields_of(node)
+    row = _field_row(node, fields) if by_section and located is not None else node
     overwrites = {
         key: _overwrite(doc, fields[key], value)
         for key, value in record.fields.items()
@@ -501,10 +559,10 @@ def _sync_record(html: str, section: RecordSection, record: BriefRecord, freedom
             separator = "" if anchor is not element else " "
             edits.append((anchor.end, anchor.end, "".join(f"{separator}{sibling}" for sibling in siblings)))
         else:
-            tail.append(_field_markup(key, missing if is_list else [missing[0]], is_list, styles.get(key), node.tag))
+            tail.append(_field_markup(key, missing if is_list else [missing[0]], is_list, styles.get(key), row.tag))
         notes.append(f"{prefix}: appended {record.id}.{key}")
     if tail:
-        edits.append((node.close_start, node.close_start, "".join(tail)))
+        edits.append((row.close_start, row.close_start, "".join(tail)))
     if not edits:
         return html
     if located is None:
