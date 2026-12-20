@@ -74,6 +74,46 @@ def test_footer_link_is_not_judged_under_the_last_project_heading() -> None:
     assert find_mislabeled_links(html, BRIEF) == []
 
 
+def _meta_first_cards(dmw: str, wra: str) -> str:
+    return (
+        f'<main><article><div class="meta"><a href="{dmw}">저장소</a></div><div><h3>DMW</h3><p>설명</p></div></article>'
+        f'<article><div class="meta"><a href="{wra}">저장소</a></div><div><h3>WRA</h3><p>설명</p></div></article></main>'
+    )
+
+
+def test_link_before_its_cards_heading_belongs_to_that_card() -> None:
+    html = _meta_first_cards("https://github.com/name0825/dmw", "https://github.com/name0825/WRA")
+
+    assert find_mislabeled_links(html, BRIEF) == []
+
+
+def test_swapped_links_before_the_cards_heading_name_the_right_card() -> None:
+    html = _meta_first_cards("https://github.com/name0825/WRA", "https://github.com/name0825/dmw")
+
+    findings = find_mislabeled_links(html, BRIEF)
+
+    assert len(findings) == 2
+    assert 'under "DMW"' in findings[0] and 'for "WRA"' in findings[0]
+    assert 'under "WRA"' in findings[1] and 'for "DMW"' in findings[1]
+
+
+def test_flat_layout_keeps_the_preceding_heading() -> None:
+    right = '<h3>DMW</h3><p>x</p><a href="https://github.com/name0825/dmw">저장소</a><h3>WRA</h3><p>x</p><a href="https://github.com/name0825/WRA">저장소</a>'
+    swapped = '<h3>DMW</h3><p>x</p><a href="https://github.com/name0825/WRA">저장소</a><h3>WRA</h3><p>x</p><a href="https://github.com/name0825/dmw">저장소</a>'
+
+    assert find_mislabeled_links(right, BRIEF) == []
+    assert len(find_mislabeled_links(swapped, BRIEF)) == 2
+
+
+def test_container_holding_several_projects_falls_back_to_the_preceding_heading() -> None:
+    html = '<section><h3>DMW</h3><div><a href="https://github.com/name0825/WRA">저장소</a></div><h3>WRA</h3></section>'
+
+    findings = find_mislabeled_links(html, BRIEF)
+
+    assert len(findings) == 1
+    assert 'under "DMW"' in findings[0]
+
+
 def test_other_hosts_neutral_labels_and_fragments_pass() -> None:
     html = (
         '<a href="https://example.com/a/b">프로필</a>'
@@ -251,3 +291,31 @@ def test_account_repositories_url_is_recognised():
     assert not is_account_repositories_url("https://github.com/name0825")
     assert not is_account_repositories_url("https://github.com/name0825/dmw?tab=repositories")
     assert not is_account_repositories_url("https://example.com/name0825?tab=repositories")
+
+
+def test_a_card_whose_heading_names_no_brief_item_does_not_borrow_a_wider_heading() -> None:
+    html = (
+        '<main><section><article><h3>DMW</h3><a href="https://github.com/name0825/dmw">저장소</a></article>'
+        '<article><h3>웹 리디자이너</h3><a href="https://github.com/name0825/WRA">저장소</a></article></section></main>'
+    )
+
+    assert find_mislabeled_links(html, BRIEF) == []
+
+
+def test_a_section_with_its_own_heading_does_not_borrow_a_wider_projects_heading() -> None:
+    html = (
+        '<div id="app"><section><h3>DMW</h3><a href="https://github.com/name0825/dmw">저장소</a></section>'
+        '<section><h2>연락처</h2><a href="https://github.com/name0825/WRA">저장소</a></section></div>'
+    )
+
+    assert find_mislabeled_links(html, BRIEF) == []
+
+
+def test_flat_cards_under_one_section_keep_the_preceding_heading_when_a_heading_names_no_item() -> None:
+    for other in ("<h3>웹 리디자이너</h3>", "<h4>링크</h4>"):
+        html = (
+            '<section><h2>프로젝트</h2><h3>DMW</h3><a href="https://github.com/name0825/dmw">저장소</a>'
+            f'{other}<a href="https://github.com/name0825/WRA">저장소</a></section>'
+        )
+
+        assert find_mislabeled_links(html, BRIEF) == []

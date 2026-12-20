@@ -8,6 +8,7 @@ from wra.validator.brief_facts import _EMAIL_RE, _HEADING_RE, _URL_RE, _squash, 
 _CODE_HOSTS = frozenset({"github.com", "gitlab.com", "bitbucket.org"})
 _HEADING_TAGS = frozenset({"h1", "h2", "h3", "h4", "h5", "h6"})
 _LANDMARK_TAGS = frozenset({"footer", "nav", "header", "aside"})
+_PAGE_TAGS = frozenset({"html", "body", "main"})
 _VOID_TAGS = frozenset({"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"})
 _NON_REPOSITORY_ROOTS = frozenset({"orgs", "sponsors"})
 _PROFILE_WORDS_RE = re.compile(r"프로필|(?<![a-z])profile(?![a-z])")
@@ -33,7 +34,8 @@ class _LinkParser(HTMLParser):
         self.anchors: list[tuple[str | None, bool, str, str, bool, dict[str, str | None], list[dict[str, str | None]]]] = []
         self.nested: list[tuple[str, str]] = []
         self._open: list[list] = []
-        self._elements: list[tuple[str, dict[str, str | None]]] = []
+        self._elements: list[tuple[str, dict[str, str | None], list[str]]] = []
+        self.scopes: list[list[tuple[list[str], int]]] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         attr_dict = dict(attrs)
@@ -43,16 +45,24 @@ class _LinkParser(HTMLParser):
         elif tag in _LANDMARK_TAGS:
             self._heading = ""
         elif tag == "a" and attr_dict.get("href"):
-            self._link = [attr_dict["href"].strip(), self._heading, labels, []]
+            self._link = [attr_dict["href"].strip(), self._heading, labels, [], []]
         if tag == "a":
             if self._open:
                 outer = self._open.pop()
                 self.nested.append((attr_dict.get("href") or "", outer[0] or ""))
                 self.anchors.append((outer[0], outer[1], "".join(outer[3]), outer[2], outer[4], outer[5], outer[6]))
             interactive = bool(_INTERACTIVE_ATTRIBUTES.intersection(attr_dict)) or attr_dict.get("role") == "button"
-            self._open.append([attr_dict.get("href") if "href" in attr_dict else None, "data-wra-field" in attr_dict, labels, [], interactive, attr_dict, [attributes for _, attributes in self._elements]])
+            self._open.append([attr_dict.get("href") if "href" in attr_dict else None, "data-wra-field" in attr_dict, labels, [], interactive, attr_dict, [attributes for _, attributes, _ in self._elements]])
         if tag not in _VOID_TAGS:
-            self._elements.append((tag, attr_dict))
+            self._elements.append((tag, attr_dict, []))
+            if tag == "a" and attr_dict.get("href") and self._link is not None:
+                scope = []
+                for name, _, headings in reversed(self._elements):
+                    if name not in _PAGE_TAGS:
+                        scope.append((headings, len(headings)))
+                    if name in _LANDMARK_TAGS:
+                        break
+                self._link[4] = scope
 
     def handle_data(self, data: str) -> None:
         if self._heading_parts is not None:
@@ -68,9 +78,13 @@ class _LinkParser(HTMLParser):
             self._heading_parts = None
             if self._link is not None:
                 self._link[1] = self._heading
+            if self._heading:
+                for _, _, headings in self._elements:
+                    headings.append(self._heading)
         elif tag == "a" and self._link is not None:
-            href, heading, labels, parts = self._link
+            href, heading, labels, parts, scope = self._link
             self.links.append((href, heading, "".join(parts), labels))
+            self.scopes.append(scope)
             self._link = None
         if tag == "a" and self._open:
             href, field, labels, parts, interactive, attributes, ancestors = self._open.pop()
@@ -153,14 +167,26 @@ def _same_name(left: str, right: str) -> bool:
     return bool(left) and bool(right) and (left in right or right in left)
 
 
+def _owning_heading(scope: list[tuple[list[str], int]], items: set[str]) -> str | None:
+    for headings, before in scope:
+        if headings:
+            if before:
+                return None
+            named = [(heading, {item for item in items if _same_name(heading, item)}) for heading in headings]
+            named = [(heading, matched) for heading, matched in named if matched]
+            return named[0][0] if named and len(set().union(*(matched for _, matched in named))) == 1 else None
+    return None
+
+
 def find_mislabeled_links(html: str, brief: str = "") -> list[str]:
     """Report links whose visible label names a different kind of destination than the URL they open."""
     parser = _LinkParser()
     parser.feed(html)
     sections = _brief_item_sections(brief) if brief else {}
+    items = set(sections.values())
 
     findings: list[str] = []
-    for href, heading, text, attributes in parser.links:
+    for (href, heading, text, attributes), scope in zip(parser.links, parser.scopes):
         kind = _destination_kind(href)
         wanted = _label_kind(f"{text} {attributes}")
         if kind is not None and wanted is not None and kind != wanted:
@@ -168,7 +194,10 @@ def find_mislabeled_links(html: str, brief: str = "") -> list[str]:
             findings.append(f'link label does not match its destination: "{shown}" links to {href} (a {kind} URL)')
             continue
         own = sections.get(_url_key(href))
-        if own is None or _same_name(heading, own):
+        if own is None:
+            continue
+        heading = _owning_heading(scope, items) or heading
+        if _same_name(heading, own):
             continue
         if any(other != own and _same_name(heading, other) for other in sections.values()):
             findings.append(f'link sits under "{heading}" but points to {href}, which the brief gives for "{own}"')
