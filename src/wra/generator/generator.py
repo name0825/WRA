@@ -321,7 +321,7 @@ class HTMLGenerator:
         return (
             "Brief facts the previous page dropped, restore every one verbatim in the section it belongs to "
             "(a dated entry in its timeline, a link in its project or contact block, an item in its list), "
-            "using the wording of its source_line; an entry with restore_as is a link, restore it as that anchor with a working href, not as plain text:\n"
+            "using the wording of its source_line; an entry with restore_as is a link, restore it as that anchor with a working href, not as plain text; an entry with a section belongs under that heading, add it there even if the same words already appear elsewhere on the page (leave the other place as it is):\n"
             f"{json.dumps(facts, ensure_ascii=False, separators=COMPACT_JSON)}\n\n"
         )
 
@@ -331,7 +331,7 @@ class HTMLGenerator:
             return ""
         return (
             "Earlier rejected attempts at this page dropped these brief facts, so every one must appear verbatim in the section it belongs to "
-            "(keep it if the page already has it), using the wording of its source_line; an entry with restore_as is a link, give it as that anchor with a working href:\n"
+            "(keep it if the page already has it), using the wording of its source_line; an entry with restore_as is a link, give it as that anchor with a working href; an entry with a section belongs under that heading, add it there even if the same words already appear elsewhere on the page (leave the other place as it is):\n"
             f"{json.dumps(facts, ensure_ascii=False, separators=COMPACT_JSON)}\n\n"
         )
 

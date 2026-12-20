@@ -16,6 +16,9 @@ ANIMATION_CAP_MS = 1200
 BUDGET_S = 4.0
 KEYBOARD_RESERVE_S = 1.0
 DESKTOP_WIDTH = 1280
+MIN_NAV_SECTIONS = 4
+MIN_NAV_SCREENS = 3
+MIN_SECTION_LINKS = 3
 
 _VISIBILITY_HELPERS = r"""
   const VW = innerWidth, VH = innerHeight;
@@ -47,9 +50,23 @@ _VISIBILITY_HELPERS = r"""
   const HOME = /^(#|#top|\/|index\.html)$/;
 """
 
+_TOGGLE_HELPERS = r"""
+  const floating = (el) => { for (let e = el; e && e !== document.documentElement; e = e.parentElement) { const p = getComputedStyle(e).position; if (p === 'fixed' || p === 'sticky') return true; } return false; };
+  const maybeToggle = (el) => {
+    if (!shown(el)) return false;
+    if (el.hasAttribute('aria-expanded') || el.hasAttribute('aria-controls')) return true;
+    const role = el.getAttribute('role');
+    if (!(el.hasAttribute('onclick') || ['BUTTON', 'SUMMARY', 'LABEL'].includes(el.tagName) || role === 'button')) return false;
+    if (el.closest('header,nav,[role=navigation],[class*=header],[class*=nav],[id*=header],[id*=nav]') || floating(el)) return true;
+    if (/menu|메뉴|nav|☰|≡/i.test(norm(el.textContent) + ' ' + (el.getAttribute('aria-label') || '') + ' ' + (el.getAttribute('title') || '') + ' ' + (el.className && el.className.toString ? el.className.toString() : '') + ' ' + el.id)) return true;
+    return el.tagName === 'LABEL' && !!el.control && el.control.type === 'checkbox';
+  };
+"""
+
 DETECT_SCRIPT = (
     "() => {"
     + _VISIBILITY_HELPERS
+    + _TOGGLE_HELPERS
     + r"""
   function selectorFor(el) {
     const tag = el.tagName.toLowerCase();
@@ -131,20 +148,44 @@ DETECT_SCRIPT = (
   if (!links.length) links = pool;
   links.forEach((a, i) => a.setAttribute('data-wra-link', i));
   const real = links.filter(a => !HOME.test(a.getAttribute('href')));
-  const floating = (el) => { for (let e = el; e && e !== document.documentElement; e = e.parentElement) { const p = getComputedStyle(e).position; if (p === 'fixed' || p === 'sticky') return true; } return false; };
-  const maybeToggle = (el) => {
-    if (!shown(el)) return false;
-    if (el.hasAttribute('aria-expanded') || el.hasAttribute('aria-controls')) return true;
-    const role = el.getAttribute('role');
-    if (!(el.hasAttribute('onclick') || ['BUTTON', 'SUMMARY', 'LABEL'].includes(el.tagName) || role === 'button')) return false;
-    if (el.closest('header,nav,[role=navigation],[class*=header],[class*=nav],[id*=header],[id*=nav]') || floating(el)) return true;
-    if (/menu|메뉴|nav|☰|≡/i.test(norm(el.textContent) + ' ' + (el.getAttribute('aria-label') || '') + ' ' + (el.getAttribute('title') || '') + ' ' + (el.className && el.className.toString ? el.className.toString() : '') + ' ' + el.id)) return true;
-    return el.tagName === 'LABEL' && !!el.control && el.control.type === 'checkbox';
-  };
   const hrefs = new Set(real.map(a => a.getAttribute('href')));
   const elsewhere = new Set([...document.querySelectorAll('a[href]')].filter(a => !a.closest('footer') && !links.includes(a) && hrefs.has(a.getAttribute('href')) && shown(a)).map(a => a.getAttribute('href')));
   const control = !toggle && ([...document.querySelectorAll('button,[role=button],summary,label,[aria-expanded],[aria-controls],[onclick]')].some(maybeToggle) || elsewhere.size * 2 > hrefs.size);
   return {links: links.length, real: real.length, visible: links.filter(inView).length, shown: real.filter(shown).length, control, toggle: toggle ? selectorFor(toggle) : null, aria: toggle ? toggle.getAttribute('aria-expanded') : null};
+}"""
+)
+
+MISSING_NAV_SCRIPT = (
+    "() => {"
+    + _VISIBILITY_HELPERS
+    + _TOGGLE_HELPERS
+    + r"""
+  const NOT_MENU = /위로|to-?top|back-?to-?top|scroll-?top|theme|dark-?mode|light-?mode|테마/i;
+  const sections = [...document.querySelectorAll('h2')].filter(h => h.checkVisibility() && h.getBoundingClientRect().height > 0).length;
+  const allSections = document.querySelectorAll('h2').length;
+  const targets = new Set();
+  document.querySelectorAll('a[href^="#"]').forEach(a => {
+    const href = a.getAttribute('href');
+    if (href === '#' || href === '#top') return;
+    let id = href.slice(1);
+    try { id = decodeURIComponent(id); } catch (e) {}
+    const target = document.getElementById(id);
+    const inside = target ? target.querySelectorAll('h2').length : 0;
+    if (inside >= 2 && inside * 2 > allSections) return;
+    targets.add(href);
+  });
+  const pages = new Set();
+  document.querySelectorAll('a[href]').forEach(a => {
+    const href = (a.getAttribute('href') || '').trim();
+    if (href && !href.startsWith('#') && !href.startsWith('//') && !/^[a-z][a-z0-9+.-]*:/i.test(href)) pages.add(href);
+  });
+  const describe = (el) => [el.textContent, el.getAttribute('aria-label'), el.getAttribute('title'), el.className && el.className.toString ? el.className.toString() : '', el.id].join(' ');
+  const pointer = [...document.querySelectorAll('li,span')].filter(el => shown(el) && getComputedStyle(el).cursor === 'pointer' && !(el.parentElement && getComputedStyle(el.parentElement).cursor === 'pointer') && !el.closest('a,button'));
+  const control = [...document.querySelectorAll('button,[role=button],summary,label,[aria-expanded],[aria-controls],[onclick]')].some(el => maybeToggle(el) && !NOT_MENU.test(describe(el)))
+    || [...document.querySelectorAll('select')].some(shown)
+    || [...document.querySelectorAll('button,[role=button],[role=tab]')].filter(el => shown(el) && !NOT_MENU.test(describe(el))).length >= 3
+    || pointer.filter(el => !pointer.some(o => o !== el && o.contains(el))).length >= 3;
+  return {height: document.documentElement.scrollHeight, sections, targets: targets.size, pages: pages.size, control};
 }"""
 )
 
@@ -252,6 +293,15 @@ def _hidden_nav_probe(page, found: dict[str, Any], viewport: dict[str, int]) -> 
     return MobileMenuProbe(toggle=None, width=viewport["width"], opened=False, keyboard_opened=False, reason="the navigation links are hidden and the page has no menu button")
 
 
+def _missing_nav_probe(page, viewport: dict[str, int]) -> MobileMenuProbe | None:
+    found: dict[str, Any] = page.evaluate(MISSING_NAV_SCRIPT)
+    if found["sections"] < MIN_NAV_SECTIONS or found["height"] < MIN_NAV_SCREENS * viewport["height"]:
+        return None
+    if found["targets"] >= MIN_SECTION_LINKS or found["pages"] or found["control"]:
+        return None
+    return MobileMenuProbe(toggle=None, width=viewport["width"], opened=False, keyboard_opened=False, nav_missing=True, sections=found["sections"], reason="the page has no navigation links and no menu button")
+
+
 def probe_mobile_menu(browser, page_url: str, allowed_root: Path, timeout_ms: int, viewport: dict[str, int]) -> MobileMenuProbe | None:
     context = None
     try:
@@ -265,6 +315,8 @@ def probe_mobile_menu(browser, page_url: str, allowed_root: Path, timeout_ms: in
         links = found["links"]
         if links and not found["toggle"]:
             return _hidden_nav_probe(page, found, viewport)
+        if not links and not found["toggle"]:
+            return _missing_nav_probe(page, viewport)
         if not links or found["visible"] * 2 >= links:
             return None
         is_open = lambda state: state["visible"] * 2 >= links

@@ -31,6 +31,7 @@ JS_DISABLED_CONTENT_PREFIX = "Hidden without JavaScript:"
 MOBILE_MENU_PREFIX = "Mobile menu:"
 _NO_TOGGLE_PROBLEM = "the navigation links are hidden at {width}px and the page has no menu button"
 _NO_TOGGLE_FIX = "Add a toggle button that shows/hides the nav (keep aria-expanded in sync and make it work with Enter), or keep the links visible on mobile."
+_NAV_MISSING_FINDING = "{prefix} the page has {sections} sections but no navigation links or menu button. Add a `<header>` with a `<nav>` that links to the page's main sections by their existing ids, visible on desktop, and on mobile either visible or behind a toggle button that keeps aria-expanded in sync and works with Enter."
 _JS_OFF_HIDDEN_MIN_CHARS = 200
 _JS_OFF_HIDDEN_MIN_RATIO = 0.4
 WIDE_TEXT_WIDTH_PREFIX = "Narrow text column:"
@@ -491,13 +492,17 @@ def find_overwide_content_defects(browser_result: BrowserEvaluationResult | None
     return [f"{OVERWIDE_CONTENT_PREFIX} at a {_WIDE_TEXT_VIEWPORT_WIDTH}px-wide viewport {count} section content column(s) exceed the 1760px container cap.{limited_by} Remove that override so the shared container (at most 1440px, or 1760px for a wide information-dense container) sizes the element; keep full-bleed only for backgrounds."]
 
 
-def find_refinable_browser_defects(browser_result: BrowserEvaluationResult | None) -> list[str]:
+def find_refinable_browser_defects(browser_result: BrowserEvaluationResult | None, *, report_missing_nav: bool = True) -> list[str]:
     if browser_result is None or not browser_result.enabled:
         return []
     findings: list[str] = []
     menu = browser_result.mobile_menu
     if menu is not None:
-        if menu.toggle is None:
+        if menu.nav_missing:
+            if report_missing_nav:
+                findings.append(_NAV_MISSING_FINDING.format(prefix=MOBILE_MENU_PREFIX, sections=menu.sections))
+            problem = None
+        elif menu.toggle is None:
             findings.append(f"{MOBILE_MENU_PREFIX} {_NO_TOGGLE_PROBLEM.format(width=menu.width)}. {_NO_TOGGLE_FIX}")
             problem = None
         elif not menu.opened:
@@ -531,6 +536,8 @@ def find_unopenable_menu(browser_result: BrowserEvaluationResult | None) -> list
     menu = browser_result.mobile_menu
     if menu is None or menu.opened or menu.keyboard_opened is not False:
         return []
+    if menu.nav_missing:
+        return [_NAV_MISSING_FINDING.format(prefix=MOBILE_MENU_PREFIX, sections=menu.sections)]
     if menu.toggle is None:
         return [f"{MOBILE_MENU_PREFIX} {_NO_TOGGLE_PROBLEM.format(width=menu.width)}. {_NO_TOGGLE_FIX}"]
     return [f"{MOBILE_MENU_PREFIX} tapping `{menu.toggle}` does not show the navigation links at {menu.width}px ({menu.reason})"]

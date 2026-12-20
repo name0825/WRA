@@ -142,6 +142,8 @@ class MobileMenuProbe(BaseModel):
     keyboard_opened: bool | None = None
     aria_mismatch: bool | None = None
     reason: str | None = None
+    nav_missing: bool = False
+    sections: int | None = None
 
 
 class BrowserEvaluationResult(BaseModel):

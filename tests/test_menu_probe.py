@@ -333,3 +333,108 @@ def test_an_anchor_hamburger_is_still_the_toggle(tmp_path: Path) -> None:
     assert probe is not None
     assert "nav-toggle" in probe.toggle
     assert probe.opened is True
+
+
+def _sections(count: int = 5, height: int = 700, style: str = "") -> str:
+    return "".join(f'<section id="s{i}" style="{style}"><h2>Section {i}</h2><p>Text</p><div style="height:{height}px"></div></section>' for i in range(count))
+
+
+def _long_page(before: str = "", after: str = "", count: int = 5, height: int = 700, style: str = "", css: str = "") -> str:
+    return _page(css, f'<a class="skip" href="#main">Skip to content</a>{before}<main id="main"><h1>Brand</h1><a href="#s1">Start</a>{_sections(count, height, style)}</main>{after}')
+
+
+SECTION_LINKS = "".join(f'<a href="#s{i}">Link {i}</a>' for i in range(3))
+NAV_MISSING_PAGE = _long_page()
+
+
+def test_a_long_page_with_sections_but_no_navigation_is_reported(tmp_path: Path) -> None:
+    probe = _probe(NAV_MISSING_PAGE, tmp_path)
+
+    assert probe is not None
+    assert probe.nav_missing is True
+    assert probe.sections == 5
+    assert probe.toggle is None and probe.width == 390 and probe.opened is False and probe.keyboard_opened is False
+    refinable = find_refinable_browser_defects(_result(probe))
+    unopenable = find_unopenable_menu(_result(probe))
+    assert refinable == unopenable
+    assert len(refinable) == 1
+    assert refinable[0].startswith(MOBILE_MENU_PREFIX)
+    assert "5 sections" in refinable[0]
+    assert "<nav>" in refinable[0] and "aria-expanded" in refinable[0] and "Enter" in refinable[0]
+
+
+def test_reveal_hidden_sections_still_count_as_sections(tmp_path: Path) -> None:
+    probe = _probe(_long_page(style="opacity:0"), tmp_path)
+
+    assert probe is not None and probe.nav_missing is True and probe.sections == 5
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        _long_page(height=100),
+        _long_page(count=3, height=1200),
+        _long_page(before=f"<div>{SECTION_LINKS}</div>"),
+        _long_page(after=f"<footer>{SECTION_LINKS}</footer>"),
+        _long_page(before='<div><a href="projects.html">Projects</a></div>'),
+        _long_page(before='<header><button aria-label="Menu" aria-expanded="false">&#9776;</button></header>'),
+    ],
+    ids=["short", "few-sections", "links-in-div", "footer-links", "page-link", "menu-button"],
+)
+def test_a_page_with_some_way_to_navigate_is_not_reported_as_missing_navigation(tmp_path: Path, page: str) -> None:
+    probe = _probe(page, tmp_path)
+
+    assert probe is None or probe.nav_missing is False
+
+
+@pytest.mark.parametrize(
+    "extra",
+    ['<button class="back-to-top" style="position:fixed;bottom:8px;right:8px">Up</button>', '<button aria-label="Toggle theme" style="position:fixed;bottom:8px;right:8px">Dark</button>', '<button onclick="scrollTo(0,0)" style="position:fixed;bottom:8px">맨 위로</button>'],
+    ids=["back-to-top", "theme", "korean-top"],
+)
+def test_a_back_to_top_or_theme_button_does_not_hide_a_missing_navigation(tmp_path: Path, extra: str) -> None:
+    probe = _probe(_long_page(after=extra), tmp_path)
+
+    assert probe is not None and probe.nav_missing is True
+
+
+def test_a_missing_navigation_probe_round_trips_and_old_json_loads() -> None:
+    probe = MobileMenuProbe(width=390, opened=False, keyboard_opened=False, nav_missing=True, sections=5, reason="the page has no navigation links and no menu button")
+    legacy = MobileMenuProbe.model_validate({"width": 390, "opened": False})
+
+    assert BrowserEvaluationResult.model_validate_json(_result(probe).model_dump_json()).mobile_menu == probe
+    assert legacy.nav_missing is False and legacy.sections is None
+
+
+def _aside_sections() -> str:
+    return "".join(f'<section id="g{i}"><h2>Group {i}</h2><h2>Group {i} more</h2><div style="height:700px"></div></section>' for i in range(4))
+
+
+def test_four_links_to_sections_that_each_hold_two_headings_count_as_navigation(tmp_path: Path) -> None:
+    links = "".join(f'<a href="#g{i}">Group {i}</a>' for i in range(4))
+    probe = _probe(_page("", f"<aside>{links}</aside><main>{_aside_sections()}</main>"), tmp_path)
+
+    assert probe is None or probe.nav_missing is False
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        '<select><option>One</option><option>Two</option></select>',
+        '<div><button>Web</button><button>Mobile</button><button>Data</button></div>',
+        '<div role="tablist"><div role="tab">Web</div><div role="tab">Mobile</div><div role="tab">Data</div></div>',
+        '<ul style="list-style:none;padding:0"><li style="cursor:pointer">Web</li><li style="cursor:pointer">Mobile</li><li style="cursor:pointer">Data</li></ul>',
+    ],
+    ids=["select", "three-buttons", "tabs", "pointer-items"],
+)
+def test_script_driven_navigation_widgets_are_not_reported_as_missing_navigation(tmp_path: Path, extra: str) -> None:
+    probe = _probe(_long_page(before=extra), tmp_path)
+
+    assert probe is None or probe.nav_missing is False
+
+
+def test_a_missing_navigation_is_not_reported_for_a_page_that_was_not_created() -> None:
+    probe = MobileMenuProbe(width=390, opened=False, keyboard_opened=False, nav_missing=True, sections=5, reason="x")
+
+    assert len(find_refinable_browser_defects(_result(probe))) == 1
+    assert find_refinable_browser_defects(_result(probe), report_missing_nav=False) == []

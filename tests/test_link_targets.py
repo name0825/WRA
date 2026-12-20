@@ -166,6 +166,67 @@ def test_site_menu_and_sitemap_are_not_destination_words() -> None:
     assert len(find_dead_links('<a href="#">Website</a>')) == 1
 
 
+def test_policy_and_project_labels_with_no_target_are_flagged() -> None:
+    footer = '<footer><a href="#">Privacy</a><a href="#">Terms</a><a href="#">개인정보처리방침</a><a href="#">이용약관</a></footer>'
+    assert find_dead_links(footer) == [
+        'dead link: "Privacy" has href="#" and goes nowhere; remove it unless the brief gives its URL',
+        'dead link: "Terms" has href="#" and goes nowhere; remove it unless the brief gives its URL',
+        'dead link: "개인정보처리방침" has href="#" and goes nowhere; remove it unless the brief gives its URL',
+        'dead link: "이용약관" has href="#" and goes nowhere; remove it unless the brief gives its URL',
+    ]
+    assert find_dead_links('<a href="#">DMW 프로젝트 보기 →</a>') == ['dead link: "DMW 프로젝트 보기 →" has href="#" and goes nowhere']
+
+
+def test_people_neutral_and_targeted_labels_are_not_policy_or_project_links() -> None:
+    for label in ("박민재", "MinJae Park", "<MJ/>", "맨 위로", "Back to top", "홈", "Privacy settings"):
+        assert find_dead_links(f'<a href="#">{label}</a>') == []
+    assert find_dead_links('<a href="#privacy">Privacy</a>') == []
+    assert find_dead_links('<a href="#" role="button">Privacy</a>') == []
+    assert find_dead_links('<a href="#">개인정보 복사</a>') == []
+
+
+def test_policy_link_whose_id_a_script_opens_is_not_a_dead_link() -> None:
+    for script in ('open("terms")', "open('#terms')"):
+        assert find_dead_links(f'<a id="terms" href="#">Terms</a><script>{script}</script>') == []
+
+
+def test_policy_and_project_links_wired_by_a_script_or_framework_are_not_dead_links() -> None:
+    cases = [
+        '<a href="#" class="open-modal" data-project="dmw">프로젝트 보기</a><script>document.querySelectorAll(".open-modal")</script>',
+        '<a href="#" data-modal="terms">이용약관</a><script>document.querySelectorAll("[data-modal]")</script>',
+        '<a href="#" data-modal="terms">이용약관</a><script>el.dataset.modal</script>',
+        '<a href="#" aria-haspopup="dialog">Privacy</a>',
+        '<a href="#" @click.prevent="open = true">Privacy</a>',
+        '<a id="terms" href="#">Terms</a><script>document.querySelector(`#terms`)</script>',
+    ]
+    for html in cases:
+        assert find_dead_links(html) == []
+
+
+def test_a_script_naming_other_classes_or_selectors_does_not_wire_a_project_link() -> None:
+    assert find_dead_links('<a href="#" class="btn">프로젝트 보기</a><script>document.querySelectorAll(".btn-primary")</script>') == ['dead link: "프로젝트 보기" has href="#" and goes nowhere']
+    assert find_dead_links('<a href="#" class="btn">프로젝트 보기</a><script>document.querySelectorAll(\'a[href^="#"]\')</script>') == ['dead link: "프로젝트 보기" has href="#" and goes nowhere']
+
+
+def test_policy_and_project_links_inside_a_wired_ancestor_are_not_dead_links() -> None:
+    cases = [
+        '<div class="card"><a href="#">프로젝트 보기</a></div><script>document.querySelectorAll(".card a")</script>',
+        '<section id="projects"><div class="card"><a href="#">프로젝트 보기</a></div></section><script>document.querySelectorAll("#projects .card > a")</script>',
+        '<div class="card"><a href="#">프로젝트 보기</a></div><script>document.querySelectorAll(\'.card a[href="#"]\')</script>',
+        '<div class="card"><a href="#">Privacy</a></div><script>document.querySelectorAll(".card").forEach(c => c.addEventListener("click", open))</script>',
+        '<div id="projects"><a href="#">프로젝트 보기</a></div><script>document.querySelector("#projects").onclick = open</script>',
+    ]
+    for html in cases:
+        assert find_dead_links(html) == []
+
+
+def test_ancestors_that_are_not_wired_or_not_matched_do_not_hide_a_dead_link() -> None:
+    assert find_dead_links('<div class="card"><a href="#">프로젝트 보기</a></div><script>document.querySelectorAll(".card-title a")</script>') == ['dead link: "프로젝트 보기" has href="#" and goes nowhere']
+    assert find_dead_links('<div class="card"><a href="#">프로젝트 보기</a></div><script>document.querySelectorAll(".card").forEach(c => c.classList.add("in"))</script>') == ['dead link: "프로젝트 보기" has href="#" and goes nowhere']
+    assert find_dead_links('<img class="card" src="a.png"><a href="#">Privacy</a><script>document.querySelectorAll(".card").forEach(c => c.addEventListener("click", open))</script>') == ['dead link: "Privacy" has href="#" and goes nowhere; remove it unless the brief gives its URL']
+    assert len(find_dead_links('</span><div class="card"><p><a href="#">Privacy</a></div>')) == 1
+
+
 def test_swap_repository_words_names_the_profile():
     from wra.validator.link_targets import swap_repository_words
     assert swap_repository_words("GitHub 저장소 확인하기") == "GitHub 프로필 확인하기"

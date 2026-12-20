@@ -8,6 +8,7 @@ from wra.validator.brief_facts import _EMAIL_RE, _HEADING_RE, _URL_RE, _squash, 
 _CODE_HOSTS = frozenset({"github.com", "gitlab.com", "bitbucket.org"})
 _HEADING_TAGS = frozenset({"h1", "h2", "h3", "h4", "h5", "h6"})
 _LANDMARK_TAGS = frozenset({"footer", "nav", "header", "aside"})
+_VOID_TAGS = frozenset({"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"})
 _NON_REPOSITORY_ROOTS = frozenset({"orgs", "sponsors"})
 _PROFILE_WORDS_RE = re.compile(r"프로필|(?<![a-z])profile(?![a-z])")
 _REPOSITORY_WORDS_RE = re.compile(r"저장소|레포|(?<![a-z])repo(?:s|sitor(?:y|ies))?(?![a-z])|source code|소스 ?코드")
@@ -18,6 +19,8 @@ _ENGLISH_REPOSITORY_LABEL_RE = re.compile(rf"\s*(?:view|visit|see|browse|open)\s
 _DESTINATION_WORDS_RE =re.compile(r"github|gitlab|linkedin|이메일|메일|(?:웹)?사이트(?!\s*(?:메뉴|맵))|블로그|데모|(?<![a-z])(?:e-?mail|mail|blog|demo)(?![a-z])|(?<![a-z])website(?![a-z])(?!\s*(?:menu|map))")
 _COPY_WORDS_RE = re.compile(r"복사|(?<![a-z])copy(?![a-z])")
 _INTERACTIVE_ATTRIBUTES = frozenset({"onclick", "aria-controls", "aria-expanded", "data-bs-toggle", "data-toggle"})
+_POLICY_LABEL_RE = re.compile(r"개인\s*정보\s*(?:(?:처리|취급|보호)\s*)?(?:방침|정책)?|(?:(?:서비스\s*)?이용\s*)?약관|privacy(?: policy| notice)?|terms(?: (?:of|and|&) (?:service|use|conditions))?|legal(?: notice)?|cookie policy")
+_PROJECT_LABEL_RE = re.compile(rf"(?:.+?\s*)?프로젝트 (?:보기|바로가기){_ARROW_PATTERN}|(?:view|see) (?:(?:the|my|all) )?projects?{_ARROW_PATTERN}")
 
 
 class _LinkParser(HTMLParser):
@@ -27,9 +30,10 @@ class _LinkParser(HTMLParser):
         self._heading = ""
         self._heading_parts: list[str] | None = None
         self._link: list | None = None
-        self.anchors: list[tuple[str | None, bool, str, str, bool]] = []
+        self.anchors: list[tuple[str | None, bool, str, str, bool, dict[str, str | None], list[dict[str, str | None]]]] = []
         self.nested: list[tuple[str, str]] = []
         self._open: list[list] = []
+        self._elements: list[tuple[str, dict[str, str | None]]] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         attr_dict = dict(attrs)
@@ -44,9 +48,11 @@ class _LinkParser(HTMLParser):
             if self._open:
                 outer = self._open.pop()
                 self.nested.append((attr_dict.get("href") or "", outer[0] or ""))
-                self.anchors.append((outer[0], outer[1], "".join(outer[3]), outer[2], outer[4]))
+                self.anchors.append((outer[0], outer[1], "".join(outer[3]), outer[2], outer[4], outer[5], outer[6]))
             interactive = bool(_INTERACTIVE_ATTRIBUTES.intersection(attr_dict)) or attr_dict.get("role") == "button"
-            self._open.append([attr_dict.get("href") if "href" in attr_dict else None, "data-wra-field" in attr_dict, labels, [], interactive])
+            self._open.append([attr_dict.get("href") if "href" in attr_dict else None, "data-wra-field" in attr_dict, labels, [], interactive, attr_dict, [attributes for _, attributes in self._elements]])
+        if tag not in _VOID_TAGS:
+            self._elements.append((tag, attr_dict))
 
     def handle_data(self, data: str) -> None:
         if self._heading_parts is not None:
@@ -67,8 +73,12 @@ class _LinkParser(HTMLParser):
             self.links.append((href, heading, "".join(parts), labels))
             self._link = None
         if tag == "a" and self._open:
-            href, field, labels, parts, interactive = self._open.pop()
-            self.anchors.append((href, field, "".join(parts), labels, interactive))
+            href, field, labels, parts, interactive, attributes, ancestors = self._open.pop()
+            self.anchors.append((href, field, "".join(parts), labels, interactive, attributes, ancestors))
+        for index in range(len(self._elements) - 1, -1, -1):
+            if self._elements[index][0] == tag:
+                del self._elements[index:]
+                break
 
 
 def _destination_kind(href: str) -> str | None:
@@ -165,20 +175,64 @@ def find_mislabeled_links(html: str, brief: str = "") -> list[str]:
     return list(dict.fromkeys(findings))
 
 
+_WIRING_ATTRIBUTE_PREFIXES = ("@click", "x-on:", "v-on:", "hx-", "on")
+
+
+_CLICK_LISTENER_RE = re.compile(r"""addEventListener\(\s*["'`]click|\.onclick\b|\.on\(\s*["'`]click""")
+
+
+def _ancestor_selectors(attributes: dict[str, str | None]) -> list[str]:
+    selectors = [rf"\.{re.escape(name)}" for name in (attributes.get("class") or "").split()]
+    identifier = attributes.get("id")
+    return selectors + ([rf"#{re.escape(identifier)}"] if identifier else [])
+
+
+def _is_wired(attributes: dict[str, str | None], ancestors: list[dict[str, str | None]], scripts: str) -> bool:
+    if "aria-haspopup" in attributes or any(name.startswith(_WIRING_ATTRIBUTE_PREFIXES) for name in attributes):
+        return True
+    literals = re.findall(r"\"[^\"\n]*\"|'[^'\n]*'|`[^`]*`", scripts)
+    anchor_id = attributes.get("id") or ""
+    if anchor_id and re.search(rf"""(["'`])#?{re.escape(anchor_id)}\1""", scripts):
+        return True
+    for name in (attributes.get("class") or "").split():
+        escaped = re.escape(name)
+        if re.search(rf"""(?:getElementsByClassName|classList\.contains|matches|closest)\(\s*(["'`])\.?{escaped}\1""", scripts) or any(re.search(rf"\.{escaped}(?![\w-])", literal) for literal in literals):
+            return True
+    for name in attributes:
+        if name.startswith("data-") and not name.startswith("data-wra-"):
+            camel = re.sub(r"-([a-z])", lambda match: match.group(1).upper(), name[len("data-"):])
+            if re.search(rf"\[{re.escape(name)}(?![\w-])", scripts) or re.search(rf"dataset\.{re.escape(camel)}(?![\w$])", scripts):
+                return True
+    listens = _CLICK_LISTENER_RE.search(scripts) is not None
+    for ancestor in ancestors:
+        for selector in _ancestor_selectors(ancestor):
+            if any(re.search(rf"{selector}(?![\w-])[\s>+~]+[^,\"'`{{}}]*?(?<![\w-])a(?![\w-])", literal) for literal in literals):
+                return True
+            if listens and any(re.search(rf"{selector}(?![\w-])", literal) for literal in literals):
+                return True
+    return False
+
+
 def find_dead_links(html: str) -> list[str]:
-    """Report links that name a destination but have an empty, "#" or javascript: href."""
+    """Report links that name a destination but have an empty, "#" or javascript: href, and policy or project links with no target."""
     parser = _LinkParser()
     parser.feed(html)
     parser.close()
+    scripts = "\n".join(re.findall(r"<script\b[^>]*>(.*?)</script>", html, re.IGNORECASE | re.DOTALL))
 
     findings: list[str] = []
-    for href, field, text, labels, interactive in parser.anchors:
+    for href, field, text, labels, interactive, attributes, ancestors in parser.anchors:
         if interactive or not _is_dead_href(href) or _COPY_WORDS_RE.search(unicodedata.normalize("NFKC", f"{text} {labels}").lower()):
             continue
-        if not (field or _shows_destination(f"{text} {labels}")):
-            continue
         shown = " ".join(text.split()) or " ".join(labels.split()) or "data-wra-field"
-        findings.append(f'dead link: "{shown}" has href="{(href or "").strip()}" and goes nowhere')
+        message = f'dead link: "{shown}" has href="{(href or "").strip()}" and goes nowhere'
+        label = unicodedata.normalize("NFKC", shown).lower()
+        if field or _shows_destination(f"{text} {labels}"):
+            findings.append(message)
+        elif _POLICY_LABEL_RE.fullmatch(label) and not _is_wired(attributes, ancestors, scripts):
+            findings.append(f"{message}; remove it unless the brief gives its URL")
+        elif _PROJECT_LABEL_RE.fullmatch(label) and not _is_wired(attributes, ancestors, scripts):
+            findings.append(message)
     return list(dict.fromkeys(findings))
 
 

@@ -1,12 +1,13 @@
 import re
 import unicodedata
+from dataclasses import dataclass
 from html import escape, unescape
 from html.parser import HTMLParser
 from typing import NamedTuple
 from urllib.parse import quote, unquote
 
 from wra.validator.dates import find_dropped_dates
-from wra.validator.tokens import extract_visible_text
+from wra.validator.tokens import _VISIBLE_TEXT_SKIP_TAGS, extract_visible_text
 
 MISSING_BRIEF_FACT_PREFIX = "brief fact missing from page"
 
@@ -14,7 +15,7 @@ _MAX_FINDINGS = 12
 _MAX_ENTRY_LINES = 6
 _MAX_SOURCE_CHARS = 400
 _ENTRY_RE = re.compile(r"^(\s*)-\s+\S")
-_FACT_FINDING_RE = re.compile(rf"^{re.escape(MISSING_BRIEF_FACT_PREFIX)}: (date|url|item) (.+)$")
+_FACT_FINDING_RE = re.compile(rf"^{re.escape(MISSING_BRIEF_FACT_PREFIX)}: (date|url|item) (.+?)(?: \(missing under \"(.+)\"\))?$")
 _URL_RE = re.compile(r"https?://[A-Za-z0-9\-._~:/?#@$&+,;=%!()]+", re.IGNORECASE)
 _URL_TRAILING = ".,;:!*)"
 _ATTR_RE = re.compile(r"""\b(?:alt|title|aria-label|href)\s*=\s*(?:"([^"]*)"|'([^']*)')""", re.IGNORECASE)
@@ -51,6 +52,9 @@ _REMAINING_RE = re.compile(r"([가-힣A-Za-z0-9]+)까지\s*남은\s*(?:시간|�
 _RESET_WORDS = ("리셋", "초기화", "재설정", "reset")
 _DATE_IN_VALUE_RE = re.compile(r"(?<![\d.])(20\d{2})\s*(?:[.\-/]|년)\s*(\d{1,2})(?:\s*(?:[.\-/]|월)\s*(\d{1,2})(?!\d))?(?!\d)")
 _LABEL_WINDOW = 60
+_VOID_TAGS = frozenset({"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"})
+_LABEL_CHUNK_MAX = 40
+_REGION_ATTRIBUTES = ("alt", "title", "aria-label", "href")
 _STOPWORDS = frozenset({
     "and", "the", "using", "use", "with", "for", "of", "to", "in", "on", "an", "or", "is", "are", "by", "from", "as", "at", "be",
 })
@@ -331,12 +335,167 @@ def _dated_entry_findings(label: str, value: str, raw: str, text: str) -> list[s
     return []
 
 
+@dataclass(eq=False)
+class _Element:
+    tag: str
+    start: int
+    end: int = 0
+
+
+@dataclass(eq=False)
+class _Heading:
+    level: int
+    element: _Element
+    ancestors: list[_Element]
+
+
+class _RegionParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.chunks: list[str] = []
+        self.headings: list[_Heading] = []
+        self._stack: list[_Element] = []
+        self._skip = 0
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in _VISIBLE_TEXT_SKIP_TAGS:
+            self._skip += 1
+            return
+        attributes = dict(attrs)
+        if tag not in _VOID_TAGS:
+            self._stack.append(_Element(tag, len(self.chunks)))
+        if not self._skip:
+            self.chunks.extend(attributes[name] for name in _REGION_ATTRIBUTES if attributes.get(name))
+        if re.fullmatch("h[1-6]", tag):
+            self.headings.append(_Heading(int(tag[1]), self._stack[-1], list(self._stack)))
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self.handle_starttag(tag, attrs)
+        if tag not in _VOID_TAGS:
+            self.handle_endtag(tag)
+
+    def handle_data(self, data: str) -> None:
+        if not self._skip and data.strip():
+            self.chunks.append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in _VISIBLE_TEXT_SKIP_TAGS:
+            self._skip = max(0, self._skip - 1)
+            return
+        if any(element.tag == tag for element in self._stack):
+            while True:
+                element = self._stack.pop()
+                element.end = len(self.chunks)
+                if element.tag == tag:
+                    break
+
+    def close(self) -> None:
+        super().close()
+        while self._stack:
+            self._stack.pop().end = len(self.chunks)
+
+
+def _title_pattern(title: str) -> re.Pattern[str]:
+    parts = re.findall(r"[^\s\-_]+", unicodedata.normalize("NFKC", title).lower())
+    return re.compile(r"(?<![a-z0-9가-힣])" + r"[\s\-_]*".join(map(re.escape, parts)) + r"(?![a-z0-9])")
+
+
+def _title_evidence(html: str, titles: list[str]) -> dict[str, list[str]]:
+    parser = _RegionParser()
+    parser.feed(html)
+    parser.close()
+    patterns = {title: _title_pattern(title) for title in titles}
+    headings: list[tuple[_Heading, set[str]]] = []
+    for heading in parser.headings:
+        text = unicodedata.normalize("NFKC", " ".join(parser.chunks[heading.element.start:heading.element.end])).lower()
+        headings.append((heading, {title for title, pattern in patterns.items() if pattern.search(text)}))
+    evidence: dict[str, list[str]] = {}
+    for title in titles:
+        if not any(title in named for _, named in headings):
+            continue
+        own_boxes = [
+            (heading.level, next(candidate for candidate in heading.ancestors if not any(candidate.start <= other.element.start < candidate.end and others and title not in others and other.level <= heading.level for other, others in headings)))
+            for heading, named in headings
+            if title in named
+        ]
+        hidden: set[int] = set()
+        for heading, named in headings:
+            if not named or title in named:
+                continue
+            if any(heading.level > level and box.start <= heading.element.start < box.end for level, box in own_boxes):
+                continue
+            box = next((candidate for candidate in heading.ancestors if not any(candidate.start <= other.element.start < candidate.end and (title in others or not others <= named or (not others and other.level < heading.level)) for other, others in headings)), heading.element)
+            hidden.update(range(box.start, box.end))
+        if hidden:
+            evidence[title] = [chunk for position, chunk in enumerate(parser.chunks) if position not in hidden]
+    return evidence
+
+
+def _item_records(brief: str) -> list[tuple[str, str]]:
+    headings = list(_HEADING_RE.finditer(brief))
+    parent, parent_title = "", ""
+    groups: dict[str, list[tuple[str, str]]] = {}
+    for index, heading in enumerate(headings):
+        level = len(heading.group(1))
+        if level < 3:
+            parent, parent_title = str(heading.start()), heading.group(2)
+            continue
+        if level > 3 or not parent or _is_directive(parent_title):
+            continue
+        end = next((other.start() for other in headings[index + 1:] if len(other.group(1)) <= 3), len(brief))
+        body = brief[heading.end():end]
+        if _URL_RE.search(body) or any((item := _LIST_ITEM_RE.match(line)) and _LABEL_RE.match(item.group(1)) for line in body.splitlines()):
+            groups.setdefault(parent, []).append((heading.group(2).strip(), body))
+    records = [record for group in groups.values() if len(group) > 1 for record in group]
+    names = [_squash(title) for title, _ in records]
+    return [record for record in records if names.count(_squash(record[0])) == 1]
+
+
+def _misplaced_members(html: str, brief: str) -> list[tuple[str, str]]:
+    records = _item_records(brief)
+    evidence = _title_evidence(html, [title for title, _ in records])
+    misplaced: list[tuple[str, str]] = []
+    for title, body in records:
+        if title not in evidence:
+            continue
+        chunks = evidence[title]
+        text = " ".join(chunks)
+        page = _squash(text)
+        words = unicodedata.normalize("NFKC", text).lower()
+        labels = _squash(" ".join(chunk for chunk in chunks if len(" ".join(chunk.split())) <= _LABEL_CHUNK_MAX))
+        values = [value for _, value, _ in _list_entries(f"### {title}\n{body}")]
+        prose = _squash(" ".join(value for value in values if len(_list_members(value)) == 1))
+        missing: list[str] = []
+        total = 0
+        for value in values:
+            members = _list_members(value)
+            for member in members:
+                tokens = _tokens(member)
+                if not tokens:
+                    continue
+                total += 1
+                shared = [token for token in tokens if len(members) > 1 and re.fullmatch("[가-힣]{2}", token) and _token_on_page(token, prose)]
+                own = [token for token in tokens if token not in shared]
+                if not own:
+                    own, shared = tokens, []
+                latin = [token for token in own if len(token) >= 3 and token[0].isascii()]
+                if len(members) > 1 and latin:
+                    own = latin
+                if not (any(_token_on_page(token, page, words) or _transliterated_on_page(token, page) for token in own) or any(_token_on_page(token, labels) for token in shared)):
+                    missing.append(member)
+        if len(missing) * 2 <= total:
+            misplaced.extend((title, member) for member in missing)
+    return misplaced
+
+
 def find_dropped_brief_facts(html: str, brief: str, limit: int = _MAX_FINDINGS) -> list[str]:
     """Dates, URLs and list items the brief states that the page no longer carries.
 
     A list item counts as dropped only when none of its key words (Latin
     identifiers, Hangul words) is on the page, so a reworded item is tolerated.
     Phones and emails belong to `find_missing_business_facts`.
+    A member of a brief item that is on the page only inside the blocks of
+    other items is reported last, naming the item it is missing under.
     """
     if not brief or not brief.strip():
         return []
@@ -391,6 +550,11 @@ def find_dropped_brief_facts(html: str, brief: str, limit: int = _MAX_FINDINGS) 
                         tokens, transliterate = latin, True
                 if not any(_token_on_page(token, page, words) or (transliterate and _transliterated_on_page(token, page)) for token in tokens):
                     findings.append(f"{MISSING_BRIEF_FACT_PREFIX}: item {member.strip()}")
+
+    reported = set(findings)
+    for title, member in _misplaced_members(html, brief):
+        if f"{MISSING_BRIEF_FACT_PREFIX}: item {member.strip()}" not in reported:
+            findings.append(f'{MISSING_BRIEF_FACT_PREFIX}: item {member.strip()} (missing under "{title}")')
 
     return findings[:limit]
 
@@ -453,6 +617,14 @@ def _entry_lines(lines: list[str], index: int) -> list[str]:
     return [line.strip() for line in lines[start:end]]
 
 
+def _item_lines(lines: list[str], title: str) -> range:
+    start = next((index for index, line in enumerate(lines) if (heading := _HEADING_RE.match(line)) and len(heading.group(1)) == 3 and heading.group(2) == title), None)
+    if start is None:
+        return range(0)
+    end = next((index for index in range(start + 1, len(lines)) if (heading := _HEADING_RE.match(lines[index])) and len(heading.group(1)) <= 3), len(lines))
+    return range(start + 1, end)
+
+
 def brief_fact_sections(brief: str, findings: list[str]) -> list[str]:
     """The heading each dropped brief fact sits under, or an empty string where it has none."""
     lines = brief.splitlines()
@@ -461,7 +633,9 @@ def brief_fact_sections(brief: str, findings: list[str]) -> list[str]:
     for finding in findings:
         match = _FACT_FINDING_RE.match(finding)
         section = ""
-        if match is not None:
+        if match is not None and match.group(3):
+            section = match.group(3)
+        elif match is not None:
             fact = match.group(2).strip()
             for index, line in enumerate(lines):
                 if fact in line or fact in normalised[index]:
@@ -488,10 +662,15 @@ def locate_brief_facts(brief: str, findings: list[str]) -> list[dict]:
         fact_entry = {"fact": fact}
         if match.group(1) == "url":
             fact_entry["restore_as"] = f'<a href="{fact}">'
+        scope = range(len(lines))
+        if match.group(3):
+            fact_entry["section"] = match.group(3)
+            scope = _item_lines(lines, match.group(3))
         boundary = None
         if match.group(1) == "item" and fact.isascii() and len(fact) <= 3:
             boundary = re.compile(rf"(?<![a-z0-9]){re.escape(fact.lower())}(?![a-z0-9])")
-        for index, line in enumerate(lines):
+        for index in scope:
+            line = lines[index]
             if boundary is not None:
                 found = boundary.search(line.lower()) is not None
             else:
