@@ -210,6 +210,30 @@ STATE_SCRIPT = (
 }"""
 )
 
+SNAPSHOT_SCRIPT = (
+    "() => {"
+    + _VISIBILITY_HELPERS
+    + r"""
+  document.querySelectorAll('[data-wra-seen]').forEach(e => e.removeAttribute('data-wra-seen'));
+  document.querySelectorAll('a[href]').forEach(a => { if (inView(a)) a.setAttribute('data-wra-seen', '1'); });
+}"""
+)
+
+RETARGET_SCRIPT = (
+    "() => {"
+    + _VISIBILITY_HELPERS
+    + r"""
+  const tracked = [...document.querySelectorAll('[data-wra-link]')];
+  const want = new Set(tracked.map(a => a.getAttribute('href')).filter(h => !HOME.test(h)));
+  const fresh = [...document.querySelectorAll('a[href]')].filter(a => !a.hasAttribute('data-wra-seen') && !a.hasAttribute('data-wra-link') && !a.closest('footer') && inView(a));
+  const got = new Set(fresh.map(a => a.getAttribute('href')).filter(h => want.has(h)));
+  if (!want.size || got.size * 2 < want.size) return 0;
+  tracked.forEach(a => a.removeAttribute('data-wra-link'));
+  fresh.forEach((a, i) => a.setAttribute('data-wra-link', i));
+  return fresh.length;
+}"""
+)
+
 CLOSE_SCRIPT = (
     "() => {"
     + _VISIBILITY_HELPERS
@@ -326,12 +350,19 @@ def probe_mobile_menu(browser, page_url: str, allowed_root: Path, timeout_ms: in
         start_url = page.url.split("#")[0]
 
         try:
+            page.evaluate(SNAPSHOT_SCRIPT)
             toggle.click()
             _settle(page)
             if page.url.split("#")[0] != start_url:
                 return None
             state = page.evaluate(STATE_SCRIPT)
             opened = is_open(state)
+            if not opened:
+                moved = page.evaluate(RETARGET_SCRIPT)
+                if moved:
+                    links = moved
+                    state = page.evaluate(STATE_SCRIPT)
+                    opened = is_open(state)
             aria.append((state["aria"], opened))
             if not opened:
                 reason = f"links open outside the viewport (top y={state['offscreenTop']})" if state["offscreenTop"] is not None else "links stay hidden"
@@ -359,10 +390,17 @@ def probe_mobile_menu(browser, page_url: str, allowed_root: Path, timeout_ms: in
         if (not opened or closed) and time.monotonic() - started < BUDGET_S - KEYBOARD_RESERVE_S:
             try:
                 if page.evaluate(FOCUS_SCRIPT):
+                    page.evaluate(SNAPSHOT_SCRIPT)
                     page.keyboard.press("Enter")
                     _settle(page)
                     state = page.evaluate(STATE_SCRIPT)
                     keyboard_opened = is_open(state)
+                    if not keyboard_opened:
+                        moved = page.evaluate(RETARGET_SCRIPT)
+                        if moved:
+                            links = moved
+                            state = page.evaluate(STATE_SCRIPT)
+                            keyboard_opened = is_open(state)
                     aria.append((state["aria"], keyboard_opened))
                     if not keyboard_opened:
                         reason = reason or ("the toggle does not reopen the menu after closing it" if via_control else "Enter does not open the menu")

@@ -438,3 +438,57 @@ def test_a_missing_navigation_is_not_reported_for_a_page_that_was_not_created() 
 
     assert len(find_refinable_browser_defects(_result(probe))) == 1
     assert find_refinable_browser_defects(_result(probe), report_missing_nav=False) == []
+
+
+MOBILE_COPY_CSS = ".nav-links{display:none}.mobile-menu{display:none}.mobile-menu.open{display:block}"
+MOBILE_COPY_JS = "const b=document.querySelector('.nav-toggle'),m=document.querySelector('.mobile-menu');b.addEventListener('click',()=>{const o=m.classList.toggle('open');b.setAttribute('aria-expanded',String(o))});"
+SEPARATE_COPY_BODY = f'<header><a class="logo" href="#top">Brand</a><button class="nav-toggle toggle" aria-label="Menu" aria-expanded="false">&#9776;</button><nav><ul class="nav-links">{LINKS}</ul></nav></header><div class="mobile-menu" id="mobileMenu"><ul>{LINKS}</ul></div><main><p>Body</p></main>'
+SEPARATE_COPY_PAGE = _page(MOBILE_COPY_CSS, SEPARATE_COPY_BODY, MOBILE_COPY_JS)
+SEPARATE_COPY_NO_HANDLER_PAGE = _page(MOBILE_COPY_CSS, SEPARATE_COPY_BODY)
+UNRELATED_REVEAL_PAGE = _page(
+    MOBILE_COPY_CSS,
+    SEPARATE_COPY_BODY.replace(f'<ul>{LINKS}</ul></div>', '<ul><li><a href="https://x.test/1">Alpha</a></li><li><a href="https://x.test/2">Beta</a></li><li><a href="https://x.test/3">Gamma</a></li></ul></div>'),
+    MOBILE_COPY_JS,
+)
+SEPARATE_COPY_ONCE_PAGE = _page(MOBILE_COPY_CSS, SEPARATE_COPY_BODY, MOBILE_COPY_JS.replace("});", "},{once:true});", 1))
+SEPARATE_COPY_FOOTER_PAGE = _page(MOBILE_COPY_CSS + "footer{display:none}.mobile-menu.open ~ footer{display:block}", SEPARATE_COPY_BODY.replace('<div class="mobile-menu" id="mobileMenu">', '<div class="mobile-menu" id="mobileMenu" style="display:none">') + "<footer><ul>" + LINKS + "</ul></footer>", MOBILE_COPY_JS.replace("m.classList.toggle('open')", "(document.querySelector('footer').style.display='block')"))
+
+
+def test_a_separate_mobile_menu_copy_outside_the_nav_opens_closes_and_takes_the_keyboard(tmp_path: Path) -> None:
+    probe = _probe(SEPARATE_COPY_PAGE, tmp_path)
+
+    assert probe is not None
+    assert (probe.opened, probe.closed, probe.keyboard_opened, probe.aria_mismatch) == (True, True, True, False)
+    assert probe.reason is None
+
+
+def test_a_separate_mobile_menu_copy_with_a_dead_toggle_still_stays_hidden(tmp_path: Path) -> None:
+    probe = _probe(SEPARATE_COPY_NO_HANDLER_PAGE, tmp_path)
+
+    assert probe is not None
+    assert probe.opened is False
+    assert probe.reason == "links stay hidden"
+
+
+def test_links_revealed_by_the_toggle_that_do_not_match_the_nav_do_not_count_as_the_menu(tmp_path: Path) -> None:
+    probe = _probe(UNRELATED_REVEAL_PAGE, tmp_path)
+
+    assert probe is not None
+    assert probe.opened is False
+    assert probe.reason == "links stay hidden"
+
+
+def test_a_separate_mobile_menu_copy_that_opens_but_never_closes_is_reported(tmp_path: Path) -> None:
+    probe = _probe(SEPARATE_COPY_ONCE_PAGE, tmp_path)
+
+    assert probe is not None
+    assert (probe.opened, probe.closed) == (True, False)
+    assert probe.reason == "links stay visible after tapping the toggle again"
+
+
+def test_footer_links_revealed_by_the_toggle_do_not_count_as_the_menu(tmp_path: Path) -> None:
+    probe = _probe(SEPARATE_COPY_FOOTER_PAGE, tmp_path)
+
+    assert probe is not None
+    assert probe.opened is False
+    assert probe.reason == "links stay hidden"
