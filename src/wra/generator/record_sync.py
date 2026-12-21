@@ -294,6 +294,16 @@ def _apply(html: str, edits: list[tuple[int, int, str]]) -> str:
     return html
 
 
+def _untag(html: str, node: _Node) -> tuple[int, int, str]:
+    tag = html[node.start:node.open_end]
+    return node.start, node.open_end, re.sub(rf"\s+{RECORD_ATTR}\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^\s>]+)", "", tag, count=1)
+
+
+def _untag_headings(html: str, ids: set[str]) -> str:
+    doc = _Doc(html)
+    return _apply(html, [_untag(html, node) for record_id, nodes in doc.tagged(RECORD_ATTR).items() if record_id in ids for node in nodes if node.tag in _HEADINGS])
+
+
 def _strip_duplicate_ids(html: str, ids: set[str], repairs: list[str]) -> str:
     doc = _Doc(html)
     edits = []
@@ -301,9 +311,7 @@ def _strip_duplicate_ids(html: str, ids: set[str], repairs: list[str]) -> str:
         if record_id not in ids:
             continue
         for node in nodes[1:]:
-            tag = html[node.start:node.open_end]
-            stripped = re.sub(rf"\s+{RECORD_ATTR}\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^\s>]+)", "", tag, count=1)
-            edits.append((node.start, node.open_end, stripped))
+            edits.append(_untag(html, node))
             repairs.append(f"tagged: dropped duplicate record id {record_id}")
     return _apply(html, edits)
 
@@ -368,7 +376,10 @@ def _section_item(doc: _Doc, section: RecordSection) -> _Node | None:
 
 def _field_row(node: _Node, fields: dict[str, _Node]) -> _Node:
     parent = next((field.parent for field in fields.values()), node)
-    return parent if all(parent.start <= field.start and field.end <= parent.end for field in fields.values()) else node
+    row = parent if all(parent.start <= field.start and field.end <= parent.end for field in fields.values()) else node
+    while row is not node and any(other.tag in _HEADINGS and other.start >= node.start for other in [row, *row.ancestors()]):
+        row = row.parent
+    return row
 
 
 def _names(doc: _Doc, node: _Node, anchor: str) -> bool:
@@ -585,7 +596,8 @@ def sync_brief_records(html: str, records: list[RecordSection], freedom: Content
     if not records:
         return html, []
     repairs: list[str] = []
-    html = _strip_duplicate_ids(html, {record.id for section in records for record in section.records}, repairs)
+    ids = {record.id for section in records for record in section.records}
+    html = _strip_duplicate_ids(_untag_headings(html, ids | {section.id for section in records}), ids, repairs)
     for section in records:
         for record in section.records:
             html = _sync_record(html, section, record, freedom, repairs)

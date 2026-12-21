@@ -617,6 +617,38 @@ def test_a_section_tagged_with_its_own_id_is_repaired_as_its_only_record(tag: st
     assert sync_brief_records(fixed, records, "madmax") == (fixed, [])
 
 
+@pytest.mark.parametrize("tag", ["section7", "section7.0"])
+def test_a_heading_tagged_with_the_record_or_section_id_is_not_the_entry_container(tag: str) -> None:
+    records = [RecordSection(id="section7", heading="학력", records=[BriefRecord(id="section7.0", fields={"date": "2023.03", "title": "영남대학교 정보통신공학과", "text": "입학, 재학 중"})])]
+    page = _page(f'<h2 data-wra-record="{tag}" data-wra-field="heading">학력</h2><div class="timeline-item" data-wra-record="{tag}"><span data-wra-field="date">2023.03</span><div data-wra-field="text"><h4 data-wra-field="title">영남대학교 정보통신공학과</h4><p>입학, 재학 중</p></div></div>')
+
+    fixed, _ = sync_brief_records(page, records, "madmax")
+    assert '<h2 data-wra-field="heading">학력</h2>' in fixed
+    assert extract_visible_text(fixed.split("</h2>", 1)[1]) == extract_visible_text(page.split("</h2>", 1)[1])
+
+
+def test_a_heading_tagged_alone_is_not_the_container_and_the_facts_go_outside_it() -> None:
+    records = [RecordSection(id="section7", heading="학력", records=[BriefRecord(id="section7.0", fields={"date": "2023.03", "title": "영남대학교 정보통신공학과", "text": "입학, 재학 중"})])]
+    page = _page('<section><h2 data-wra-record="section7" data-wra-field="heading">학력</h2></section>')
+
+    fixed, _ = sync_brief_records(page, records, "madmax")
+    assert '<h2 data-wra-field="heading">학력</h2>' in fixed
+    body = extract_visible_text(fixed.split("</h2>", 1)[1])
+    assert "2023.03" in body and "영남대학교 정보통신공학과" in body and "입학, 재학 중" in body
+    assert sync_brief_records(fixed, records, "madmax") == (fixed, [])
+
+
+def test_a_section_tagged_entry_whose_title_sits_in_a_heading_gets_its_missing_fields_outside_the_heading() -> None:
+    records = [RecordSection(id="section7", heading="학력", records=[BriefRecord(id="section7.0", fields={"date": "2023.03", "title": "영남대학교 정보통신공학과", "text": "입학, 재학 중"})])]
+    page = _page('<section><h2>학력</h2><div data-wra-record="section7"><h4><span data-wra-field="title">영남대학교 정보통신공학과</span></h4></div></section>')
+
+    fixed, _ = sync_brief_records(page, records, "madmax")
+    assert '<h4><span data-wra-field="title">영남대학교 정보통신공학과</span></h4>' in fixed
+    rest = fixed.split("</h4>", 1)[1]
+    assert "2023.03" in extract_visible_text(rest) and "입학, 재학 중" in extract_visible_text(rest)
+    assert sync_brief_records(fixed, records, "madmax") == (fixed, [])
+
+
 def test_a_dated_record_is_not_attached_to_a_mention_outside_its_section() -> None:
     records = [RecordSection(id="section1", heading="학력", records=[BriefRecord(id="section1.0", fields={"date": "2023.03", "title": "영남대학교", "text": "입학, 재학 중"})])]
     hero = "<p>영남대학교에 다니는 개발자입니다.</p>"
@@ -720,3 +752,48 @@ def test_a_tagged_anchor_nested_inside_another_anchor_does_not_count_as_present(
     page = _page('<article data-wra-record="p.0"><h3 data-wra-field="title">Foo service</h3><a href="#"><span>Docs</span><a data-wra-field="github" href="https://example.com/Docs">Docs</a></a></article>')
 
     assert sync_brief_records(page, records, "low") != (page, [])
+
+
+def _projects(*dated: tuple[str, str]) -> list[RecordSection]:
+    records = [BriefRecord(id=f"p.{index}", fields={"title": title, "date": date}) for index, (title, date) in enumerate(dated)]
+    return [RecordSection(id="p", heading="Projects", records=records)]
+
+
+def _articles(page: str) -> list[str]:
+    return re.findall(r"<article\b.*?</article>", page, re.S)
+
+
+def _stable(page: str, records: list[RecordSection]) -> str:
+    fixed, _ = sync_brief_records(page, records, "high")
+    assert sync_brief_records(fixed, records, "high") == (fixed, [])
+    return fixed
+
+
+CARDS = '<article><h3 data-wra-record="p.0">Alpha Tool</h3><p>센서 수집 장치</p></article><article><h3 data-wra-record="p.1">Beta Tool</h3><p>채팅 서버</p></article>'
+
+
+def test_a_record_tagged_on_a_heading_gets_its_missing_date_in_its_own_card() -> None:
+    fixed = _stable(_page(CARDS), _projects(("Alpha Tool", "2024.05"), ("Beta Tool", "2025.01")))
+    alpha, beta = _articles(fixed)
+
+    assert "2024.05" in alpha and "2025.01" not in alpha and "Beta" not in alpha
+    assert "2025.01" in beta and "2024.05" not in beta and "Alpha" not in beta
+    assert "<h3>Alpha Tool</h3>" in alpha and "<h3>Beta Tool</h3>" in beta
+    assert not any("2024.05" in heading or "2025.01" in heading for heading in re.findall(r"<h3\b.*?</h3>", fixed, re.S))
+
+
+def test_only_the_first_cards_date_missing_lands_in_the_first_card() -> None:
+    page = _page(CARDS.replace("<p>채팅 서버</p>", "<p>채팅 서버</p><time>2025.01</time>"))
+    fixed = _stable(page, _projects(("Alpha Tool", "2024.05"), ("Beta Tool", "2025.01")))
+    alpha, beta = _articles(fixed)
+
+    assert "2024.05" in alpha and "2024.05" not in beta
+    assert beta.count("2025.01") == 1 and "Alpha" not in beta and fixed.count("Beta Tool") == 1
+
+
+def test_an_id_on_both_a_heading_and_its_wrapper_shows_the_title_once() -> None:
+    page = _page('<div data-wra-record="p.0"><h3 data-wra-record="p.0">Alpha Tool</h3><p>센서</p></div>')
+    fixed = _stable(page, _projects(("Alpha Tool", "2024.05")))
+
+    assert fixed.count("Alpha Tool") == 1 and fixed.count("2024.05") == 1
+    assert "<h3>Alpha Tool</h3>" in fixed
