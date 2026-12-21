@@ -1137,6 +1137,121 @@ def test_a_table_inside_a_zero_height_collapse_panel_is_not_reported(run_dir: Pa
     assert result.viewports[0].clipped_tables == []
 
 
+LONG_URL = "(https://github.com/name0825/WRApipelinerepositorywithoutanybreakopportunity)"
+
+
+def _clipped_text(html: str, run_dir: Path, width: int = 390):
+    config = BrowserConfig(enabled=True, viewports=[BrowserViewport(name="view", width=width, height=844)])
+    return BrowserEvaluator(config).evaluate(html=html, output_dir=run_dir / ".browser_tmp", iteration=1, asset_root=run_dir).viewports[0].clipped_text_elements
+
+
+def test_a_card_grid_child_with_overflow_hidden_cuts_a_long_url(run_dir: Path) -> None:
+    page = f'<html><body style="margin:0"><div class="project-grid" style="display:grid;grid-template-columns:1fr;gap:16px;padding:0 24px"><div class="card" style="overflow:hidden;border:1px solid #ccc;padding:16px"><h3>WRA</h3><p>{LONG_URL}</p></div></div></body></html>'
+
+    found = _clipped_text(page, run_dir)
+
+    assert len(found) == 1
+    assert found[0].container == "div.project-grid > div.card"
+    assert found[0].container_width < 390
+    assert found[0].clipped_px > 100
+    assert found[0].text.endswith("breakopportunity)")
+
+
+def test_a_card_whose_nested_grid_track_outgrows_it_cuts_its_paragraphs(run_dir: Path) -> None:
+    page = f'<html><body style="margin:0"><div class="project-card" style="overflow:hidden;border:1px solid #ccc;padding:16px"><div style="display:grid"><div><p>Short intro paragraph that wraps normally.</p><p>Repository: {LONG_URL}</p></div></div></div></body></html>'
+
+    found = _clipped_text(page, run_dir)
+
+    assert [item.container for item in found] == ["div.project-card"]
+    assert found[0].clipped_px > 4
+
+
+def test_text_cut_by_the_left_edge_is_reported(run_dir: Path) -> None:
+    page = '<html><body style="margin:0"><div class="box" style="overflow:hidden;width:200px"><p style="white-space:nowrap;position:relative;left:-40px">Hello left side clipped</p></div></body></html>'
+
+    found = _clipped_text(page, run_dir)
+
+    assert len(found) == 1
+    assert 30 <= found[0].clipped_px <= 45
+    assert found[0].text.startswith("Hello")
+
+
+def test_text_is_attributed_to_its_nearest_clipping_ancestor(run_dir: Path) -> None:
+    page = f'<html><body style="margin:0"><div class="outer" style="overflow:hidden;width:360px"><div class="inner" style="overflow:hidden;width:200px"><p style="white-space:nowrap">{LONG_URL}</p></div></div></body></html>'
+
+    assert [item.container for item in _clipped_text(page, run_dir)] == ["div.outer > div.inner"]
+
+
+_CAROUSEL_SLIDES = '<div style="display:flex">{}</div>'.format("".join(f'<div style="flex:0 0 200px;white-space:nowrap">Slide {n} with a testimonial sentence</div>' for n in (1, 2, 3)))
+_NOWRAP = f'<span style="white-space:nowrap">{LONG_URL}</span>'
+_MONO = 'font:10px monospace;white-space:nowrap'
+INTENDED_CLIPPING = {
+    "ellipsis": f'<div style="overflow:hidden;width:200px;white-space:nowrap;text-overflow:ellipsis">{LONG_URL}</div>',
+    "line-clamp": f'<div style="overflow:hidden;width:200px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical">{LONG_URL}</div>',
+    "sr-only": f'<span style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap">{LONG_URL}</span>',
+    "aria-hidden": f'<div aria-hidden="true" style="overflow:hidden;width:200px">{_NOWRAP}</div>',
+    "slides": f'<div style="overflow:hidden;width:300px">{_CAROUSEL_SLIDES}</div>',
+    "slider-class": f'<div class="testimonial-slider" style="overflow:hidden;width:300px">{_NOWRAP}</div>',
+    "marquee": f'<style>@keyframes run{{to{{transform:translateX(-50px)}}}}</style><div style="overflow:hidden;width:300px"><div style="animation:run 9s linear infinite;white-space:nowrap">{LONG_URL}</div></div>',
+    "transformed-track": f'<div style="overflow:hidden;width:300px"><div style="transform:translateX(-80px);white-space:nowrap">{LONG_URL}</div></div>',
+    "off-canvas": f'<div style="overflow:hidden;width:300px"><nav style="transform:translateX(-60%);width:260px;white-space:nowrap">{LONG_URL}</nav></div>',
+    "fixed": f'<div style="overflow:hidden;width:200px"><nav style="position:fixed;left:0;white-space:nowrap">{LONG_URL}</nav></div>',
+    "escaped-absolute": f'<div style="overflow:hidden;width:200px"><nav style="position:absolute;left:0;white-space:nowrap">{LONG_URL}</nav></div>',
+    "collapsed-accordion": f'<div style="overflow:hidden;max-height:0">{_NOWRAP}</div>',
+    "closed-details": f'<div style="overflow:hidden;width:200px"><details><summary>More</summary>{_NOWRAP}</details></div>',
+    "fully-outside": '<div style="overflow:hidden;width:200px"><div style="margin-left:250px">Entirely beyond the edge</div></div>',
+    "nearer-scroller": f'<div style="overflow:hidden;width:300px"><div style="overflow-x:auto">{_NOWRAP}</div></div>',
+    "subpixel": f'<div style="overflow:hidden;width:calc(21ch - 2px);{_MONO}">{"x" * 21}</div>',
+    "decorative-number": '<div style="overflow:hidden;width:300px;position:relative;height:100px"><span style="position:absolute;right:-10px;top:-20px;font-size:120px;opacity:.06">01</span></div>',
+    "absolute-negative-offset": '<div style="overflow:hidden;width:300px;position:relative;height:100px"><span style="position:absolute;right:-60px;bottom:-4px;font-size:22px;white-space:nowrap">Decorative hero word</span></div>',
+    "faint-backdrop": f'<div style="overflow:hidden;width:200px;opacity:1"><div style="opacity:.1;white-space:nowrap">{LONG_URL}</div></div>',
+    "negative-margin-track": f'<div style="overflow:hidden;width:300px"><div style="margin-right:-60px;white-space:nowrap">{LONG_URL}</div></div>',
+    "panel-at-negative-left": f'<div style="overflow:hidden;width:300px;position:relative;height:60px"><div style="position:absolute;left:-60px;width:260px;white-space:nowrap">{LONG_URL}</div></div>',
+    "expanding-button": '<button style="width:100px;overflow:hidden;white-space:nowrap;padding:0 12px"><b>+</b> Add item to cart now please</button>',
+    "link-clipper": f'<a href="#" style="display:block;overflow:hidden;width:150px;white-space:nowrap">{LONG_URL}</a>',
+    "role-button": f'<div role="button" style="overflow:hidden;width:150px;white-space:nowrap">{LONG_URL}</div>',
+    "narrow-clipper": f'<div style="overflow:hidden;width:60px;white-space:nowrap">{LONG_URL}</div>',
+    "page-level": f'<html style="overflow-x:hidden"><body style="overflow-x:hidden;margin:0">{_NOWRAP}</body></html>',
+}
+
+
+@pytest.mark.parametrize("name", sorted(INTENDED_CLIPPING))
+def test_intended_clipping_is_not_reported_as_clipped_text(name: str, run_dir: Path) -> None:
+    body = INTENDED_CLIPPING[name]
+    page = body if body.startswith("<html") else f'<html><body style="margin:0">{body}</body></html>'
+
+    assert _clipped_text(page, run_dir) == []
+
+
+def test_text_cut_by_more_than_a_few_pixels_is_reported_but_not_a_slight_overrun(run_dir: Path) -> None:
+    page = f'<html><body style="margin:0"><div style="overflow:hidden;width:calc(21ch - 8px);{_MONO}">{"x" * 21}</div></body></html>'
+
+    assert len(_clipped_text(page, run_dir)) == 1
+
+
+@pytest.mark.parametrize("card", [
+    f'<a href="#" style="display:block;overflow:hidden;width:300px"><div style="width:460px;white-space:nowrap">{LONG_URL}</div></a>',
+    f'<div style="overflow:hidden;width:300px;margin:0 -16px">{_NOWRAP}</div>',
+    f'<div style="overflow:hidden;width:300px;height:60px;position:relative"><span style="position:absolute;left:16px;white-space:nowrap">{LONG_URL}</span></div>',
+], ids=["whole-card-link", "card-with-negative-margin", "absolute-caption"])
+def test_text_cut_by_a_card_is_reported_whatever_the_card_is_built_from(card: str, run_dir: Path) -> None:
+    assert len(_clipped_text(f'<html><body style="margin:0;padding:0 16px">{card}</body></html>', run_dir)) == 1
+
+
+def test_a_clipped_table_is_not_reported_again_as_clipped_text(run_dir: Path) -> None:
+    config = BrowserConfig(enabled=True, viewports=[BrowserViewport(name="mobile", width=390, height=844)])
+    result = BrowserEvaluator(config).evaluate(html=_table_page("overflow-x:hidden"), output_dir=run_dir / ".browser_tmp", iteration=1, asset_root=run_dir)
+
+    assert len(result.viewports[0].clipped_tables) == 1
+    assert result.viewports[0].clipped_text_elements == []
+
+
+def test_clipped_text_is_measured_at_every_viewport_width(run_dir: Path) -> None:
+    page = f'<html><body style="margin:0"><div style="overflow:hidden;width:300px">{_NOWRAP}</div></body></html>'
+
+    assert len(_clipped_text(page, run_dir, width=1440)) == 1
+
+
 STUCK_REVEAL_PAGE = """<!DOCTYPE html><html><head><style>
 body{margin:0}section{min-height:90vh;padding:4rem}.reveal{width:320px;height:180px;opacity:0;background:#102030}
 </style></head><body>

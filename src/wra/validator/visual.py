@@ -17,6 +17,7 @@ BROKEN_IMAGE_PREFIX = "Broken image:"
 EXPOSED_MARKUP_PREFIX = "Exposed markup:"
 OVERFLOW_PREFIX = "Horizontal overflow:"
 CLIPPED_TABLE_PREFIX = "Clipped table:"
+CLIPPED_TEXT_PREFIX = "Clipped text:"
 SCROLLABLE_TABLE_PREFIX = "Scrollable table:"
 STUCK_REVEAL_PREFIX = "Invisible content:"
 RENDER_COLLAPSE_PREFIX = "Render collapse:"
@@ -256,6 +257,18 @@ def find_clipped_table_defects(browser_result: BrowserEvaluationResult | None) -
     if not lines:
         return []
     return [f"{CLIPPED_TABLE_PREFIX} " + "; ".join(lines) + "; let long unbreakable tokens (emails/URLs) in table cells break with `overflow-wrap:anywhere` (and `min-width:0`), or make the wrapper `overflow-x:auto`"]
+
+
+def find_clipped_text_defects(browser_result: BrowserEvaluationResult | None) -> list[str]:
+    if browser_result is None or not browser_result.enabled:
+        return []
+    lines = []
+    for viewport in browser_result.viewports:
+        for element in viewport.clipped_text_elements[:3]:
+            lines.append(f"{viewport.name} {viewport.width}px: {element.container} ({element.container_width}px wide, overflow hidden) cuts off {element.clipped_px}px of text '{element.text}'")
+    if not lines:
+        return []
+    return [f"{CLIPPED_TEXT_PREFIX} " + "; ".join(lines) + "; let long URLs and words wrap with `overflow-wrap:anywhere`, give grid/flex children `min-width:0`, do not nest the card grid inside itself, and drop `overflow:hidden` from the card unless it only rounds an image"]
 
 
 def find_stuck_reveal_defects(browser_result: BrowserEvaluationResult | None) -> list[str]:
@@ -582,6 +595,7 @@ def find_visual_defects(
     findings.extend(find_exposed_markup(html))
     findings.extend(find_overflow_defects(browser_result))
     findings.extend(find_clipped_table_defects(browser_result))
+    findings.extend(find_clipped_text_defects(browser_result))
     findings.extend(find_stuck_reveal_defects(browser_result))
     findings.extend(find_render_collapse_defects(html, browser_result))
     findings.extend(find_split_word_defects(browser_result))

@@ -36,7 +36,7 @@ from wra.validator.link_targets import find_dead_links, find_mislabeled_links, f
 from wra.validator.regression import find_regressions, source_link_defects, undecidable_source_links
 from wra.validator.syntax import find_syntax_defects
 from wra.validator.tokens import extract_visible_text, find_corrupted_tokens
-from wra.validator.visual import browser_craft_metrics, find_refinable_browser_defects, find_stuck_reveal_defects, find_unopenable_menu, find_visual_defects
+from wra.validator.visual import browser_craft_metrics, find_clipped_text_defects, find_refinable_browser_defects, find_stuck_reveal_defects, find_unopenable_menu, find_visual_defects
 from wra.llm.model_selector import ModelSelector
 
 logger = logging.getLogger(__name__)
@@ -398,7 +398,7 @@ def collect_floor_violations(page: PreparedPage, html: str, freedom: ContentFree
     if page.created and page.brief and page.is_entry and not coverage_is_enforced(freedom):
         violations += find_dropped_brief_facts(html, page.brief, limit=_FLOOR_BRIEF_FACT_LIMIT)
     if page.created:
-        violations += _link_target_findings(page, html) + find_broken_anchors(html) + find_unopenable_menu(browser_result) + find_undefined_classes(html)
+        violations += _link_target_findings(page, html) + find_broken_anchors(html) + find_unopenable_menu(browser_result) + find_undefined_classes(html) + find_clipped_text_defects(browser_result)
     return violations + _directive_and_language_findings(page, html)
 
 

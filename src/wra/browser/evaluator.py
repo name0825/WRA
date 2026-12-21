@@ -230,6 +230,135 @@ CLIPPED_TABLES_SCRIPT = """() => {
   }
   return out.slice(0, 10);
 }"""
+CLIPPED_TEXT_SCRIPT = """() => {
+  function selectorFor(el) {
+    const tag = el.tagName.toLowerCase();
+    if (el.id) return `${tag}#${el.id}`;
+    if (el.classList.length) return `${tag}.${Array.from(el.classList).slice(0, 2).join('.')}`;
+    return tag;
+  }
+  function pathFor(el) {
+    const parent = el.parentElement;
+    return parent && parent !== document.body ? `${selectorFor(parent)} > ${selectorFor(el)}` : selectorFor(el);
+  }
+  const styles = new Map();
+  const styleOf = (el) => {
+    let style = styles.get(el);
+    if (!style) { style = getComputedStyle(el); styles.set(el, style); }
+    return style;
+  };
+  const sliderHint = /carousel|slider|swiper|marquee|ticker|slick|splide|glide/i;
+  const isSlider = (el) => {
+    for (let node = el, depth = 0; node && depth < 3; node = node.parentElement, depth++) {
+      if (sliderHint.test(String(node.className && node.className.baseVal !== undefined ? node.className.baseVal : node.className)) || sliderHint.test(node.getAttribute('aria-roledescription') || '')) return true;
+    }
+    return false;
+  };
+  const sliderRows = new Map();
+  const hasOffscreenSlides = (clipper, left, right) => {
+    if (sliderRows.has(clipper)) return sliderRows.get(clipper);
+    let items = Array.from(clipper.children);
+    if (items.length === 1) items = Array.from(items[0].children);
+    const outside = items.filter((item) => {
+      const rect = item.getBoundingClientRect();
+      return rect.width > 0 && (rect.left >= right - 1 || rect.right <= left + 1);
+    });
+    const result = items.length >= 2 && outside.length >= 1;
+    sliderRows.set(clipper, result);
+    return result;
+  };
+  const animatedSelectors = [];
+  const collectAnimated = (rules) => {
+    for (const rule of rules) {
+      if (rule.media && !window.matchMedia(rule.media.mediaText).matches) continue;
+      if (rule.selectorText && rule.style) {
+        if (rule.style.animationName && rule.style.animationName !== 'none' && rule.style.animationIterationCount.includes('infinite')) animatedSelectors.push(rule.selectorText);
+      } else if (rule.cssRules) collectAnimated(rule.cssRules);
+    }
+  };
+  for (const sheet of document.styleSheets) {
+    try { collectAnimated(sheet.cssRules); } catch (e) { continue; }
+  }
+  const isAnimated = (el, style) => {
+    if (style.animationName !== 'none' && style.animationIterationCount.includes('infinite')) return true;
+    if (el.style.animationName && el.style.animationName !== 'none' && el.style.animationIterationCount.includes('infinite')) return true;
+    return animatedSelectors.some((selector) => { try { return el.matches(selector); } catch (e) { return false; } });
+  };
+  const opacities = new Map();
+  const opacityOf = (el) => {
+    if (!el || el === document.documentElement) return 1;
+    if (!opacities.has(el)) opacities.set(el, parseFloat(styleOf(el).opacity) * opacityOf(el.parentElement));
+    return opacities.get(el);
+  };
+  const tableWidths = window.innerWidth <= 768;
+  const found = new Map();
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  const skipTags = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'OPTION', 'TEXTAREA', 'TITLE']);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (!node.nodeValue.trim()) continue;
+    const parent = node.parentElement;
+    if (!parent || skipTags.has(parent.tagName)) continue;
+    if (parent.closest('[aria-hidden="true"], [inert], details:not([open]) > :not(summary)')) continue;
+    if (parent.checkVisibility && !parent.checkVisibility({ contentVisibilityAuto: true, visibilityProperty: true, opacityProperty: true })) continue;
+    const chain = [];
+    let clipper = null;
+    let abandoned = false;
+    for (let el = parent; el && el !== document.body && el !== document.documentElement; el = el.parentElement) {
+      const style = styleOf(el);
+      if (style.position === 'fixed') { abandoned = true; break; }
+      if (style.overflowX === 'auto' || style.overflowX === 'scroll') { abandoned = true; break; }
+      chain.push(el);
+      if (style.overflowX === 'hidden' || style.overflowX === 'clip') { clipper = el; break; }
+    }
+    if (abandoned || !clipper) continue;
+    const box = clipper.getBoundingClientRect();
+    const left = box.left + clipper.clientLeft;
+    const right = left + clipper.clientWidth;
+    const top = box.top + clipper.clientTop;
+    const bottom = top + clipper.clientHeight;
+    if (clipper.clientWidth < 80 || clipper.clientHeight === 0 || clipper.tagName === 'BUTTON' || (clipper.tagName === 'A' && clipper.clientWidth < 200) || clipper.getAttribute('role') === 'button') continue;
+    let intended = isSlider(clipper) || styleOf(clipper).scrollSnapType !== 'none' || opacityOf(parent) < 0.3;
+    for (const el of chain) {
+      if (intended) break;
+      const style = styleOf(el);
+      if (el !== clipper && (parseFloat(style.marginLeft) < 0 || parseFloat(style.marginRight) < 0)) intended = true;
+      else if (style.position === 'absolute' && ['left', 'right'].some((edge) => el.computedStyleMap().get(edge).value < 0)) intended = true;
+      else if (style.textOverflow === 'ellipsis' || (style.webkitLineClamp && style.webkitLineClamp !== 'none')) intended = true;
+      else if (isAnimated(el, style)) intended = true;
+      else if (el !== clipper && style.transform !== 'none' && Math.abs(new DOMMatrix(style.transform).m41) > 1) intended = true;
+      else if (el !== clipper && style.translate !== 'none' && parseFloat(style.translate) !== 0) intended = true;
+      else if (style.position === 'absolute' && el !== clipper && el.offsetParent !== clipper && !clipper.contains(el.offsetParent)) intended = true;
+      else if (tableWidths && el.tagName === 'TABLE' && style.overflowX === 'visible' && el.getBoundingClientRect().width > clipper.clientWidth + 1) intended = true;
+    }
+    if (intended || hasOffscreenSlides(clipper, left, right)) continue;
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    let cut = 0;
+    let side = null;
+    for (const rect of range.getClientRects()) {
+      if (rect.width < 1 || rect.height < 1) continue;
+      if (Math.min(rect.bottom, bottom) - Math.max(rect.top, top) < rect.height / 2) continue;
+      if (rect.left < right && rect.right - right > 4 && rect.right - right > cut) { cut = rect.right - right; side = 'right'; }
+      if (rect.right > left && left - rect.left > 4 && left - rect.left > cut) { cut = left - rect.left; side = 'left'; }
+    }
+    if (!side) continue;
+    const text = node.nodeValue;
+    let from = 0;
+    let to = text.length;
+    for (let i = 0; i < Math.min(text.length, 4000); i++) {
+      range.setStart(node, i);
+      range.setEnd(node, i + 1);
+      const rect = range.getBoundingClientRect();
+      if (rect.width < 0.5) continue;
+      if (side === 'right' && rect.right > right + 0.5) { from = i; break; }
+      if (side === 'left' && rect.left >= left - 0.5) { to = i; break; }
+    }
+    const snippet = text.slice(from, to).replace(/\\s+/g, ' ').trim().slice(0, 70);
+    const previous = found.get(clipper);
+    if (!previous || cut > previous.clipped_px) found.set(clipper, { container: pathFor(clipper), container_width: Math.round(clipper.clientWidth), clipped_px: Math.round(cut), text: snippet });
+  }
+  return Array.from(found.values()).sort((a, b) => b.clipped_px - a.clipped_px).slice(0, 10);
+}"""
 # Rightmost extent of visible text/image content whose vertical position
 # intersects the first screen (the unscrolled viewport). A collapsed
 # multi-column layout that pushes everything but a narrow sidebar below the
@@ -1385,6 +1514,11 @@ class BrowserEvaluator:
                                         logger.warning("Browser viewport clipped-table check failed: name=%s error=%s", viewport.name, exc)
                                         clipped_tables = []
                                 try:
+                                    clipped_text_elements = page.evaluate(CLIPPED_TEXT_SCRIPT)
+                                except Exception as exc:
+                                    logger.warning("Browser viewport clipped-text check failed: name=%s error=%s", viewport.name, exc)
+                                    clipped_text_elements = []
+                                try:
                                     first_screen_max_right = page.evaluate(FIRST_SCREEN_EXTENT_SCRIPT)
                                 except Exception as exc:
                                     logger.warning("Browser viewport first-screen-extent check failed: name=%s error=%s", viewport.name, exc)
@@ -1424,7 +1558,7 @@ class BrowserEvaluator:
                                 except Exception as exc:
                                     logger.warning("Browser viewport text-occlusion check failed: name=%s error=%s", viewport.name, exc)
                                     occluded_text_elements = []
-                                results.append(BrowserViewportResult(name=viewport.name, width=viewport.width, height=viewport.height, horizontal_overflow=metrics["scrollWidth"] > metrics["viewportWidth"], scroll_width=metrics["scrollWidth"], viewport_width=metrics["viewportWidth"], page_height=metrics["pageHeight"], console_errors=console_errors, page_errors=page_errors, screenshot_path=screenshot_path, stylesheet_rule_count=metrics["cssRuleCount"], contrast_failures=failures, broken_images=broken_images, overflow_elements=overflow_elements, clipped_tables=clipped_tables, first_screen_max_right=first_screen_max_right, wrapped_text_elements=wrapped_text_elements, split_word_elements=split_word_elements, vertical_gap_bands=vertical_gap_bands, header_logo_elements=header_logo_elements, edge_hugging_text_elements=edge_hugging_text_elements, header_overlap_pairs=header_overlap_pairs, occluded_text_elements=occluded_text_elements, forced_visible=revealed))
+                                results.append(BrowserViewportResult(name=viewport.name, width=viewport.width, height=viewport.height, horizontal_overflow=metrics["scrollWidth"] > metrics["viewportWidth"], scroll_width=metrics["scrollWidth"], viewport_width=metrics["viewportWidth"], page_height=metrics["pageHeight"], console_errors=console_errors, page_errors=page_errors, screenshot_path=screenshot_path, stylesheet_rule_count=metrics["cssRuleCount"], contrast_failures=failures, broken_images=broken_images, overflow_elements=overflow_elements, clipped_tables=clipped_tables, clipped_text_elements=clipped_text_elements, first_screen_max_right=first_screen_max_right, wrapped_text_elements=wrapped_text_elements, split_word_elements=split_word_elements, vertical_gap_bands=vertical_gap_bands, header_logo_elements=header_logo_elements, edge_hugging_text_elements=edge_hugging_text_elements, header_overlap_pairs=header_overlap_pairs, occluded_text_elements=occluded_text_elements, forced_visible=revealed))
                                 logger.info("Browser viewport completed: name=%s overflow=%s console_errors=%d page_errors=%d", viewport.name, results[-1].horizontal_overflow, len(console_errors), len(page_errors))
                                 if not text_width_measured:
                                     text_width_measured = True

@@ -53,6 +53,13 @@ class ClippedTable(BaseModel):
     container_width: int
 
 
+class ClippedTextElement(BaseModel):
+    container: str
+    container_width: int
+    clipped_px: int
+    text: str
+
+
 class WrappedTextElement(BaseModel):
     selector: str
     text: str
@@ -114,6 +121,7 @@ class BrowserViewportResult(BaseModel):
     broken_images: list[str] = Field(default_factory=list)
     overflow_elements: list[OverflowElement] = Field(default_factory=list)
     clipped_tables: list[ClippedTable] = Field(default_factory=list)
+    clipped_text_elements: list[ClippedTextElement] = Field(default_factory=list)
     first_screen_max_right: int | None = None
     wrapped_text_elements: list[WrappedTextElement] = Field(default_factory=list)
     split_word_elements: list[SplitWordElement] = Field(default_factory=list)

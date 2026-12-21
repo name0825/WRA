@@ -3,9 +3,9 @@ import re
 import pytest
 
 from wra.browser.models import BrowserEvaluationResult,BrowserViewportResult, EdgeHuggingTextElement, HeaderLogoElement, HeaderOverlapPair, OccludedTextElement, OverflowElement, SplitWordElement, VerticalGapBand, WrappedTextElement
-from wra.browser.models import ClippedTable
+from wra.browser.models import ClippedTable, ClippedTextElement
 from wra.core.models import FeatureModel, Image, Media
-from wra.validator.visual import STUCK_REVEAL_PREFIX, find_clipped_table_defects, find_refinable_browser_defects, find_stuck_reveal_defects
+from wra.validator.visual import STUCK_REVEAL_PREFIX, find_clipped_table_defects, find_clipped_text_defects, find_refinable_browser_defects, find_stuck_reveal_defects
 from wra.validator.visual import EDGE_HUGGING_TEXT_PREFIX, HEADER_OVERLAP_PREFIX, IMAGES_DROPPED_PREFIX, IMAGES_MISSING_PREFIX, OCCLUDED_TEXT_PREFIX, OVERSIZED_HEADER_LOGO_PREFIX, OVERWIDE_CONTENT_PREFIX, RENDER_COLLAPSE_PREFIX, SPLIT_WORD_PREFIX, VERTICAL_GAP_PREFIX, WIDE_TEXT_WIDTH_PREFIX, find_split_word_defects, find_broken_image_markup, find_edge_hugging_text_defects, find_exposed_markup, find_header_overlap_defects, find_missing_content_images, find_occluded_text_defects, find_oversized_header_logo_defects, find_overflow_defects, find_overwide_content_defects, find_render_collapse_defects, find_vertical_gap_defects, find_visual_defects, find_wide_text_width_defects, _is_unstyled
 
 
@@ -771,6 +771,37 @@ def test_a_clipped_table_flows_through_find_visual_defects() -> None:
     findings = find_visual_defects("<style>body{color:red}</style>", _features([]), _table_result("hidden"))
 
     assert sum(finding.startswith("Clipped table:") for finding in findings) == 1
+
+
+def _clipped_text_result(*elements: ClippedTextElement) -> BrowserEvaluationResult:
+    return BrowserEvaluationResult(enabled=True, viewports=[
+        BrowserViewportResult(name="desktop", width=1440, height=900, viewport_width=1440, scroll_width=1440, clipped_text_elements=list(elements)),
+        BrowserViewportResult(name="mobile", width=390, height=844, viewport_width=390, scroll_width=390),
+    ])
+
+
+def test_clipped_text_is_reported_once_with_container_px_snippet_and_fix() -> None:
+    result = _clipped_text_result(ClippedTextElement(container=".project-grid > div.overflow-hidden", container_width=520, clipped_px=82, text="(https://github.com/name0825/WRA)"))
+
+    findings = find_clipped_text_defects(result)
+
+    assert len(findings) == 1
+    assert findings[0].startswith("Clipped text:")
+    assert "desktop 1440px: .project-grid > div.overflow-hidden (520px wide, overflow hidden) cuts off 82px of text '(https://github.com/name0825/WRA)'" in findings[0]
+    assert "overflow-wrap:anywhere" in findings[0] and "min-width:0" in findings[0] and "nest the card grid" in findings[0]
+    assert sum(finding.startswith("Clipped text:") for finding in find_visual_defects("<style>body{color:red}</style>", _features([]), result)) == 1
+
+
+def test_no_clipped_text_is_no_finding() -> None:
+    assert find_clipped_text_defects(_clipped_text_result()) == []
+    assert find_clipped_text_defects(BrowserEvaluationResult(enabled=False)) == []
+    assert find_clipped_text_defects(None) == []
+
+
+def test_old_saved_viewport_results_without_clipped_text_still_load() -> None:
+    viewport = BrowserViewportResult.model_validate({"name": "mobile", "width": 390, "height": 844, "clipped_tables": []})
+
+    assert viewport.clipped_text_elements == []
 
 
 def test_a_scrollable_table_is_a_refiner_advisory_without_craft() -> None:

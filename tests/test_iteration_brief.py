@@ -170,6 +170,20 @@ def test_an_unopened_mobile_menu_fails_the_floor_of_created_pages_only(tmp_path:
         assert not any(item.startswith(MOBILE_MENU_PREFIX) for item in collect_floor_violations(_page(tmp_path), html, "low", browser_result))
 
 
+def test_clipped_text_fails_the_floor_of_created_pages_only(tmp_path: Path) -> None:
+    from wra.browser.models import BrowserViewportResult, ClippedTextElement
+    from wra.core.iteration import collect_floor_violations
+    from wra.validator.visual import CLIPPED_TEXT_PREFIX
+
+    html = "<html><body><p>Body</p></body></html>"
+    clipped = BrowserEvaluationResult(enabled=True, viewports=[BrowserViewportResult(name="mobile", width=390, height=844, clipped_text_elements=[ClippedTextElement(container="div.card", container_width=300, clipped_px=60, text="(https://github.com/x/y)")])])
+
+    assert sum(item.startswith(CLIPPED_TEXT_PREFIX) for item in collect_floor_violations(_page(tmp_path), html, "low", clipped)) == 1
+    assert not any(item.startswith(CLIPPED_TEXT_PREFIX) for item in collect_floor_violations(_page(tmp_path, created=False), html, "madmax", clipped))
+    assert not any(item.startswith(CLIPPED_TEXT_PREFIX) for item in collect_floor_violations(_page(tmp_path), html, "low", BrowserEvaluationResult(enabled=True)))
+    assert not any(item.startswith(CLIPPED_TEXT_PREFIX) for item in collect_floor_violations(_page(tmp_path), html, "low", None))
+
+
 def test_dead_and_nested_links_are_fed_back_for_created_pages_only(tmp_path: Path) -> None:
     from wra.core.iteration import _link_target_findings
 

@@ -1439,6 +1439,18 @@ def test_clipped_table_finding_caps_responsive_design_but_scrollable_does_not(tm
     assert result.visual_hierarchy.score == 8.0
 
 
+def test_clipped_text_finding_caps_responsive_design(tmp_path):
+    prompt_path = tmp_path / "system.md"
+    prompt_path.write_text("Evaluate this page.", encoding="utf-8")
+    client = FakeLLMClient(RuntimeError("unused"), _evaluation_response())
+    evaluator = LLMEvaluator(client, "evaluator-model", prompt_path=prompt_path, min_num_ctx=1000, max_num_ctx=32768, ceiling_num_ctx=32768, max_retries=1, growth_power=2.0)
+
+    result = evaluator.evaluate(FeatureModel(), make_spec(), "<html></html>", visual_findings=["Clipped text: mobile 390px: div.card (300px wide, overflow hidden) cuts off 60px of text '(https://github.com/x/y)'"])
+
+    assert result.responsive_design.score <= 6.0
+    assert result.visual_hierarchy.score == 8.0
+
+
 def test_stuck_reveal_finding_caps_visual_hierarchy_and_readability_by_count(tmp_path):
     def run(count):
         evaluator = _evaluator_with_payload(tmp_path, _payload_with(visual_hierarchy={"score": 10, "feedback": ""}, readability={"score": 10, "feedback": ""}))

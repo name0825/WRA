@@ -25,7 +25,7 @@ from wra.validator.dates import DROPPED_DATE_PREFIX, MISPAIRED_DATE_PREFIX, date
 from wra.validator.quantities import DROPPED_QUANTITY_PREFIX, FAQ_QUESTION_PREFIX
 from wra.validator.names import FULL_NAME as _FULL_NAME, MISNAMED_PERSON_PREFIX
 from wra.validator.tokens import extract_visible_text, normalize_for_match
-from wra.validator.visual import BROKEN_IMAGE_PREFIX, CLIPPED_TABLE_PREFIX, EXPOSED_MARKUP_PREFIX, IMAGES_DROPPED_PREFIX, IMAGES_MISSING_PREFIX, LOW_CONTRAST_PREFIX, OVERFLOW_PREFIX, OVERWIDE_CONTENT_PREFIX, RENDER_COLLAPSE_PREFIX, STUCK_REVEAL_PREFIX, UNSTYLED_PREFIX, WIDE_TEXT_WIDTH_PREFIX, find_broken_image_markup
+from wra.validator.visual import BROKEN_IMAGE_PREFIX, CLIPPED_TABLE_PREFIX, CLIPPED_TEXT_PREFIX, EXPOSED_MARKUP_PREFIX, IMAGES_DROPPED_PREFIX, IMAGES_MISSING_PREFIX, LOW_CONTRAST_PREFIX, OVERFLOW_PREFIX, OVERWIDE_CONTENT_PREFIX, RENDER_COLLAPSE_PREFIX, STUCK_REVEAL_PREFIX, UNSTYLED_PREFIX, WIDE_TEXT_WIDTH_PREFIX, find_broken_image_markup
 
 logger = logging.getLogger(__name__)
 
@@ -171,6 +171,10 @@ def _apply_deterministic_caps(parsed: dict, ux_findings: list[str], visual_findi
     clipped_table = next((finding for finding in visual_findings if finding.startswith(CLIPPED_TABLE_PREFIX)), None)
     if clipped_table is not None:
         _apply_dimension_cap(parsed, "responsive_design", _SEEN_DEFECT_CAP, clipped_table)
+
+    clipped_text = next((finding for finding in visual_findings if finding.startswith(CLIPPED_TEXT_PREFIX)), None)
+    if clipped_text is not None:
+        _apply_dimension_cap(parsed, "responsive_design", _SEEN_DEFECT_CAP, clipped_text)
 
     narrow_text = next((finding for finding in visual_findings if finding.startswith(WIDE_TEXT_WIDTH_PREFIX)), None)
     if narrow_text is not None:
