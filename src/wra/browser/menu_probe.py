@@ -86,7 +86,8 @@ DETECT_SCRIPT = (
   const linksIn = (root, into) => { root.querySelectorAll('a[href]').forEach(a => { if (ok(a) && !into.includes(a)) into.push(a); }); return into; };
   const pool = [];
   outer.forEach(n => linksIn(n, pool));
-  if (!pool.length) linksIn(document, []).filter(a => a.closest('header')).forEach(a => pool.push(a));
+  const headerOnly = !pool.length;
+  if (headerOnly) linksIn(document, []).filter(a => a.closest('header')).forEach(a => pool.push(a));
   const linkSet = new Set(pool);
   const BAD = /theme|dark|light-?mode|lang|locale|search|cart|faq|accordion|modal|scroll|top/i;
   const MATCH = /menu|nav|burger|hamburger|toggle/i;
@@ -145,13 +146,14 @@ DETECT_SCRIPT = (
       if (best) linksIn(best, links);
     }
   }
+  const fromHeader = !toggle && !links.length && headerOnly;
   if (!links.length) links = pool;
   links.forEach((a, i) => a.setAttribute('data-wra-link', i));
   const real = links.filter(a => !HOME.test(a.getAttribute('href')));
   const hrefs = new Set(real.map(a => a.getAttribute('href')));
   const elsewhere = new Set([...document.querySelectorAll('a[href]')].filter(a => !a.closest('footer') && !links.includes(a) && hrefs.has(a.getAttribute('href')) && shown(a)).map(a => a.getAttribute('href')));
   const control = !toggle && ([...document.querySelectorAll('button,[role=button],summary,label,[aria-expanded],[aria-controls],[onclick]')].some(maybeToggle) || elsewhere.size * 2 > hrefs.size);
-  return {links: links.length, real: real.length, visible: links.filter(inView).length, shown: real.filter(shown).length, control, toggle: toggle ? selectorFor(toggle) : null, aria: toggle ? toggle.getAttribute('aria-expanded') : null};
+  return {links: links.length, real: real.length, visible: links.filter(inView).length, shown: real.filter(shown).length, control, fromHeader, toggle: toggle ? selectorFor(toggle) : null, aria: toggle ? toggle.getAttribute('aria-expanded') : null};
 }"""
 )
 
@@ -161,7 +163,9 @@ MISSING_NAV_SCRIPT = (
     + _TOGGLE_HELPERS
     + r"""
   const NOT_MENU = /위로|to-?top|back-?to-?top|scroll-?top|theme|dark-?mode|light-?mode|테마/i;
-  const sections = [...document.querySelectorAll('h2')].filter(h => h.checkVisibility() && h.getBoundingClientRect().height > 0).length;
+  const visibleEl = (el) => el.checkVisibility() && el.getBoundingClientRect().height > 0;
+  const headed = [...document.querySelectorAll('section')].filter(s => !s.parentElement.closest('section') && visibleEl(s) && ![...s.querySelectorAll('h1')].some(visibleEl) && [...s.querySelectorAll('h2,h3')].some(visibleEl)).length;
+  const sections = Math.max([...document.querySelectorAll('h2')].filter(visibleEl).length, headed);
   const allSections = document.querySelectorAll('h2').length;
   const targets = new Set();
   document.querySelectorAll('a[href^="#"]').forEach(a => {
@@ -338,6 +342,8 @@ def probe_mobile_menu(browser, page_url: str, allowed_root: Path, timeout_ms: in
         found: dict[str, Any] = page.evaluate(DETECT_SCRIPT)
         links = found["links"]
         if links and not found["toggle"]:
+            if found["fromHeader"] and found["shown"]:
+                return _missing_nav_probe(page, viewport)
             return _hidden_nav_probe(page, found, viewport)
         if not links and not found["toggle"]:
             return _missing_nav_probe(page, viewport)

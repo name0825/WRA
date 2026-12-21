@@ -433,6 +433,54 @@ def test_script_driven_navigation_widgets_are_not_reported_as_missing_navigation
     assert probe is None or probe.nav_missing is False
 
 
+def _h3_sections(count: int, height: int = 700) -> str:
+    return "".join(f'<section id="p{i}"><h3>Project {i}</h3><p>Text</p><div style="height:{height}px"></div></section>' for i in range(count))
+
+
+def test_top_level_sections_titled_with_h3_count_as_sections(tmp_path: Path) -> None:
+    probe = _probe(_page("", f'<main><h1>Brand</h1><section><h2>About</h2><p>Hi</p></section>{_h3_sections(5)}</main>'), tmp_path)
+
+    assert probe is not None and probe.nav_missing is True and probe.sections == 6
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        '<main><h1>Brand</h1><section>' + "".join(f"<article><h3>Card {i}</h3><div style='height:700px'></div></article>" for i in range(6)) + "</section></main>",
+        '<main><section><h1>Brand</h1><h3>Tagline</h3></section>' + _h3_sections(3) + "</main>",
+        '<main><section><h3>All</h3>' + _h3_sections(5) + "</section></main>",
+    ],
+    ids=["cards-in-one-section", "hero-section", "nested-sections"],
+)
+def test_h3_cards_the_hero_and_nested_sections_do_not_inflate_the_section_count(tmp_path: Path, body: str) -> None:
+    probe = _probe(_page("", body), tmp_path)
+
+    assert probe is None or probe.nav_missing is False
+
+
+HEADER_CONTACTS = '<a href="https://github.com/x/y">GitHub</a><a href="mailto:a@b.co">Mail</a><a href="tel:+8210">Call</a>'
+
+
+def test_a_header_wrapping_the_hero_is_not_taken_for_navigation(tmp_path: Path) -> None:
+    probe = _probe(_long_page(before=f'<header><h1>Hero</h1><a href="#s1">Start</a>{HEADER_CONTACTS}</header>'), tmp_path)
+
+    assert probe is not None and probe.nav_missing is True and probe.sections == 5
+
+
+@pytest.mark.parametrize(
+    "before",
+    [
+        f'<header><h1>Hero</h1>{SECTION_LINKS}{HEADER_CONTACTS}</header>',
+        f'<header><h1>Hero</h1><a href="projects.html">Projects</a>{HEADER_CONTACTS}</header>',
+    ],
+    ids=["in-page-links", "page-link"],
+)
+def test_a_header_without_nav_that_links_to_sections_or_pages_still_counts_as_navigation(tmp_path: Path, before: str) -> None:
+    probe = _probe(_long_page(before=before), tmp_path)
+
+    assert probe is None or probe.nav_missing is False
+
+
 def test_a_missing_navigation_is_not_reported_for_a_page_that_was_not_created() -> None:
     probe = MobileMenuProbe(width=390, opened=False, keyboard_opened=False, nav_missing=True, sections=5, reason="x")
 
