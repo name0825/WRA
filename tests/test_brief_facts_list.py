@@ -364,3 +364,79 @@ def test_a_hangul_transliteration_satisfies_a_latin_identifier_but_not_a_longer_
     assert find_dropped_brief_facts("<p>도구 모음, 도커 컨테이너 배포, 자바 서버 개발</p>", brief) == []
     assert _items(find_dropped_brief_facts("<p>도구 모음, 도커 컨테이너 배포, 자바스크립트 서버 개발</p>", brief)) == ["Java 서버 개발"]
     assert _items(find_dropped_brief_facts("<p>도구 모음, 자바 서버 개발, 컨테이너 배포</p>", brief)) == ["Docker 컨테이너 배포"]
+
+
+LONG_BRIEF = """## 프로젝트
+### WRA
+* 설명: 기존 HTML 사이트를 분석해 새 HTML을 생성하는 파이프라인입니다. 마크다운 브리프만 있으면 됩니다.
+* 주요 기능: 원본 콘텐츠와 구조 추출, 디자인 명세 작성, HTML 자동 검증과 보정, Playwright로 데스크톱·태블릿·모바일을 렌더링해 점수 기반으로 회차를 반복
+### Token Monitor
+* 설명: Claude Code와 Codex의 사용량 한도를 보여주는 Windows 오버레이입니다.
+* 주요 기능: 툴별 사용률 표시, 사용률 구간에 따른 색상 변화, 클릭 통과와 항상 위 표시, 트레이 메뉴와 업데이트 주기 설정, Windows 시작 시 자동 실행
+"""
+
+
+def _long_page(wra: str, tray: str, color: str = "툴별 사용률 표시 사용률 구간에 따른 색상 변화") -> str:
+    return f"""<html><body><button aria-label="메뉴 열기">=</button>
+<section><h3>WRA</h3><p>기존 HTML 사이트를 분석해 새 HTML을 생성하는 파이프라인입니다. 마크다운 브리프만 있으면 됩니다.</p>
+<p>원본 콘텐츠와 구조 추출 디자인 명세 작성 HTML 자동 검증과 보정 {wra}</p></section>
+<section><h3>Token Monitor</h3><p>Claude Code와 Codex의 사용량 한도를 보여주는 Windows 오버레이입니다.</p>
+<p>{color} 클릭 통과와 항상 위 표시 {tray} Windows 시작 시 자동 실행</p></section>
+</body></html>"""
+
+
+WRA_FULL = "Playwright로 데스크톱·태블릿·모바일을 렌더링해 점수 기반으로 회차를 반복"
+TRAY_FULL = "트레이 메뉴와 업데이트 주기 설정"
+
+
+def _item_findings(page: str) -> list[str]:
+    return [finding for finding in find_dropped_brief_facts(page, LONG_BRIEF) if f"{MISSING_BRIEF_FACT_PREFIX}: item " in finding]
+
+
+def test_a_long_list_member_that_is_kept_verbatim_passes() -> None:
+    assert _item_findings(_long_page(WRA_FULL, TRAY_FULL)) == []
+
+
+def test_a_long_member_dropped_from_a_list_is_flagged_despite_a_menu_button_label() -> None:
+    assert _item_findings(_long_page(WRA_FULL, "")) == [f"{MISSING_BRIEF_FACT_PREFIX}: item {TRAY_FULL}"]
+
+
+def test_a_long_member_reduced_to_a_few_words_is_flagged() -> None:
+    assert _item_findings(_long_page("Playwright 렌더링 평가", TRAY_FULL)) == [f"{MISSING_BRIEF_FACT_PREFIX}: item {WRA_FULL}"]
+
+
+def test_a_long_member_with_only_one_of_its_clauses_left_is_flagged() -> None:
+    assert _item_findings(_long_page(WRA_FULL, "트레이 메뉴")) == [f"{MISSING_BRIEF_FACT_PREFIX}: item {TRAY_FULL}"]
+
+
+def test_a_reworded_long_member_is_not_flagged() -> None:
+    for wra in ("Playwright 기반 반응형 렌더링 테스트 (데스크톱/태블릿/모바일) 점수 기반 반복 최적화", "Playwright를 통한 다중 디바이스 렌더링 및 점수 기반 회차 반복"):
+        assert _item_findings(_long_page(wra, TRAY_FULL)) == []
+    for tray in ("트레이 메뉴 및 업데이트 주기 설정", "트레이 메뉴, 업데이트 주기 설정"):
+        assert _item_findings(_long_page(WRA_FULL, tray)) == []
+    assert _item_findings(_long_page(WRA_FULL, TRAY_FULL, "툴별 사용률 표시 사용량 구간에 따라 색상을 변화시켜")) == []
+    assert _item_findings(_long_page(WRA_FULL, TRAY_FULL).replace("클릭 통과와 항상 위 표시", "클릭 통과(Click-through) 및 항상 위 표시")) == []
+
+
+def test_a_prose_description_with_commas_is_still_one_item() -> None:
+    page = _long_page(WRA_FULL, TRAY_FULL).replace("기존 HTML 사이트를 분석해 새 HTML을 생성하는 파이프라인입니다.", "HTML 생성기입니다.")
+
+    assert _item_findings(page) == []
+
+
+def test_a_long_member_present_in_its_own_block_is_not_reported_as_misplaced() -> None:
+    assert not any("missing under" in finding for finding in find_dropped_brief_facts(_long_page(WRA_FULL, TRAY_FULL), LONG_BRIEF))
+
+
+def test_a_two_clause_english_sentence_reworded_is_not_split() -> None:
+    brief = "## 프로젝트\n- Built a real-time dashboard for monitoring factory sensors, reducing the average incident response time by forty percent\n"
+    page = "<html><body><p>A live monitoring dashboard for factory sensors that cut incident response by 40%</p></body></html>"
+
+    assert find_dropped_brief_facts(page, brief) == []
+
+
+def test_a_two_clause_korean_phrase_reworded_is_not_split() -> None:
+    brief = "## 프로젝트\n- 사용자의 질문을 분석하는 자연어 처리 모듈, 관련 문서를 빠르게 찾아주는 벡터 검색 엔진\n"
+    page = "<html><body><p>질문을 이해하는 NLP 모듈과 문서를 찾는 벡터 검색</p></body></html>"
+
+    assert find_dropped_brief_facts(page, brief) == []

@@ -54,6 +54,7 @@ _DATE_IN_VALUE_RE = re.compile(r"(?<![\d.])(20\d{2})\s*(?:[.\-/]|년)\s*(\d{1,2}
 _LABEL_WINDOW = 60
 _VOID_TAGS = frozenset({"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"})
 _LABEL_CHUNK_MAX = 40
+_LONG_MEMBER_SHARE = 0.5
 _REGION_ATTRIBUTES = ("alt", "title", "aria-label", "href")
 _STOPWORDS = frozenset({
     "and", "the", "using", "use", "with", "for", "of", "to", "in", "on", "an", "or", "is", "are", "by", "from", "as", "at", "be",
@@ -236,9 +237,20 @@ def _list_members(item: str) -> list[str]:
     if len(members) < 2 or members[:-1] and any(member.endswith(("고", "며", "서", "여")) for member in members[:-1]):
         return [item]
     for member in members:
-        if len(member) > 40 or len(_tokens(member)) > 4 or member.endswith(("다", "요", ".")):
+        if member.endswith(("다", "요", ".")):
             return [item]
+    long_flags = [_is_long_member(member, _tokens(member)) for member in members]
+    if any(long_flags) and len(members) < 3 and all(long_flags):
+        return [item]
     return members
+
+
+def _stem(token: str) -> str:
+    return token[:2] if re.fullmatch(r"[가-힣]{3,}", token) else token
+
+
+def _is_long_member(member: str, tokens: list[str]) -> bool:
+    return len(member) > 40 or len(tokens) > 4
 
 
 def _token_on_page(token: str, page: str, words: str | None = None) -> bool:
@@ -479,7 +491,7 @@ def _misplaced_members(html: str, brief: str) -> list[tuple[str, str]]:
                 if not own:
                     own, shared = tokens, []
                 latin = [token for token in own if len(token) >= 3 and token[0].isascii()]
-                if len(members) > 1 and latin:
+                if len(members) > 1 and latin and not _is_long_member(member, tokens):
                     own = latin
                 if not (any(_token_on_page(token, page, words) or _transliterated_on_page(token, page) for token in own) or any(_token_on_page(token, labels) for token in shared)):
                     missing.append(member)
@@ -544,6 +556,12 @@ def find_dropped_brief_facts(html: str, brief: str, limit: int = _MAX_FINDINGS) 
                     continue
                 seen_items.add(key)
                 transliterate = False
+                if len(members) > 1 and _is_long_member(member, tokens):
+                    distinct = list({_squash(token): token for token in tokens}.values())
+                    present = sum(_token_on_page(_stem(token), page, words) or _transliterated_on_page(token, page) for token in distinct)
+                    if present < len(distinct) * _LONG_MEMBER_SHARE:
+                        findings.append(f"{MISSING_BRIEF_FACT_PREFIX}: item {member.strip()}")
+                    continue
                 if len(members) > 1:
                     latin = [token for token in tokens if len(token) >= 3 and re.match("[A-Za-z]", token)]
                     if latin and any(re.match("[가-힣]", token) for token in tokens):
