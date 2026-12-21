@@ -153,6 +153,47 @@ def test_translucent_non_rgb_background_composites_over_its_parent(translucent: 
     assert failures[0].ratio == pytest.approx(contrast_ratio((255, 255, 255), (141.5, 156.0, 198.5)), abs=0.3)
 
 
+_DECORATION_STYLE = "body { background: #fff; } header { position: relative; } .deco { position: absolute; inset: 0; background-image: linear-gradient(#ccc, #ccc); opacity: .2; pointer-events: none; } .btn { display: inline-block; padding: 8px; color: #38bdf8; background: #38bdf8; } .plain { color: #fff; }"
+_DECORATION = '<div class="deco"></div>'
+
+
+def test_decoration_below_the_opaque_background_of_the_text_is_ignored() -> None:
+    failures = _rendered_failures(_DECORATION_STYLE + " section { position: relative; padding: 40px; }", f'<header>{_DECORATION}<section><a class="btn" href="#">Hero button</a></section></header>')
+
+    assert [failure.text for failure in failures] == ["Hero button"]
+    assert failures[0].ratio == pytest.approx(1.0, abs=0.05)
+
+
+def test_decoration_with_higher_z_index_stays_unknown() -> None:
+    style = _DECORATION_STYLE.replace("opacity: .2;", "opacity: .2; z-index: 1;") + " section { position: relative; padding: 40px; }"
+
+    assert _rendered_failures(style, f'<header>{_DECORATION}<section><a class="btn" href="#">Hero button</a></section></header>') == []
+
+
+def test_positioned_decoration_over_a_non_positioned_element_stays_unknown() -> None:
+    style = _DECORATION_STYLE + " section { padding: 40px; }"
+
+    assert _rendered_failures(style, f'<header>{_DECORATION}<section><a class="btn" href="#">Hero button</a></section></header>') == []
+
+
+def test_decoration_later_in_the_document_stays_unknown() -> None:
+    style = _DECORATION_STYLE + " section { position: relative; padding: 40px; }"
+
+    assert _rendered_failures(style, f'<header><section><a class="btn" href="#">Hero button</a></section>{_DECORATION}</header>') == []
+
+
+def test_text_without_its_own_opaque_background_over_decoration_stays_unknown() -> None:
+    style = _DECORATION_STYLE + " section { position: relative; padding: 40px; }"
+
+    assert _rendered_failures(style, f'<header>{_DECORATION}<section><p class="plain">Hero text</p></section></header>') == []
+
+
+def test_clipped_text_is_skipped_even_below_the_overlapping_decoration() -> None:
+    style = _DECORATION_STYLE + " section { position: relative; padding: 40px; } .btn { position: absolute; clip-path: inset(50%); }"
+
+    assert _rendered_failures(style, f'<header>{_DECORATION}<section><a class="btn" href="#">Hero button</a></section></header>') == []
+
+
 def test_find_contrast_defects_counts_only_severe_failures() -> None:
     findings = find_contrast_defects(_result(_failure("Severe", 2.1), _failure("Mild 1", 3.5), _failure("Mild 2", 4.1)))
 
