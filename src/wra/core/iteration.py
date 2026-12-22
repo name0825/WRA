@@ -21,7 +21,7 @@ from wra.generator.style_check import find_undefined_classes
 from wra.designer.schema import DesignSpec
 from wra.validator.adherence import find_directive_deviations, find_unapplied_design_tokens
 from wra.validator.anchors import find_broken_anchors
-from wra.validator.brief_facts import MISSING_BRIEF_FACT_PREFIX, brief_fact_sections, find_dropped_brief_facts, find_invented_emails, locate_brief_facts
+from wra.validator.brief_facts import MISSING_BRIEF_FACT_PREFIX, brief_fact_sections, find_dropped_brief_facts, find_invented_emails, find_invented_expansions, find_overstated_role, locate_brief_facts
 from wra.validator.browser_errors import find_browser_errors
 from wra.validator.claims import find_unsupported_claims
 from wra.validator.craft import find_refinable_craft_defects
@@ -206,7 +206,7 @@ def _brief_fact_findings(page: PreparedPage, html: str) -> list[str]:
 
 def _link_target_findings(page: PreparedPage, html: str) -> list[str]:
     findings = find_mislabeled_links(html, (page.brief or page.site_brief) if page.created else "")
-    return findings + find_dead_links(html) + find_nested_links(html) + find_invented_emails(html, page.brief or page.site_brief) if page.created else findings
+    return findings + find_dead_links(html) + find_nested_links(html) + find_invented_emails(html, page.brief or page.site_brief) + find_overstated_role(html, page.brief or page.site_brief) + find_invented_expansions(html, page.brief or page.site_brief) if page.created else findings
 
 
 def _dropped_date_findings(page: PreparedPage, html: str) -> list[str]:

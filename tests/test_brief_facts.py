@@ -275,3 +275,122 @@ def test_find_invented_emails_ignores_git_remotes_and_package_versions_but_not_r
 
     findings = find_invented_emails("<p>Mail contact@example.com.</p><p>or sales@example.org: call us</p><p>x@host.dev</p>", brief)
     assert [address for address in ("contact@example.com", "sales@example.org", "x@host.dev") if any(f'"{address}"' in finding for finding in findings)] == ["contact@example.com", "sales@example.org", "x@host.dev"]
+
+
+def test_find_overstated_role_flags_present_tense_claims_only() -> None:
+    from wra.validator.brief_facts import find_overstated_role
+
+    brief = "- 이름: 박민재\n- 소개: 백엔드 개발자를 목표로 공부하는 대학생입니다.\n- 진로 목표: 백엔드 개발자"
+    page = "<p>재학 중인 <span>백엔드 개발자</span>입니다. 시스템을 구축하는 개발자입니다.</p><p>저는 백엔드 개발자 박민재입니다.</p>"
+    findings = find_overstated_role(page, brief)
+    assert len(findings) == 3
+    assert all("목표" in finding for finding in findings)
+
+    clean = (
+        "<h1>백엔드 개발자</h1><p>Backend Developer</p><p>백엔드 개발자 지망생입니다. 개발자로 성장하는 개발자입니다.</p>"
+        "<p>도구를 보여주는 개발자가 관리합니다.</p><title>박민재 - 백엔드 개발자 포트폴리오</title>"
+    )
+    assert find_overstated_role(clean, brief) == []
+    assert find_overstated_role(page, "- 직무: 백엔드 개발자") == []
+    assert find_overstated_role(page, brief + "\n- 저는 현직 개발자입니다.") == []
+
+
+def test_find_invented_expansions_flags_spellings_the_brief_does_not_give() -> None:
+    from wra.validator.brief_facts import find_invented_expansions
+
+    brief = "### DMW\n\n- 설명: 장치 관리\n\n### WRA\n\n- 설명: 파이프라인"
+    page = "<h3>DMW: Device Management Web</h3><article><h3>WRA</h3><p>설명</p><p>Web Replication Automation</p></article><p>Device</p><p>Management</p><p>Web</p>"
+    findings = find_invented_expansions(page, brief)
+    assert len(findings) == 2
+    assert '"Device Management Web"' in findings[0] and '"Web Replication Automation"' in findings[1]
+    assert find_invented_expansions(page, brief + "\nDevice Management Web, Web Replication Automation") == []
+    assert find_invented_expansions("<p>Token Monitor, Windows Remote Access</p>", "## Token Monitor") == []
+
+
+_GOAL_BRIEF = "- 이름: 박민재\n- 소개: 백엔드 개발자를 목표로 공부하는 대학생입니다.\n- 진로 목표: 백엔드 개발자"
+
+
+@pytest.mark.parametrize("brief", [
+    "- 소개: 5년차 백엔드 개발자\n- 성과: 개발자 채용 준비 과정 개선",
+    "- 직무: 백엔드 개발자\n- 활동: 학생 개발자 모임 운영",
+    "- 소개: 꾸준히 성장하는 백엔드 개발자입니다.",
+    _GOAL_BRIEF + "\n- 현재: 스타트업에서 백엔드 개발자로 근무 중",
+    _GOAL_BRIEF + "\n- 직무: 백엔드 개발자",
+])
+def test_find_overstated_role_stays_silent_when_the_brief_states_the_role(brief: str) -> None:
+    from wra.validator.brief_facts import find_overstated_role
+
+    assert find_overstated_role("<p>재학 중인 백엔드 개발자입니다.</p>", brief) == []
+
+
+def test_find_overstated_role_needs_the_person_as_subject() -> None:
+    from wra.validator.brief_facts import find_overstated_role
+
+    others = "<p>멘토는 10년차 개발자입니다.</p><p>이 도구의 주 사용자는 개발자입니다.</p><p>예비 개발자입니다.</p><p>백엔드를 지향하는 개발자입니다.</p><p>배우는 개발자입니다.</p><p>개발자를 향해 가는 개발자입니다.</p>"
+    assert find_overstated_role(others, _GOAL_BRIEF) == []
+    own = "<p>저는 백엔드 개발자입니다.</p><p>박민재는 개발자입니다.</p>"
+    assert len(find_overstated_role(own, _GOAL_BRIEF)) == 2
+
+
+@pytest.mark.parametrize(("page", "brief"), [
+    ("<nav><a>Work</a> <a>Resume</a> <a>About</a></nav><h3>WRA</h3>", "### WRA"),
+    ("<p>WRA</p><p>Web React Angular</p>", "### WRA\n- 기술: Web, React, Angular"),
+    ("<p>Device Management Web (DMW)</p>", "### DMW\n- Device-Management Web"),
+    ("<p>Device Management Web (DMW)</p>", "### DMW\n- **D**evice **M**anagement **W**eb"),
+    ("<h2>AI</h2><p>Apple Intelligence support</p>", "## AI"),
+    ("<p>Apache Pulsar Integration</p>", "## API"),
+])
+def test_find_invented_expansions_ignores_runs_that_do_not_expand_the_acronym(page: str, brief: str) -> None:
+    from wra.validator.brief_facts import find_invented_expansions
+
+    assert find_invented_expansions(page, brief) == []
+
+
+def test_find_invented_expansions_flags_a_two_letter_acronym_only_when_adjacent() -> None:
+    from wra.validator.brief_facts import find_invented_expansions
+
+    assert len(find_invented_expansions("<p>RT (Real Time)</p>", "## RT")) == 1
+
+
+@pytest.mark.parametrize("brief", [
+    "- 소개: 서버를 만드는 백엔드 개발자\n- 프로젝트 목표: 개발자 생산성 향상",
+    "- 경력: ABC사 백엔드 개발자 (2023~현재)\n- 목표: 풀스택 개발자",
+    "- Position: 백엔드 개발자\n- 목표: 시니어 개발자",
+])
+def test_find_overstated_role_needs_every_mention_of_the_role_to_be_a_goal(brief: str) -> None:
+    from wra.validator.brief_facts import find_overstated_role
+
+    assert find_overstated_role("<p>재학 중인 백엔드 개발자입니다.</p>", brief) == []
+
+
+@pytest.mark.parametrize("sentence", [
+    "클라이언트는 개발자입니다.",
+    "테크 리드는 10년차 개발자입니다.",
+    "아버지는 개발자입니다.",
+    "누나는 개발자입니다.",
+    "대상 사용자: 개발자입니다.",
+    "팀원 모두 개발자입니다.",
+])
+def test_find_overstated_role_ignores_sentences_about_others(sentence: str) -> None:
+    from wra.validator.brief_facts import find_overstated_role
+
+    assert find_overstated_role(f"<p>{sentence}</p>", _GOAL_BRIEF) == []
+
+
+@pytest.mark.parametrize("acronym", ["API", "SQL", "AWS", "LLM", "UX", "CV"])
+def test_find_invented_expansions_exempts_common_technical_acronyms(acronym: str) -> None:
+    from wra.validator.brief_facts import find_invented_expansions
+
+    run = " ".join(f"{letter}xx" for letter in acronym)
+    assert find_invented_expansions(f"<h3>{acronym}</h3><p>{run}</p><p>{acronym} ({run})</p>", f"### {acronym}") == []
+
+
+@pytest.mark.parametrize("page", [
+    "<h3>DMW</h3><p>Our Device Management Web runs here</p>",
+    "<h3>DMW</h3><p>a</p><p>b</p><p>c</p><p>d</p><p>Device Management Web</p>",
+    "<p>Device Management Web</p><h3>DMW</h3>",
+])
+def test_find_invented_expansions_ignores_runs_that_do_not_label_the_acronym(page: str) -> None:
+    from wra.validator.brief_facts import find_invented_expansions
+
+    assert find_invented_expansions(page, "### DMW") == []

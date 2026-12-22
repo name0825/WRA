@@ -612,6 +612,95 @@ def find_invented_emails(html: str, brief: str) -> list[str]:
     return [f'invented email: "{address}" is not in the brief; the brief\'s own email address(es): {own}' for key, address in found.items() if key not in given]
 
 
+_INLINE_TAG_RE = re.compile(r"</?(?:a|abbr|b|code|em|font|i|mark|small|span|strong|sub|sup|u)(?![\w-])[^<>]*>", re.IGNORECASE)
+_SENTENCE_END_RE = re.compile(r"(?<=[.!?。])\s+")
+_ROLE_NOUNS = ("개발자", "엔지니어", "디자이너", "기획자", "연구원", "분석가")
+_WISH_RE = re.compile(r"목표|지망|꿈|희망|준비|성장|되고|되기|되려|되겠|학생|예비|지향|배우|배워|향해")
+_SUBJECT_RE = re.compile(r"([가-힣A-Za-z0-9]+?)(께서는|께서|은|는|이|가)(?=[\s,])")
+_VERB_ENDINGS = ("하는", "되는", "있는", "없는", "만드는", "다루는", "배우는", "즐기는")
+_GROUP_RE = re.compile(r"모두|대상|사용자|팀원")
+_COMMON_ACRONYMS = frozenset("AI API AR AWS CD CI CLI CMS CRM CSS CV DB DNS ERP ETL GCP GPU HTML HTTP IDE IOT IT JSON JWT LLM ML NLP OCR ORM OS QA RAG REST SDK SEO SQL SSH SSL TCP UI URL UX VPN VR XML".split())
+_NAME_VALUE_RE = re.compile(r"(?:이름|성명)\s*[:：]\s*([가-힣A-Za-z]+)")
+_ACRONYM_RE = re.compile(r"[A-Z]{2,6}")
+
+
+def _sentences(html: str) -> list[str]:
+    blocks = extract_visible_text(_INLINE_TAG_RE.sub("", re.sub(r"<br\s*/?>", " ", html)), "\x00").split("\x00")
+    return [sentence for block in blocks for sentence in _SENTENCE_END_RE.split(" ".join(block.split())) if sentence]
+
+
+def _predicate(sentence: str, role: str, name: str) -> re.Match[str] | None:
+    named = rf"|\s+{re.escape(name)}\s*(?:입니다|이에요|예요)" if name else ""
+    return re.search(rf"{role}(?:입니다|이에요|예요|이다|이며|다(?![가-힣]){named})", sentence)
+
+
+def _states_role(sentence: str, role: str, name: str) -> bool:
+    match = _predicate(sentence, role, name)
+    if match is None or _WISH_RE.search(sentence) or _GROUP_RE.search(sentence):
+        return False
+    before = sentence[:match.start()]
+    selves = {"저", "나", "내", "제", "본인", name, name[1:]}
+    return not re.search("[:：]", before) and all(stem in selves or (particle in ("은", "는") and (stem + particle).endswith(_VERB_ENDINGS)) for stem, particle in _SUBJECT_RE.findall(before))
+
+
+def find_overstated_role(html: str, brief: str) -> list[str]:
+    """Sentences stating as present fact a role the brief gives only as a goal."""
+    lines = [re.sub(r"[*_`]", "", line).strip().lstrip("-# ") for line in brief.splitlines()]
+    match = _NAME_VALUE_RE.search(brief)
+    name = match.group(1) if match else ""
+    findings: list[str] = []
+    for role in _ROLE_NOUNS:
+        aim = re.compile(rf"{role}(?:를|을)?\s*(?:목표|지망|꿈)|{role}(?:가|이)?\s*되|^(?:진로\s*목표|목표|희망\s*(?:직무|직업|직군|분야)|장래\s*희망|꿈)\s*[:：]\s*(?:[가-힣A-Za-z\-]+\s+){{0,2}}{role}$")
+        goal = next((line for line in lines if aim.search(line)), None)
+        if goal is None or any(role in aim.sub("", line) for line in lines):
+            continue
+        findings += [f'overstated role: "{sentence}" states {role} as a present fact, but the brief gives it only as a goal; restore the brief\'s wording: "{goal}"' for sentence in _sentences(html) if _states_role(sentence, role, name)]
+    return list(dict.fromkeys(findings))[:_MAX_FINDINGS]
+
+
+def _plain(text: str) -> str:
+    return " ".join(re.sub(r"[-‐-―]", " ", re.sub(r"[*_`~]", "", text)).split()).lower()
+
+
+def _made_of(words: list[str], members: set[str]) -> bool:
+    return not words or any(" ".join(words[:end]) in members and _made_of(words[end:], members) for end in range(1, len(words) + 1))
+
+
+def _first_chunks(parser: _RegionParser, mentions: re.Pattern[str]) -> set[int]:
+    covered: set[int] = set()
+    for heading in parser.headings:
+        if mentions.search(" ".join(parser.chunks[heading.element.start:heading.element.end])):
+            later = [other.element.start for other in parser.headings if other.element.start >= heading.element.end]
+            covered.update(range(heading.element.start, min([heading.element.end + 3] + later)))
+    return covered
+
+
+def find_invented_expansions(html: str, brief: str) -> list[str]:
+    """Spelled-out forms of a brief heading's acronym, labelling it, that the brief never gives."""
+    parser = _RegionParser()
+    parser.feed(html)
+    parser.close()
+    chunks = [" ".join(chunk.split()) for chunk in parser.chunks]
+    given = _plain(brief)
+    members = {_plain(re.sub(r"\(.*?\)", "", part)) for line in brief.splitlines() for part in re.split(r"[,/·|]", re.split(r"[:：]", line)[-1])}
+    findings: list[str] = []
+    for acronym in dict.fromkeys(title for _, title in _HEADING_RE.findall(brief) if _ACRONYM_RE.fullmatch(title)):
+        if acronym in _COMMON_ACRONYMS:
+            continue
+        words = r"[ \-]".join(f"{letter}[a-z][A-Za-z]*" for letter in acronym)
+        pattern = re.compile(rf"(?<![A-Za-z])(?=({words})(?![A-Za-z]))")
+        mentions = re.compile(rf"(?<![A-Za-z]){acronym}(?![A-Za-z])")
+        first = _first_chunks(parser, mentions) if len(acronym) > 2 else set()
+        for index, chunk in enumerate(chunks):
+            for phrase in pattern.findall(chunk):
+                if _plain(phrase) in given or _made_of(_plain(phrase).split(), members):
+                    continue
+                parenthesised = re.search(rf"(?<![A-Za-z]){acronym}\s*\(\s*{phrase}\s*\)|(?<![A-Za-z]){phrase}\s*\(\s*{acronym}\s*\)", chunk)
+                if parenthesised or (index in first and re.fullmatch(rf"(?:{acronym}\s*[:\-–—|]\s*)?{phrase}", chunk)):
+                    findings.append(f'invented expansion: "{phrase}" spells out {acronym}, which the brief does not do; remove the expansion and write only "{acronym}"')
+    return list(dict.fromkeys(findings))[:_MAX_FINDINGS]
+
+
 def _indent(line: str) -> int:
     return len(line) - len(line.lstrip(" "))
 
