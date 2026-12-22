@@ -36,7 +36,7 @@ from wra.validator.link_targets import find_dead_links, find_mislabeled_links, f
 from wra.validator.regression import find_regressions, source_link_defects, undecidable_source_links
 from wra.validator.syntax import find_syntax_defects
 from wra.validator.tokens import extract_visible_text, find_corrupted_tokens
-from wra.validator.visual import browser_craft_metrics, find_clipped_text_defects, find_refinable_browser_defects, find_stuck_reveal_defects, find_unopenable_menu, find_visual_defects
+from wra.validator.visual import browser_craft_metrics, find_clipped_text_defects, find_menu_floor_defects, find_refinable_browser_defects,find_stuck_reveal_defects, find_visual_defects
 from wra.llm.model_selector import ModelSelector
 
 logger = logging.getLogger(__name__)
@@ -398,7 +398,7 @@ def collect_floor_violations(page: PreparedPage, html: str, freedom: ContentFree
     if page.created and page.brief and page.is_entry and not coverage_is_enforced(freedom):
         violations += find_dropped_brief_facts(html, page.brief, limit=_FLOOR_BRIEF_FACT_LIMIT)
     if page.created:
-        violations += _link_target_findings(page, html) + find_broken_anchors(html) + find_unopenable_menu(browser_result) + find_undefined_classes(html) + find_clipped_text_defects(browser_result)
+        violations += _link_target_findings(page, html) + find_broken_anchors(html) + find_menu_floor_defects(browser_result) + find_undefined_classes(html) + find_clipped_text_defects(browser_result)
     return violations + _directive_and_language_findings(page, html)
 
 
@@ -869,7 +869,8 @@ class IterationEngine:
                     inspection_findings = self._visual_inspector.inspect(browser_result, html, model=evaluator_model.name, think=evaluator_model.think, timeout=evaluator_model.timeout)
                     visual_check_failed = self._visual_inspector.last_check_failed
                 logger.info("Current task: LLM evaluation")
-                evaluation = self._evaluator.evaluate(features, design_spec, html, browser_result=browser_result, content_findings=collect_content_findings(state.page, html, self._config.content.freedom),ux_findings=find_broken_anchors(html) + find_browser_errors(browser_result) + find_syntax_defects(html) + _brief_fact_findings(state.page, html) + _invented_form_findings(state.page, html), visual_findings=find_visual_defects(html, features, browser_result) + inspection_findings + _adherence_findings(state.page, html, design_spec, self._config.frameworks), model=evaluator_model.name, think=evaluator_model.think, timeout=evaluator_model.timeout, fact_loss_findings=collect_fact_loss_findings(state.page, html, self._config.content.freedom), visual_check_failed=visual_check_failed)
+                scoring_browser = browser_result if state.page.created or browser_result is None else browser_result.model_copy(update={"narrow_scroll_width": None, "narrow_overflow_elements": []})
+                evaluation = self._evaluator.evaluate(features, design_spec, html, browser_result=scoring_browser, content_findings=collect_content_findings(state.page, html, self._config.content.freedom),ux_findings=find_broken_anchors(html) + find_browser_errors(browser_result) + find_syntax_defects(html) + _brief_fact_findings(state.page, html) + _invented_form_findings(state.page, html), visual_findings=find_visual_defects(html, features, scoring_browser) + inspection_findings + _adherence_findings(state.page, html, design_spec, self._config.frameworks), model=evaluator_model.name, think=evaluator_model.think, timeout=evaluator_model.timeout, fact_loss_findings=collect_fact_loss_findings(state.page, html, self._config.content.freedom), visual_check_failed=visual_check_failed)
             except Exception as exc:
                 logger.exception("Evaluation failed for iteration %d, page '%s'", iteration, slug)
                 evaluation_error = exc
@@ -946,7 +947,7 @@ class IterationEngine:
         lead.chrome = extract_site_chrome(source.html)
         if lead.chrome is not None:
             lead.chrome = replace(lead.chrome, file=f"{lead.page.slug}.html")
-        lead.chrome_menu_broken = bool(find_unopenable_menu(getattr(source, "browser", None)))
+        lead.chrome_menu_broken = bool(find_menu_floor_defects(getattr(source, "browser", None)))
         lead.design_system = {
             "source_page": f"{lead.page.slug}.html",
             "color_system": spec.design.color_system.model_dump(),

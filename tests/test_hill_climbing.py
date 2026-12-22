@@ -376,7 +376,7 @@ class _SiteBrowser:
         return self.lead_results.pop(0)
 
 
-def _run_site(tmp_path: Path, monkeypatch, lead_results, iterations: int) -> tuple[list[str], list[str]]:
+def _run_site(tmp_path: Path, monkeypatch, lead_results, iterations: int, created: bool = True) -> tuple[list[str], list[str]]:
     monkeypatch.setattr("wra.core.iteration.validate_html", lambda html, features, content_freedom="low": HTMLValidationResult(valid=True))
     monkeypatch.setattr("wra.core.iteration.find_corrupted_tokens", lambda html, features, content_freedom="low": [])
     applied: list[str] = []
@@ -407,9 +407,9 @@ def _run_site(tmp_path: Path, monkeypatch, lead_results, iterations: int) -> tup
     sibling_features.metadata.title = "about"
     pages = [
         PreparedPage(slug="index", relative="index.html", html="", features=lead_features, run_root=tmp_path,
-                     data_dir=tmp_path / "data" / "index", is_entry=True, created=True),
+                     data_dir=tmp_path / "data" / "index", is_entry=True, created=created),
         PreparedPage(slug="about", relative="about.html", html="", features=sibling_features, run_root=tmp_path,
-                     data_dir=tmp_path / "data" / "about", is_entry=False, created=True),
+                     data_dir=tmp_path / "data" / "about", is_entry=False, created=created),
     ]
     engine.run_pages(pages)
     return applied, extracted
@@ -426,6 +426,32 @@ def test_a_lead_that_repairs_its_menu_keeps_it_and_the_shared_chrome_stays_froze
 
     assert len(extracted) == 1
     assert applied == ["about.html", "about.html", "about.html"]
+
+
+def test_a_lead_whose_mobile_menu_covers_its_target_is_not_given_its_own_chrome_back(tmp_path: Path, monkeypatch) -> None:
+    menu = UNOPENED_MENU.mobile_menu.model_copy(update={"opened": True, "keyboard_opened": True, "covered_heading": "Target"})
+    covered = UNOPENED_MENU.model_copy(update={"mobile_menu": menu})
+
+    applied, _ = _run_site(tmp_path, monkeypatch, [covered, covered], iterations=2)
+
+    assert applied == ["about.html", "about.html"]
+
+
+@pytest.mark.parametrize("created", [True, False])
+def test_320px_overflow_reaches_scoring_only_for_created_pages(tmp_path: Path, monkeypatch, created: bool) -> None:
+    seen: list[str] = []
+    evaluate = _ScriptedEvaluator.evaluate
+
+    def spy(self, *args, **kwargs):
+        seen.extend(kwargs["visual_findings"])
+        return evaluate(self, *args, **kwargs)
+
+    monkeypatch.setattr(_ScriptedEvaluator, "evaluate", spy)
+    narrow = WORKING_MENU.model_copy(update={"narrow_scroll_width": 387})
+
+    _run_site(tmp_path, monkeypatch, [narrow], iterations=1, created=created)
+
+    assert any("320px" in finding for finding in seen) is created
 
 
 def test_the_engine_revises_the_best_page_not_the_last(tmp_path: Path, monkeypatch) -> None:

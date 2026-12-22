@@ -3,7 +3,7 @@ import re
 from html.parser import HTMLParser
 from urllib.parse import unquote
 
-from wra.browser.models import BrowserEvaluationResult
+from wra.browser.models import BrowserEvaluationResult, MobileMenuProbe
 from wra.core.models import FeatureModel
 from wra.validator.syntax import find_css_truncation
 
@@ -239,6 +239,13 @@ def find_overflow_defects(browser_result: BrowserEvaluationResult | None) -> lis
             continue
         line = f"{viewport.name} {viewport.width}px: page is {viewport.scroll_width}px wide (+{overflow_px}px)"
         offenders = ", ".join(element.selector for element in viewport.overflow_elements[:3])
+        if offenders:
+            line += f", caused by {offenders}"
+        lines.append(line)
+    narrow = browser_result.narrow_scroll_width
+    if narrow is not None and narrow - 320 > 1:
+        line = f"narrow phone 320px: page is {narrow}px wide (+{narrow - 320}px)"
+        offenders = ", ".join(element.selector for element in browser_result.narrow_overflow_elements[:3])
         if offenders:
             line += f", caused by {offenders}"
         lines.append(line)
@@ -528,6 +535,7 @@ def find_refinable_browser_defects(browser_result: BrowserEvaluationResult | Non
             problem = None
         if problem is not None:
             findings.append(f"{MOBILE_MENU_PREFIX} {problem}. Make the toggle show/hide the nav (position the menu relative to the header, toggle display/visibility, keep aria-expanded in sync), and make it work with Enter.")
+        findings.extend(_menu_use_defects(menu))
     craft = browser_result.craft
     if craft is not None:
         hidden, total = craft.js_off_hidden_chars, craft.js_off_text_chars
@@ -541,6 +549,21 @@ def find_refinable_browser_defects(browser_result: BrowserEvaluationResult | Non
     if lines:
         findings.append(f"{SCROLLABLE_TABLE_PREFIX} " + "; ".join(lines) + "; if the cells hold long emails/URLs add `overflow-wrap:anywhere` so the table fits without scrolling")
     return findings
+
+
+def _menu_use_defects(menu: MobileMenuProbe) -> list[str]:
+    findings = []
+    if menu.closed_focus_links:
+        findings.append(f"{MOBILE_MENU_PREFIX} with the menu closed at {menu.width}px, {menu.closed_focus_links} of its links still take keyboard (Tab) focus while off-screen or invisible. Hide the closed menu with `visibility:hidden`, `display:none` or `inert`, not only with an offset, transform or opacity, and undo that when it opens.")
+    if menu.covered_heading is not None:
+        findings.append(f"{MOBILE_MENU_PREFIX} after tapping a menu link at {menu.width}px the menu stays open and covers the target heading '{menu.covered_heading}'. Close the menu (and set aria-expanded to false) when one of its in-page links is clicked.")
+    return findings
+
+
+def find_menu_floor_defects(browser_result: BrowserEvaluationResult | None) -> list[str]:
+    if browser_result is None or not browser_result.enabled or browser_result.mobile_menu is None:
+        return []
+    return find_unopenable_menu(browser_result) + _menu_use_defects(browser_result.mobile_menu)
 
 
 def find_unopenable_menu(browser_result: BrowserEvaluationResult | None) -> list[str]:

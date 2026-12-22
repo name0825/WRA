@@ -14,9 +14,12 @@ SETTLE_MS = 600
 CLICK_TIMEOUT_MS = 800
 ANIMATION_CAP_MS = 1200
 BUDGET_S = 4.0
+TAP_BUDGET_S = 6.0
+COVER_RECHECK_MS = 1000
+FOCUS_CAP_MS = 1200
 KEYBOARD_RESERVE_S = 1.0
 DESKTOP_WIDTH = 1280
-MIN_NAV_SECTIONS = 4
+MIN_NAV_SECTIONS = 3
 MIN_NAV_SCREENS = 3
 MIN_SECTION_LINKS = 3
 
@@ -189,7 +192,16 @@ MISSING_NAV_SCRIPT = (
     || [...document.querySelectorAll('select')].some(shown)
     || [...document.querySelectorAll('button,[role=button],[role=tab]')].filter(el => shown(el) && !NOT_MENU.test(describe(el))).length >= 3
     || pointer.filter(el => !pointer.some(o => o !== el && o.contains(el))).length >= 3;
-  return {height: document.documentElement.scrollHeight, sections, targets: targets.size, pages: pages.size, control};
+  let counted = sections;
+  if (sections === 3) {
+    const top = [...document.querySelectorAll('section')].filter(s => !s.parentElement.closest('section') && visibleEl(s));
+    const h1 = [...document.querySelectorAll('h1')].find(visibleEl);
+    const hero = top[0] && !(h1 && !top[0].contains(h1) && (h1.compareDocumentPosition(top[0]) & Node.DOCUMENT_POSITION_FOLLOWING)) ? top[0] : null;
+    const body = (el) => !el.closest('footer,[role=contentinfo]') && !(hero && hero.contains(el));
+    counted = Math.max([...document.querySelectorAll('h2')].filter(el => visibleEl(el) && body(el)).length, top.filter(s => body(s) && ![...s.querySelectorAll('h1')].some(visibleEl) && [...s.querySelectorAll('h2,h3')].some(visibleEl)).length);
+  }
+  const inHeader = [...targets].filter(href => [...document.querySelectorAll('header a[href]')].some(a => a.getAttribute('href') === href)).length;
+  return {height: document.documentElement.scrollHeight, sections: counted, targets: targets.size, inHeader, pages: pages.size, control};
 }"""
 )
 
@@ -267,6 +279,75 @@ CLOSE_SCRIPT = (
 }"""
 )
 
+CLOSED_FOCUS_SCRIPT = (
+    "async (cap) => {"
+    + _VISIBILITY_HELPERS
+    + r"""
+  const links = [...document.querySelectorAll('[data-wra-link]')].filter(a => !HOME.test(a.getAttribute('href')) && !a.closest('footer') && a.tabIndex >= 0 && !inView(a));
+  if (!links.length) return 0;
+  const style = document.createElement('style');
+  style.textContent = '*{scroll-behavior:auto!important}';
+  document.head.appendChild(style);
+  const x = scrollX, y = scrollY, until = performance.now() + cap;
+  const frames = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+  const moving = () => document.getAnimations().filter(a => a.effect && a.effect.getComputedTiming().endTime !== Infinity).map(a => a.finished.catch(() => null));
+  let count = 0;
+  for (const a of links) {
+    if (performance.now() >= until) break;
+    a.focus();
+    if (document.activeElement !== a) continue;
+    await frames();
+    let done = true;
+    if (!inView(a)) done = await Promise.race([Promise.all(moving()).then(() => true), new Promise(r => setTimeout(r, until - performance.now(), false))]);
+    if (done && !inView(a)) count++;
+    a.blur();
+  }
+  scrollTo(x, y);
+  style.remove();
+  return count;
+}"""
+)
+
+TAP_LINK_SCRIPT = (
+    "() => {"
+    + _VISIBILITY_HELPERS
+    + r"""
+  const link = [...document.querySelectorAll('[data-wra-link]')].find(a => {
+    const href = a.getAttribute('href') || '';
+    return href.length > 1 && href.startsWith('#') && !HOME.test(href) && inView(a) && document.getElementById(href.slice(1));
+  });
+  if (link) link.setAttribute('data-wra-tap', '1');
+  return !!link;
+}"""
+)
+
+COVERED_TARGET_SCRIPT = (
+    "() => {"
+    + _VISIBILITY_HELPERS
+    + r"""
+  const tapped = document.querySelector('[data-wra-tap]');
+  const target = tapped && document.getElementById(tapped.getAttribute('href').slice(1));
+  if (!target) return null;
+  const heading = target.matches('h1,h2,h3,h4') ? target : target.querySelector('h1,h2,h3,h4');
+  const links = [...document.querySelectorAll('[data-wra-link]')];
+  const visible = links.filter(inView);
+  if (!heading || visible.length * 2 < links.length) return null;
+  const range = document.createRange();
+  range.selectNodeContents(heading);
+  const r = range.getBoundingClientRect();
+  const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+  if (!hit || heading.contains(hit)) return null;
+  const covers = visible.some(a => {
+    if (a.contains(hit)) return true;
+    for (let e = a.parentElement; e && e !== document.body && !e.contains(heading); e = e.parentElement) {
+      if (/fixed|absolute|sticky/.test(getComputedStyle(e).position) && e.contains(hit)) return true;
+    }
+    return false;
+  });
+  return covers ? (heading.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 60) : null;
+}"""
+)
+
 ANIMATIONS_SCRIPT = """(cap) => Promise.race([
   Promise.all(document.getAnimations().filter(a => { try { return a.effect.getComputedTiming().endTime !== Infinity; } catch (e) { return false; } }).map(a => a.finished.then(() => null, () => null))).then(() => null),
   new Promise(resolve => setTimeout(resolve, cap)),
@@ -325,6 +406,8 @@ def _missing_nav_probe(page, viewport: dict[str, int]) -> MobileMenuProbe | None
     found: dict[str, Any] = page.evaluate(MISSING_NAV_SCRIPT)
     if found["sections"] < MIN_NAV_SECTIONS or found["height"] < MIN_NAV_SCREENS * viewport["height"]:
         return None
+    if found["sections"] == MIN_NAV_SECTIONS and found["inHeader"] >= 2:
+        return None
     if found["targets"] >= MIN_SECTION_LINKS or found["pages"] or found["control"]:
         return None
     return MobileMenuProbe(toggle=None, width=viewport["width"], opened=False, keyboard_opened=False, nav_missing=True, sections=found["sections"], reason="the page has no navigation links and no menu button")
@@ -354,6 +437,7 @@ def probe_mobile_menu(browser, page_url: str, allowed_root: Path, timeout_ms: in
         reason = None
         toggle = page.locator("[data-wra-toggle]").first
         start_url = page.url.split("#")[0]
+        closed_focus_links = 0
 
         try:
             page.evaluate(SNAPSHOT_SCRIPT)
@@ -391,6 +475,13 @@ def probe_mobile_menu(browser, page_url: str, allowed_root: Path, timeout_ms: in
                 aria.append((state["aria"], not closed))
                 if not closed:
                     reason = "links stay visible after tapping the toggle again"
+                else:
+                    focus_started = time.monotonic()
+                    try:
+                        closed_focus_links = page.evaluate(CLOSED_FOCUS_SCRIPT, FOCUS_CAP_MS)
+                    except Exception as exc:
+                        logger.debug("Menu probe closed focus check failed: error=%s", exc)
+                    started += time.monotonic() - focus_started
 
         keyboard_opened = None
         if (not opened or closed) and time.monotonic() - started < BUDGET_S - KEYBOARD_RESERVE_S:
@@ -416,6 +507,18 @@ def probe_mobile_menu(browser, page_url: str, allowed_root: Path, timeout_ms: in
             except Exception as exc:
                 logger.debug("Menu probe keyboard step failed: error=%s", exc)
 
+        covered_heading = None
+        if time.monotonic() - started < BUDGET_S:
+            try:
+                if page.evaluate(TAP_LINK_SCRIPT):
+                    page.locator("[data-wra-tap]").first.click()
+                    _settle(page)
+                    if page.evaluate(COVERED_TARGET_SCRIPT) is not None and time.monotonic() - started < TAP_BUDGET_S - COVER_RECHECK_MS / 1000:
+                        page.wait_for_timeout(COVER_RECHECK_MS)
+                        covered_heading = page.evaluate(COVERED_TARGET_SCRIPT)
+            except Exception as exc:
+                logger.debug("Menu probe link tap failed: error=%s", exc)
+
         present = [(label, visible) for label, visible in aria if label is not None]
         return MobileMenuProbe(
             toggle=found["toggle"],
@@ -425,6 +528,8 @@ def probe_mobile_menu(browser, page_url: str, allowed_root: Path, timeout_ms: in
             keyboard_opened=keyboard_opened,
             aria_mismatch=any((label == "true") != visible for label, visible in present) if present else None,
             reason=reason,
+            closed_focus_links=closed_focus_links,
+            covered_heading=covered_heading,
         )
     except Exception as exc:
         logger.debug("Mobile menu probe failed: error=%s", exc)

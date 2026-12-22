@@ -2,10 +2,11 @@ from pathlib import Path
 
 import pytest
 
+from wra.browser.evaluator import BrowserEvaluator
 from wra.browser.guard import launch_guarded
 from wra.browser.menu_probe import probe_mobile_menu
-from wra.browser.models import BrowserEvaluationResult, MobileMenuProbe
-from wra.validator.visual import MOBILE_MENU_PREFIX, find_refinable_browser_defects, find_unopenable_menu
+from wra.browser.models import BrowserConfig, BrowserEvaluationResult, BrowserViewport, MobileMenuProbe
+from wra.validator.visual import MOBILE_MENU_PREFIX, find_menu_floor_defects, find_overflow_defects, find_refinable_browser_defects, find_unopenable_menu
 
 pytest.importorskip("playwright.sync_api")
 import playwright.sync_api as pw
@@ -373,7 +374,7 @@ def test_reveal_hidden_sections_still_count_as_sections(tmp_path: Path) -> None:
     "page",
     [
         _long_page(height=100),
-        _long_page(count=3, height=1200),
+        _long_page(count=2, height=1800),
         _long_page(before=f"<div>{SECTION_LINKS}</div>"),
         _long_page(after=f"<footer>{SECTION_LINKS}</footer>"),
         _long_page(before='<div><a href="projects.html">Projects</a></div>'),
@@ -447,7 +448,7 @@ def test_top_level_sections_titled_with_h3_count_as_sections(tmp_path: Path) -> 
     "body",
     [
         '<main><h1>Brand</h1><section>' + "".join(f"<article><h3>Card {i}</h3><div style='height:700px'></div></article>" for i in range(6)) + "</section></main>",
-        '<main><section><h1>Brand</h1><h3>Tagline</h3></section>' + _h3_sections(3) + "</main>",
+        '<main><section><h1>Brand</h1><h3>Tagline</h3></section>' + _h3_sections(2) + "</main>",
         '<main><section><h3>All</h3>' + _h3_sections(5) + "</section></main>",
     ],
     ids=["cards-in-one-section", "hero-section", "nested-sections"],
@@ -540,3 +541,108 @@ def test_footer_links_revealed_by_the_toggle_do_not_count_as_the_menu(tmp_path: 
     assert probe is not None
     assert probe.opened is False
     assert probe.reason == "links stay hidden"
+
+
+TOGGLE_JS = "const b=document.querySelector('.nav-toggle'),m=document.querySelector('.nav-links');b.addEventListener('click',()=>{const o=m.classList.toggle('open');b.setAttribute('aria-expanded',String(o))});"
+TOGGLE_HEADER = f'<header><a class="logo" href="#top">Brand</a><button class="nav-toggle toggle" aria-label="Menu" aria-expanded="false">&#9776;</button><nav><ul class="nav-links">{LINKS}</ul></nav></header>'
+TARGETS = "".join(f'<section id="{i}" style="padding-top:150px;height:900px"><h2>Target {i}</h2></section>' for i in "abc")
+OFFSCREEN_FOCUS_PAGE = _page(".nav-links{position:fixed;top:-500px;left:0}.nav-links.open{top:80px}", TOGGLE_HEADER, TOGGLE_JS)
+SKIP_LINK_PAGE = _page(
+    ".nav-links{display:none}.nav-links.open{display:block}.skip{position:absolute;top:-100px}.skip:focus{top:0}",
+    TOGGLE_HEADER.replace("<header>", '<header><a class="skip" href="#a">Skip</a>'),
+    TOGGLE_JS,
+)
+COVERING_MENU_PAGE = _page(
+    "header{position:fixed;top:0;left:0;right:0;background:#fff}.nav-links{display:none}.nav-links.open{display:block;position:fixed;top:70px;left:0;right:0;height:700px;background:#fff}",
+    TOGGLE_HEADER + TARGETS,
+    TOGGLE_JS,
+)
+STICKY_VISIBLE_PAGE = _page("header{position:sticky;top:0;background:#fff}nav ul{display:flex;gap:8px}", f'<header><nav><ul>{LINKS}</ul></nav></header>{TARGETS}')
+
+
+def test_links_of_a_closed_menu_that_still_take_focus_are_reported(tmp_path: Path) -> None:
+    probe = _probe(OFFSCREEN_FOCUS_PAGE, tmp_path)
+
+    assert probe is not None and probe.closed_focus_links == 3
+    assert any("keyboard (Tab) focus" in finding for finding in find_refinable_browser_defects(_result(probe)))
+    assert any("keyboard (Tab) focus" in finding for finding in find_menu_floor_defects(_result(probe)))
+
+
+def test_a_skip_link_shown_on_focus_is_not_reported(tmp_path: Path) -> None:
+    probe = _probe(SKIP_LINK_PAGE, tmp_path)
+
+    assert probe is not None and probe.opened is True and probe.closed_focus_links == 0
+
+
+def test_a_menu_that_keeps_covering_the_tapped_target_is_reported(tmp_path: Path) -> None:
+    probe = _probe(COVERING_MENU_PAGE, tmp_path)
+
+    assert probe is not None and probe.covered_heading == "Target a"
+    assert any("covers the target heading" in finding for finding in find_menu_floor_defects(_result(probe)))
+
+
+def test_an_always_visible_sticky_nav_is_not_reported_as_covering(tmp_path: Path) -> None:
+    probe = _probe(STICKY_VISIBLE_PAGE, tmp_path)
+
+    assert probe is None or (probe.covered_heading is None and probe.closed_focus_links == 0)
+
+
+def test_three_sections_without_navigation_are_reported(tmp_path: Path) -> None:
+    probe = _probe(_long_page(count=3), tmp_path)
+
+    assert probe is not None and probe.nav_missing is True and probe.sections == 3
+
+
+@pytest.mark.parametrize(("width", "overflows"), [(350, True), (280, False)], ids=["wider-than-320", "fits"])
+def test_overflow_at_320px_is_measured_on_the_mobile_viewport(tmp_path: Path, width: int, overflows: bool) -> None:
+    config = BrowserConfig(enabled=True, viewports=[BrowserViewport(name="mobile", width=390, height=844)])
+    result = BrowserEvaluator(config).evaluate(html=_page("", f'<div class="wide" style="width:{width}px">x</div>'), output_dir=tmp_path, iteration=1)
+
+    findings = find_overflow_defects(result)
+    assert bool(findings) is overflows
+    assert not overflows or ("320px" in findings[0] and "div.wide" in findings[0])
+
+
+def _tall_sections(count: int) -> str:
+    return "".join(f'<section><h2>S{i}</h2><div style="height:1300px"></div></section>' for i in range(count))
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        f'<main><section><h2>Brand</h2></section>{_tall_sections(2)}</main>',
+        f'<main><section><h1>Brand</h1></section>{_tall_sections(2)}</main><footer><h2>Contact</h2></footer>',
+        f'<header><a href="#s1">Work</a><a href="#s2">Contact</a></header><main><section><h1>Brand</h1></section>{_tall_sections(3)}</main>',
+    ],
+    ids=["h2-hero", "footer-h2", "two-header-links"],
+)
+def test_at_three_sections_the_hero_footer_and_two_header_links_are_allowed_for(tmp_path: Path, body: str) -> None:
+    probe = _probe(_page("", body), tmp_path)
+
+    assert probe is None or probe.nav_missing is False
+
+
+def test_a_footer_nav_waiting_to_be_revealed_is_not_reported_for_focus(tmp_path: Path) -> None:
+    page = _page(
+        ".nav-links{display:none}.nav-links.open{display:block}.reveal{opacity:0;transition:opacity .6s}.reveal.in{opacity:1}",
+        f'{TOGGLE_HEADER}{TARGETS}<footer class="reveal"><nav class="footer-nav"><ul>{LINKS}</ul></nav></footer>',
+        TOGGLE_JS + "const io=new IntersectionObserver(es=>es.forEach(e=>{if(e.isIntersecting)e.target.classList.add('in')}));io.observe(document.querySelector('.reveal'));",
+    )
+    probe = _probe(page, tmp_path)
+
+    assert probe is not None and probe.closed is True and probe.closed_focus_links == 0
+
+
+@pytest.mark.parametrize(
+    "close",
+    [
+        "setTimeout(()=>m.classList.remove('open'),800)",
+        "m.style.transition='opacity 2.5s';m.style.opacity=0",
+    ],
+    ids=["timer", "slow-fade"],
+)
+def test_a_menu_that_closes_late_after_a_tap_is_not_reported_as_covering(tmp_path: Path, close: str) -> None:
+    script = TOGGLE_JS + "m.querySelectorAll('a').forEach(a=>a.addEventListener('click',()=>{" + close + "}));"
+    probe = _probe(COVERING_MENU_PAGE.replace(TOGGLE_JS, script), tmp_path)
+
+    assert probe is not None and probe.opened is True and probe.covered_heading is None

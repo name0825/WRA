@@ -50,6 +50,7 @@ BROKEN_IMAGES_SCRIPT = """() => {
   }
   return [...new Set(out)].slice(0, 20);
 }"""
+NARROW_WIDTH = 320
 # Walks top-down so a reported element's descendants are never re-reported
 # (an overflowing wrapper already explains its overflowing children). Skips
 # elements whose overflow is already contained by an ancestor's overflow-x
@@ -1442,6 +1443,8 @@ class BrowserEvaluator:
         text_width_measured = False
         craft = None
         mobile_menu: MobileMenuProbe | None = None
+        narrow_scroll_width: int | None = None
+        narrow_overflow_elements: list = []
         last_error: Exception | None = None
 
         try:
@@ -1560,6 +1563,14 @@ class BrowserEvaluator:
                                     occluded_text_elements = []
                                 results.append(BrowserViewportResult(name=viewport.name, width=viewport.width, height=viewport.height, horizontal_overflow=metrics["scrollWidth"] > metrics["viewportWidth"], scroll_width=metrics["scrollWidth"], viewport_width=metrics["viewportWidth"], page_height=metrics["pageHeight"], console_errors=console_errors, page_errors=page_errors, screenshot_path=screenshot_path, stylesheet_rule_count=metrics["cssRuleCount"], contrast_failures=failures, broken_images=broken_images, overflow_elements=overflow_elements, clipped_tables=clipped_tables, clipped_text_elements=clipped_text_elements, first_screen_max_right=first_screen_max_right, wrapped_text_elements=wrapped_text_elements, split_word_elements=split_word_elements, vertical_gap_bands=vertical_gap_bands, header_logo_elements=header_logo_elements, edge_hugging_text_elements=edge_hugging_text_elements, header_overlap_pairs=header_overlap_pairs, occluded_text_elements=occluded_text_elements, forced_visible=revealed))
                                 logger.info("Browser viewport completed: name=%s overflow=%s console_errors=%d page_errors=%d", viewport.name, results[-1].horizontal_overflow, len(console_errors), len(page_errors))
+                                if viewport.name.casefold() == "mobile" and viewport.width > NARROW_WIDTH:
+                                    try:
+                                        page.set_viewport_size({"width": NARROW_WIDTH, "height": viewport.height})
+                                        page.wait_for_timeout(250)
+                                        narrow_scroll_width = page.evaluate("() => Math.max(document.documentElement.scrollWidth, document.body?.scrollWidth || 0)")
+                                        narrow_overflow_elements = page.evaluate(OVERFLOW_ELEMENTS_SCRIPT)
+                                    except Exception as exc:
+                                        logger.warning("Browser narrow width check failed: error=%s", exc)
                                 if not text_width_measured:
                                     text_width_measured = True
                                     try:
@@ -1595,4 +1606,4 @@ class BrowserEvaluator:
         if not results and last_error is not None:
             raise last_error
         logger.info("Browser evaluation completed: iteration=%d wide_text_width_median=%s", iteration, wide_text_width_median)
-        return BrowserEvaluationResult(enabled=True, viewports=results, failed_viewports=failed_viewports, blocked_external_resources=blocked_external_resources, wide_text_width_median=wide_text_width_median, wide_text_width_limiters=wide_text_width_limiters, wide_text_width_overwide=wide_text_width_overwide, wide_text_width_overwide_limiters=wide_text_width_overwide_limiters, craft=craft, mobile_menu=mobile_menu)
+        return BrowserEvaluationResult(enabled=True, viewports=results, failed_viewports=failed_viewports, blocked_external_resources=blocked_external_resources, wide_text_width_median=wide_text_width_median, wide_text_width_limiters=wide_text_width_limiters, wide_text_width_overwide=wide_text_width_overwide, wide_text_width_overwide_limiters=wide_text_width_overwide_limiters, craft=craft, mobile_menu=mobile_menu, narrow_scroll_width=narrow_scroll_width, narrow_overflow_elements=narrow_overflow_elements)

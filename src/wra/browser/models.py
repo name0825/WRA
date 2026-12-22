@@ -152,10 +152,14 @@ class MobileMenuProbe(BaseModel):
     reason: str | None = None
     nav_missing: bool = False
     sections: int | None = None
+    closed_focus_links: int = 0
+    covered_heading: str | None = None
 
 
 class BrowserEvaluationResult(BaseModel):
     enabled: bool
+    narrow_scroll_width: int | None = None
+    narrow_overflow_elements: list[OverflowElement] = Field(default_factory=list)
     viewports: list[BrowserViewportResult] = Field(default_factory=list)
     failed_viewports: list[str] = Field(default_factory=list)
     blocked_external_resources: list[str] = Field(default_factory=list)
