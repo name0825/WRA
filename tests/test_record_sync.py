@@ -236,7 +236,8 @@ def test_a_comma_list_rendered_as_separate_items_is_not_injected() -> None:
 
     assert sync_brief_records(page, records, "madmax") == (page, [])
     partial = _page("<ul><li>백엔드<ul><li>Node.js</li><li>PHP</li></ul></li></ul>")
-    assert "Node.js, PHP, Python" in sync_brief_records(partial, records, "madmax")[0]
+    completed = sync_brief_records(partial, records, "madmax")[0]
+    assert completed.replace(' data-wra-record="skills.0"', "") == page
 
 
 def test_a_lost_section_is_skipped_on_a_full_page_above_medium_and_created_below() -> None:
@@ -797,3 +798,101 @@ def test_an_id_on_both_a_heading_and_its_wrapper_shows_the_title_once() -> None:
 
     assert fixed.count("Alpha Tool") == 1 and fixed.count("2024.05") == 1
     assert "<h3>Alpha Tool</h3>" in fixed
+
+
+def _stack(value: str) -> list[RecordSection]:
+    return [RecordSection(id="skills", heading="Skills", records=[BriefRecord(id="skills.0", fields={"기술": value})])]
+
+
+def test_a_shortened_plain_list_is_overwritten_instead_of_appended() -> None:
+    page = _page('<section id="skills"><p>React, TypeScript 프로젝트를 만듭니다.</p><span>HTML, JS, React, TS</span></section>')
+    fixed, _ = sync_brief_records(page, _stack("HTML, JavaScript, React, TypeScript"), "madmax")
+
+    assert fixed == page.replace("HTML, JS, React, TS", "HTML, JavaScript, React, TypeScript")
+    assert sync_brief_records(fixed, _stack("HTML, JavaScript, React, TypeScript"), "madmax") == (fixed, [])
+
+
+def test_a_chip_list_gets_its_shortened_and_missing_members() -> None:
+    page = _page('<section id="skills"><div><span class="t">Python</span> <span class="t">Ollama LLM</span> <span class="t">pytest</span></div></section>')
+    fixed, _ = sync_brief_records(page, _stack("Python, Ollama 호환 LLM 서버, Vite, pytest"), "madmax")
+
+    assert fixed == page.replace("Ollama LLM</span>", 'Ollama 호환 LLM 서버</span> <span class="t">Vite</span>')
+    assert sync_brief_records(fixed, _stack("Python, Ollama 호환 LLM 서버, Vite, pytest"), "madmax") == (fixed, [])
+
+
+def test_a_list_in_another_section_is_left_alone() -> None:
+    page = _page('<section id="skills"><p>none</p></section><section id="other"><span>Docker, Vite</span></section>')
+    fixed, _ = sync_brief_records(page, _stack("Docker, Vite, SQLite"), "madmax")
+
+    assert "<span>Docker, Vite</span>" in fixed and 'data-wra-record="skills.0"' in fixed
+
+
+def _appended_untouched(page: str, records: list[RecordSection]) -> str:
+    fixed, _ = sync_brief_records(page, records, "madmax")
+    assert sync_brief_records(fixed, records, "madmax")[0] == fixed
+    return fixed
+
+
+def test_a_list_tagged_for_another_field_is_not_rewritten() -> None:
+    records = [RecordSection(id="skills", heading="Skills", records=[BriefRecord(id="skills.0", fields={"언어": "Python, Go", "도구": "Python, Go, Docker"})])]
+    page = _page('<section id="skills"><span data-wra-field="언어">Python, Go</span></section>')
+
+    assert '<span data-wra-field="언어">Python, Go</span>' in _appended_untouched(page, records)
+
+
+def test_two_missing_lists_do_not_share_an_element() -> None:
+    records = [RecordSection(id="skills", heading="Skills", records=[BriefRecord(id="skills.0", fields={"a": "JavaScript, React, Vite", "b": "JavaScript, React, Docker"})])]
+    page = _page('<section id="skills"><p>JS, React</p></section>')
+    fixed = _appended_untouched(page, records)
+
+    assert "<p>JS, React</p>" in fixed and 'data-wra-record="skills.0"' in fixed
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "<p><span>React, Vite, TypeScript</span></p><p><span>Fastify, SQLite</span></p>",
+        "<p>핵심 기술은 <b>Fastify, React, Vite, TypeScript, SQLite</b>입니다.</p>",
+    ],
+)
+def test_a_correct_sub_list_or_a_sentence_is_not_overwritten(body: str) -> None:
+    page = _page(f'<section id="skills">{body}</section>')
+
+    assert body in _appended_untouched(page, _stack("Fastify, React, Vite, TypeScript, SQLite, Docker"))
+
+
+def test_a_link_or_icon_chip_is_never_cloned() -> None:
+    records = _stack("React, Vite, Docker")
+    linked = _page('<section id="skills"><div><a href="https://react.dev">React</a> <a href="https://vite.dev">Vite</a></div></section>')
+    mixed = _page('<section id="skills"><div><span class="t react" title="React"><svg></svg><b>React</b></span> <span class="t" title="Vite">Vite</span></div></section>')
+
+    assert _appended_untouched(linked, records).count("href=") == 2
+    assert 'Vite</span> <span class="t">Docker</span></div>' in _appended_untouched(mixed, records)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "<dl><dt>언어</dt><dd>Python, Go</dd></dl>",
+        "<p>Python, Go</p>",
+        "<h4>언어</h4><div><span>Python</span><span>Go</span></div>",
+    ],
+)
+def test_the_complete_list_of_another_field_is_not_rewritten(body: str) -> None:
+    records = [RecordSection(id="skills", heading="Skills", records=[BriefRecord(id="skills.0", fields={"언어": "Python, Go"}), BriefRecord(id="skills.1", fields={"도구": "Python, Go, Docker"})])]
+    page = _page(f'<section id="skills">{body}</section>')
+
+    assert body in _appended_untouched(page, records)
+
+
+def test_unquoted_item_attributes_are_not_cloned() -> None:
+    page = _page('<section id="skills"><div><span class=react style=color:red>React</span> <span class=vite style=color:blue>Vite</span></div></section>')
+
+    assert 'Vite</span> <span class="">Docker</span></div>' in _appended_untouched(page, _stack("React, Vite, Docker"))
+
+
+def test_an_unclosed_chip_is_not_cloned() -> None:
+    body = "<div><span>React</span><span>Vite</div>"
+    page = _page(f'<section id="skills">{body}</section>')
+
+    assert body in _appended_untouched(page, _stack("React, Vite, Docker"))

@@ -35,6 +35,12 @@ _HTTP_RE = re.compile(r"^https?://", re.IGNORECASE)
 _LIST_SPLIT_RE = re.compile(r"(?<!\d),|,(?!\d)|、")
 _PREDICATE_RE = re.compile(r"(?:니다[.!?]*|(?<=[아어여해예에세네지군래데])요[.!?]*|죠[.!?]*|다[.!?]+)$")
 _PARTICLE_PATTERN = "(?:입니다|이다|에서|으로|이랑|하고|보다|처럼|까지|부터|이나|에|의|은|는|이|가|을|를|와|과|로|도|만|나|랑)?"
+_PAGE_LIST_RE = re.compile(r"\s*(?:(?<!\d),|,(?!\d)|、|·|\||\s/\s)\s*")
+_INLINE = frozenset({"a", "abbr", "b", "code", "em", "i", "mark", "small", "span", "strong", "u"})
+_UNCLONABLE = frozenset({"a", "button", "canvas", "iframe", "img", "input", "picture", "svg", "video"})
+_CLONE_DROP_RE = re.compile(r"""\s(?:id|title|alt|on[a-z]+|(?:data|aria)-[\w-]+)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)""", re.IGNORECASE)
+_CLASS_RE = re.compile(r"""(?<![\w-])class\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""", re.IGNORECASE)
+_STYLE_RE = re.compile(r"""\sstyle\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)""", re.IGNORECASE)
 _ABBREVIATION_RE = re.compile(r"\b\w\.\w|\b(?:co|ltd|inc|corp|jr|sr|dr|mr|ms|mrs|etc|vs|st|no)\.", re.IGNORECASE)
 _PREDICATE_WORDS = 4
 _SENTENCE_WORDS = 6
@@ -482,10 +488,175 @@ def _content_chars(doc: _Doc) -> int:
     return len(_squash(extract_visible_text(_apply(doc.inner(scope), chrome))))
 
 
-def _inject(doc: _Doc, section: RecordSection, record: BriefRecord, freedom: ContentFreedom, repairs: list[str]) -> str:
+def _text(doc: _Doc, node: _Node) -> str:
+    return " ".join(extract_visible_text(doc.inner(node)).split())
+
+
+def _shortens(part: str, member: str) -> bool:
+    if part.casefold() == member.casefold():
+        return True
+    if re.fullmatch(r"[A-Z]{2,}", part) and not member.isupper() and part == "".join(char for char in member if char.isupper()):
+        return True
+    words = iter(word.strip("()") for word in member.casefold().split())
+    wanted = [word.strip("()") for word in part.casefold().split()]
+    return bool(wanted) and wanted[0] == next(words, None) and all(word in words for word in wanted[1:])
+
+
+def _pair(parts: list[str], members: list[str]) -> list[int] | None:
+    """The member each part stands for, when the parts are a shortened form of the list."""
+    if len(parts) < max(2, (len(members) + 1) // 2) or len(parts) > len(members):
+        return None
+    found: list[int | None] = [next((index for index, member in enumerate(members) if member.casefold() == part.casefold()), None) for part in parts]
+    for position, part in enumerate(parts):
+        if found[position] is None:
+            found[position] = next((index for index, member in enumerate(members) if index not in found and _shortens(part, member)), None)
+    return None if None in found or len(set(found)) != len(found) else found
+
+
+def _list_scope(doc: _Doc, section: RecordSection, headings: set[str]) -> _Node | None:
+    node = _find_section(doc, section)
+    if node is None:
+        return None
+    others = headings - {_squash(section.heading), ""}
+    while node.parent is not None and node.parent.tag not in ("#root", "html", "body", "main"):
+        levels = [other.tag for other in [node, *node.descendants()] if other.tag in _HEADINGS]
+        outside = [other for other in node.parent.descendants() if other.tag in _HEADINGS and not node.start <= other.start < node.end]
+        if any((levels and other.tag < min(levels)) or ((not levels or other.tag <= min(levels)) and any(name in _squash(_text(doc, other)) for name in others)) for other in outside):
+            break
+        node = node.parent
+    return node
+
+
+def _chip_leaf(doc: _Doc, chip: _Node) -> _Node | None:
+    while chip.children:
+        shown = [child for child in chip.children if _text(doc, child)]
+        if len(shown) != 1 or _text(doc, shown[0]) != _text(doc, chip):
+            return None
+        chip = shown[0]
+    return chip
+
+
+def _chip_copy(doc: _Doc, chip: _Node, leaf: _Node, member: str, chips: list[_Node]) -> str:
+    copy = doc.html[chip.start:leaf.open_end] + escape(member) + doc.html[leaf.close_start:chip.end]
+    fragments = [doc.fragment(other) for other in chips]
+    common = set.intersection(*[{name for match in _CLASS_RE.finditer(fragment) for name in match.group(match.lastindex).split()} for fragment in fragments])
+    copy = _CLASS_RE.sub(lambda match: f'class="{" ".join(name for name in match.group(match.lastindex).split() if name in common)}"', copy)
+    copy = _STYLE_RE.sub(lambda match: match.group(0) if all(match.group(0) in fragment for fragment in fragments) else "", copy)
+    return _CLONE_DROP_RE.sub("", copy)
+
+
+def _chip_edits(doc: _Doc, chips: list[_Node], leaves: list[_Node], found: list[int], members: list[str]) -> list[tuple[int, int, str]] | None:
+    edits = [(leaf.open_end, leaf.close_start, escape(members[index])) for leaf, index in zip(leaves, found) if _text(doc, leaf).casefold() != members[index].casefold()]
+    gap = doc.html[chips[0].end:chips[1].start]
+    gap = "" if gap.strip() else gap
+    plain = [position for position, chip in enumerate(chips) if not any(node.tag in _UNCLONABLE for node in [chip, *chip.descendants()])]
+    added: dict[int, str] = {}
+    for index, member in enumerate(members):
+        if index in found:
+            continue
+        if not plain or any(chip.end <= chip.close_start for chip in chips):
+            return None
+        after = max((position for position, other in enumerate(found) if other < index), key=lambda position: found[position], default=None)
+        donor = after if after in plain else plain[-1]
+        copy = _chip_copy(doc, chips[donor], leaves[donor], member, chips)
+        position = chips[0].start if after is None else chips[after].end
+        added[position] = added.get(position, "") + (copy + gap if after is None else gap + copy)
+    return edits + [(position, position, markup) for position, markup in added.items()]
+
+
+def _direct_text(doc: _Doc, node: _Node) -> str:
+    pieces, position = [], node.open_end
+    for child in node.children:
+        pieces.append(doc.html[position:child.start])
+        position = child.end
+    pieces.append(doc.html[position:node.close_start])
+    return " ".join(extract_visible_text(" ".join(pieces)).split())
+
+
+def _is_running_text(doc: _Doc, node: _Node) -> bool:
+    text = _text(doc, node)
+    return bool(_squash(_direct_text(doc, node))) and (text.endswith((".", "!", "?")) or bool(_PREDICATE_RE.search(text)))
+
+
+def _in_sentence(doc: _Doc, node: _Node) -> bool:
+    if node.tag not in _INLINE or node.parent is None:
+        return False
+    around = _direct_text(doc, node.parent)
+    return bool(_squash(around)) and not around.endswith(":")
+
+
+def _shown_outside(doc: _Doc, scope: _Node, node: _Node, members: list[str]) -> bool:
+    """Whether the scope lists any of the members somewhere other than the element, prose aside."""
+    for other in [scope, *scope.descendants()]:
+        if node.start <= other.start < node.end or other.tag in ("script", "style"):
+            continue
+        text = _direct_text(doc, other)
+        if not text or _is_running_text(doc, other) or (other.tag in _INLINE and _is_running_text(doc, other.parent)):
+            continue
+        view = _view(escape(text))
+        parts = _PAGE_LIST_RE.split(text)
+        if any(_part_present(member, view) or any(_shortens(part, member) for part in parts if part) for member in members):
+            return True
+    return False
+
+
+def _repair_list(doc: _Doc, scope: _Node, key: str, value: str | list[str], record_id: str, ids: set[str], keys: set[str], lists: list[set[str]], taken: list[tuple[int, int]]) -> tuple[_Node, list[tuple[int, int, str]]] | None:
+    """Edits that complete the shortened copy of a comma list the scope already shows."""
+    members = [part.strip() for part in (_LIST_SPLIT_RE.split(value) if isinstance(value, str) else value) if part.strip()]
+    if len(members) < 2 or any("://" in member for member in members):
+        return None
+    foreign = ids - {record_id}
+    own = {member.casefold() for member in members}
+    other_lists = [other for other in lists if other != own]
+    other_keys = keys - {key}
+    best = None
+    for node in [scope, *scope.descendants()]:
+        if any(other.tag in _CHROME or other.tag in _HEADINGS or other.attrs.get(RECORD_ATTR) in foreign or other.attrs.get(FIELD_ATTR) in other_keys for other in [node, *node.ancestors()]):
+            continue
+        if any(other.attrs.get(RECORD_ATTR) in foreign or other.attrs.get(FIELD_ATTR) in other_keys for other in node.descendants()):
+            continue
+        if any(start < node.end and end > node.start for start, end in taken) or _in_sentence(doc, node):
+            continue
+        if not node.children:
+            text = _text(doc, node)
+            parts = [part for part in _PAGE_LIST_RE.split(text) if part]
+            found = _pair(parts, members)
+            if found is None or node.tag in _VOID:
+                continue
+            edits = [(node.open_end, node.close_start, escape(value if isinstance(value, str) else ", ".join(value)))]
+        else:
+            chips = [child for child in node.children if _squash(_text(doc, child))]
+            leaves = [_chip_leaf(doc, chip) for chip in chips]
+            if len(chips) < 2 or None in leaves or _squash(_text(doc, node)) != _squash("".join(_text(doc, chip) for chip in chips)):
+                continue
+            parts = [_text(doc, leaf) for leaf in leaves]
+            found = _pair(parts, members)
+            if found is None:
+                continue
+            edits = _chip_edits(doc, chips, leaves, found, members)
+        if not edits or {part.casefold() for part in parts} in other_lists or _shown_outside(doc, scope, node, [member for index, member in enumerate(members) if index not in found]):
+            continue
+        if best is None or len(found) > best[0]:
+            best = len(found), node, edits
+    return best[1:] if best else None
+
+
+def _inject(doc: _Doc, section: RecordSection, record: BriefRecord, freedom: ContentFreedom, repairs: list[str], ids: set[str], headings: set[str], keys: set[str], lists: list[set[str]]) -> str:
     page = doc.page
-    if not any(_missing(key, value, freedom, page, page, "date" in record.fields) for key, value in record.fields.items()):
+    missing = [(key, value) for key, value in record.fields.items() if _missing(key, value, freedom, page, page, "date" in record.fields)]
+    if not missing:
         return doc.html
+    scope = _list_scope(doc, section, headings)
+    if scope is not None:
+        fixes: list[tuple[_Node, list[tuple[int, int, str]]]] = []
+        for key, value in missing:
+            fix = _repair_list(doc, scope, key, value, record.id, ids, keys, lists, [(node.start, node.end) for node, _ in fixes])
+            if fix is None:
+                break
+            fixes.append(fix)
+        if len(fixes) == len(missing):
+            repairs.append(f"fallback: completed list of record {record.id}")
+            return _apply(doc.html, [edit for _, edits in fixes for edit in edits])
     tagged = doc.tagged(RECORD_ATTR)
     styles = _section_styles(doc, section, record.id)
     siblings = [node for other in section.records if other.id != record.id for node in tagged.get(other.id, [])[:1]]
@@ -507,7 +678,7 @@ def _inject(doc: _Doc, section: RecordSection, record: BriefRecord, freedom: Con
     return _apply(doc.html, [_new_section_edit(doc, section, markup)])
 
 
-def _sync_record(html: str, section: RecordSection, record: BriefRecord, freedom: ContentFreedom, repairs: list[str]) -> str:
+def _sync_record(html: str, section: RecordSection, record: BriefRecord, freedom: ContentFreedom, repairs: list[str], ids: set[str], headings: set[str], keys: set[str], lists: list[set[str]]) -> str:
     doc = _Doc(html)
     tagged = doc.tagged(RECORD_ATTR).get(record.id, [])
     node = tagged[0] if tagged else None
@@ -518,7 +689,7 @@ def _sync_record(html: str, section: RecordSection, record: BriefRecord, freedom
     if node is None:
         node = _locate(doc, section, record, freedom)
         if node is None:
-            return _inject(doc, section, record, freedom, repairs)
+            return _inject(doc, section, record, freedom, repairs, ids, headings, keys, lists)
     fields = doc.fields_of(node)
     row = _field_row(node, fields) if by_section and located is not None else node
     overwrites = {
@@ -541,6 +712,7 @@ def _sync_record(html: str, section: RecordSection, record: BriefRecord, freedom
     prefix = "tagged" if located is not None else "fallback"
     edits: list[tuple[int, int, str]] = []
     tail: list[str] = []
+    used: list[tuple[int, int]] = []
     notes: list[str] = []
     for key, value in record.fields.items():
         element = fields.get(key)
@@ -559,6 +731,12 @@ def _sync_record(html: str, section: RecordSection, record: BriefRecord, freedom
                 continue
         missing = _missing(key, value, freedom, view, doc.page, "date" in record.fields)
         if not missing:
+            continue
+        completed = _repair_list(doc, node, key, value, record.id, ids, keys, lists, [*claimed, *[edit[:2] for edit in edits], *used])
+        if completed is not None:
+            used.append((completed[0].start, completed[0].end))
+            edits.extend(completed[1])
+            notes.append(f"{prefix}: completed {record.id}.{key}")
             continue
         if element is not None and is_list and (element.children or element.tag in ("ul", "ol")):
             edits.append((element.close_start, element.close_start, _list_entries(missing, element)))
@@ -598,7 +776,12 @@ def sync_brief_records(html: str, records: list[RecordSection], freedom: Content
     repairs: list[str] = []
     ids = {record.id for section in records for record in section.records}
     html = _strip_duplicate_ids(_untag_headings(html, ids | {section.id for section in records}), ids, repairs)
+    headings = {_squash(section.heading) for section in records}
+    keys = {key for section in records for record in section.records for key in record.fields}
+    values = [value for section in records for record in section.records for value in record.fields.values()]
+    lists = [{part.strip().casefold() for part in (_LIST_SPLIT_RE.split(value) if isinstance(value, str) else value) if part.strip()} for value in values]
+    lists = [members for members in lists if len(members) > 1]
     for section in records:
         for record in section.records:
-            html = _sync_record(html, section, record, freedom, repairs)
+            html = _sync_record(html, section, record, freedom, repairs, ids, headings, keys, lists)
     return html, repairs
