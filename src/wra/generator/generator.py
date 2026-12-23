@@ -24,6 +24,7 @@ from .js_repair import repair_js_syntax
 from .link_repair import repair_dead_links, repair_profile_labels
 from .logo_repair import repair_oversized_header_logo
 from .main_repair import repair_missing_main
+from .menu_position_repair import repair_menu_position
 from .reveal_repair import repair_js_off_hidden
 from .tailwind_repair import repair_tailwind_v3_remnants, repair_unknown_apply_utilities
 from .edge_repair import repair_edge_hugging_text
@@ -108,8 +109,8 @@ class HTMLGenerator:
         num_ctx = base_num_ctx
         last_error = None
         first_valid_html = None
-
         timeouts = 0
+
         for attempt in range(self._recovery_policy.max_retries + 1):
             num_ctx = estimate_num_ctx(prompt, num_ctx, self._recovery_policy.max_num_ctx, ceiling=None, headroom_tokens=headroom)
             if estimate_tokens(prompt) + headroom > num_ctx and attempt:
@@ -130,8 +131,8 @@ class HTMLGenerator:
                 response = None
                 response = self._llm_client.generate(prompt=prompt, model=selected_model, options={"num_ctx": num_ctx}, think=selected_think, timeout=selected_timeout)
                 previous_response = response
-                html = self._extract_html(response)
                 timeouts = 0
+                html = self._extract_html(response)
                 html = self._inject_framework_tags(html, cdn_tags)
                 html, theme_skeleton = _guarded(ensure_theme_skeleton, html, design_spec)
                 if theme_skeleton:
@@ -218,6 +219,9 @@ class HTMLGenerator:
                 html, skip_link_repairs = _guarded(repair_protruding_skip_link, html, asset_root=asset_root)
                 if skip_link_repairs:
                     logger.info("Repaired protruding skip link: %s", skip_link_repairs)
+                html, menu_repairs = _guarded(repair_menu_position, html, asset_root=asset_root)
+                if menu_repairs:
+                    logger.info("Repaired mobile menu position: %s", menu_repairs)
                 html, theme_repairs = _guarded(repair_overridden_root_theme, html, asset_root=asset_root)
                 if theme_repairs:
                     logger.info("Repaired overridden root theme: %s", theme_repairs)

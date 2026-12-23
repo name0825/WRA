@@ -13,6 +13,7 @@ from wra.generator.js_repair import repair_js_syntax
 from wra.generator.link_repair import repair_dead_links, repair_profile_labels
 from wra.generator.logo_repair import repair_oversized_header_logo
 from wra.generator.main_repair import repair_missing_main
+from wra.generator.menu_position_repair import repair_menu_position
 from wra.generator.hangul_wrap import repair_hangul_heading_wrap
 from wra.generator.record_sync import sync_brief_records
 from wra.generator.reveal_repair import repair_js_off_hidden
@@ -28,8 +29,8 @@ from wra.generator.theme_repair import repair_overridden_root_theme
 from wra.generator.theme_tokens import ensure_theme_skeleton
 from wra.llm.client import LLMClient
 from wra.llm.context import COMPACT_JSON, estimate_num_ctx
-from wra.core.defects import defect_history_block
 from wra.llm.recovery import MAX_CONSECUTIVE_TIMEOUTS, is_timeout_error
+from wra.core.defects import defect_history_block
 from wra.utils.placeholders import protect_features, protect_text, restore
 from wra.validator.anchors import repair_broken_anchors, repair_doubled_url_schemes
 from wra.validator.tokens import repair_corrupted_tokens, repair_dropped_numerals, repair_email_substitutions, repair_mid_token_substitutions, repair_particle_swaps, repair_translated_proper_nouns
@@ -118,14 +119,14 @@ class HTMLRefiner:
         prompt = base_prompt
         num_ctx = estimate_num_ctx(base_prompt, self._min_num_ctx, self._max_num_ctx, ceiling=self._ceiling_num_ctx, headroom_tokens=self._output_headroom_tokens)
         last_error = ""
-
         timeouts = 0
+
         for attempt in range(self._max_retries + 1):
             logger.info("Refinement attempt %d/%d: model=%s num_ctx=%d", attempt + 1, self._max_retries + 1, selected_model, num_ctx)
             try:
                 response = self._llm_client.generate(prompt=prompt, model=selected_model, options={"num_ctx": num_ctx}, think=selected_think, timeout=selected_timeout)
-                refined = self._extract_html(response)
                 timeouts = 0
+                refined = self._extract_html(response)
                 refined, _ = restore(refined, placeholder_map)
                 refined, anchor_rewrites = _guarded(repair_broken_anchors, refined)
                 if anchor_rewrites:
@@ -212,6 +213,9 @@ class HTMLRefiner:
                 refined, skip_link_repairs = _guarded(repair_protruding_skip_link, refined, asset_root=asset_root)
                 if skip_link_repairs:
                     logger.info("Repaired protruding skip link: %s", skip_link_repairs)
+                refined, menu_repairs = _guarded(repair_menu_position, refined, asset_root=asset_root)
+                if menu_repairs:
+                    logger.info("Repaired mobile menu position: %s", menu_repairs)
                 refined, theme_repairs = _guarded(repair_overridden_root_theme, refined, asset_root=asset_root)
                 if theme_repairs:
                     logger.info("Repaired overridden root theme: %s", theme_repairs)
@@ -225,11 +229,11 @@ class HTMLRefiner:
                 last_error = "; ".join(validation.errors)
                 logger.warning("Refined HTML validation failed: %s", validation.errors)
             except Exception as exc:
+                timeouts = timeouts + 1 if is_timeout_error(exc) else 0
                 last_error = f"{type(exc).__name__}: {exc}"
                 logger.warning("Refinement attempt %d failed: %s", attempt + 1, last_error)
 
             if attempt >= self._max_retries or timeouts >= MAX_CONSECUTIVE_TIMEOUTS:
-                timeouts = timeouts + 1 if is_timeout_error(exc) else 0
                 break
             prompt = (
                 f"{base_prompt}\n\n"

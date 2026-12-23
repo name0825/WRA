@@ -1151,3 +1151,21 @@ def test_a_candidate_that_restores_source_links_is_saved_as_a_repair(tmp_path: P
 
     assert saved[-1]["repairs"] is True
     assert output_manager._best["index"].html == correct
+
+
+@pytest.mark.parametrize("fixed_header, calls", [(False, 1), (True, 0)])
+def test_the_menu_repair_is_redone_only_after_the_header_was_really_swapped(tmp_path: Path, monkeypatch, fixed_header: bool, calls: int) -> None:
+    from dataclasses import replace
+
+    lead = '<html><body><header><nav><a href="projects.html">P</a></nav></header><main>x</main><footer>old footer</footer></body></html>'
+    redesigned = '<html><body><header><nav><a href="projects.html">Q</a></nav></header><main>x</main><footer>new footer</footer></body></html>'
+    engine, output_manager, _ = _engine_and_manager(tmp_path, monkeypatch, redesigned, [8.0])
+    page = PreparedPage(slug="about", relative="about.html", html="", features=FeatureModel(), run_root=tmp_path, data_dir=tmp_path / "data" / "about", is_entry=False)
+    state = _PageRun(page=page)
+    state.chrome = replace(extract_site_chrome(lead), file="index.html", fixed_header=fixed_header)
+    reapplied = []
+    monkeypatch.setattr("wra.core.iteration.reapply_menu_position", lambda html, asset_root=None: reapplied.append(html) or (html, []))
+
+    engine._run_one_iteration(state, 1, None, output_manager, tmp_path / ".browser_tmp")
+
+    assert len(reapplied) == calls

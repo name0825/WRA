@@ -16,6 +16,7 @@ _BROWSER_REPAIRS = (
     "repair_squeezed_text",
     "repair_overridden_root_theme",
     "repair_js_syntax",
+    "repair_menu_position",
 )
 
 
