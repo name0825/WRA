@@ -544,7 +544,7 @@ def test_generator_prompt_lists_required_facts_only_when_preserving(tmp_path):
 
     assert "Required facts" not in client.calls[0]["prompt"]
     assert "Required facts" in client.calls[1]["prompt"]
-    assert "- 주소: 대구광역시 중구 달구벌대로 100" in client.calls[1]["prompt"]
+    assert "- 대구광역시 중구 달구벌대로 100" in client.calls[1]["prompt"]
     assert "- 팩스: WRAREF" in client.calls[1]["prompt"]
 
 
@@ -626,3 +626,15 @@ def test_an_oversized_edit_still_raises_and_a_non_edit_call_keeps_the_configured
         _edit_generator(tmp_path, maximum, client).generate(FeatureModel(), make_spec())
 
     assert client.calls == []
+
+
+def test_required_facts_block_labels_only_the_ambiguous_values():
+    features = FeatureModel(business={"phone": ["053-242-7000"], "email": ["info@example.com"], "contact": ["영업시간: 09:00 - 18:00"]})
+
+    block = HTMLGenerator._required_facts_block(features)
+
+    assert "- 053-242-7000" in block and "- info@example.com" in block
+    assert "전화:" not in block and "이메일:" not in block
+    assert "- 영업시간: 09:00 - 18:00" in block
+    assert "do not add or translate a label" in block
+

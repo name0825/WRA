@@ -327,8 +327,8 @@ class HTMLGenerator:
         facts = business_facts(features.business) if features.business else []
         if not facts:
             return ""
-        lines = "\n".join(f"- {label}: {value}" for label, value in facts)
-        return f"Required facts, every one must appear verbatim in the visible text of the page:\n{lines}\n\n"
+        lines = "\n".join(f"- {value}" if label in ("전화", "이메일", "주소") else f"- {label}: {value}" for label, value in facts)
+        return f"Required facts, every one must appear verbatim in the visible text of the page. Labels beside these values stay as the source page words them, do not add or translate a label:\n{lines}\n\n"
 
     @staticmethod
     def _missing_brief_facts_block(facts: list[dict] | None) -> str:
