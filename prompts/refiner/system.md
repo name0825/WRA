@@ -81,7 +81,7 @@ For a named local weakness, favor readable script-appropriate spacing, resilient
 Whatever CSS you write or change follows these craft rules, using the page's existing tokens and spacing scale:
 
 - Body text stays at 16px or larger at every width, with leading about 1.5-1.7; a prose measure of 60-75ch goes on the paragraph, never on its wrapper.
-- Transition only `transform` and `opacity`, by name (never `transition: all`), for 150-400ms with ease-out, and cover it with a `prefers-reduced-motion: reduce` rule. No pulse, shimmer, or float loops.
+- Transition only `transform` and `opacity`, plus `color`, `background-color`, and `border-color` for hover, press, and focus feedback, by name (never `transition: all`), for 150-400ms with ease-out, and cover it with a `prefers-reduced-motion: reduce` rule. A hover rule you write or change that moves or scales an element goes inside `@media (hover: hover) and (pointer: fine)`. No pulse, shimmer, or float loops.
 - Every link, button, and form control keeps a visible `:focus-visible` outline; content stays visible without JavaScript.
 - Shadows are soft and tinted toward the background hue, never pure black or a colored glow. Keep one radius per nesting level.
 - Do not introduce a gradient, gradient text, emoji icon, colored side-border card, extra eyebrow label, or invented metric, logo, or testimonial while fixing something else.

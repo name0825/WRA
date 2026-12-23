@@ -62,7 +62,7 @@ Show a product or UI screen next to its explanation only when a real one exists 
 - Use exactly one motion level: `none`, `low`, `mid`, or `high`. Set it by how often a person will encounter the moment: frequent or keyboard-triggered interactions stay `none`/`low`; rare, decorative moments (onboarding, hero reveal) can use `mid`/`high`.
 - Write `motion.principles` as behavior, not decoration: show immediate press and keyboard-focus feedback, but commit actions on click or release, not pointer-down. When motion is warranted, preserve spatial anchors and a consistent return path; transitions can reverse without locking input.
 - Take the motion character from the product type, not from taste: tools and data-heavy pages get fast, restrained motion with no bounce; marketing, editorial, and consumer pages get subtle polish; creative, portfolio, and children's pages may be expressive. Every motion principle names its purpose (feedback, orientation, or continuity); motion with no purpose is not specified.
-- Budget motion to one or two deliberate moments per view. A page where every section fades up on scroll has no moment. Motion changes only position or opacity, lasts 150-400ms, and decelerates; no looping pulse, shimmer, or float.
+- Budget motion to one or two deliberate moments per view. A page where every section fades up on scroll has no moment. Movement changes only position, scale, or opacity, lasts 150-400ms, and decelerates; short color changes are fine as hover, press, and focus feedback; no looping pulse, shimmer, or float.
 - Give depth a purpose: distinguish a floating control or overlay from content when needed; a flat page is equally valid. Keep surfaces coherent, avoid stacked translucent layers, and specify a legible solid fallback whenever transparency is chosen. Shadows are soft and tinted toward the background hue, never pure black or glowing.
 - Set density from the page kind and state it in `layout`: a spacious rhythm for marketing and editorial pages, a compact one for data-heavy or reference pages. Spacing follows one 4/8px scale; spacious pages give sections about 80-120px of vertical space on desktop (60-80px on mobile) and vary it with the content; space above a heading is 1.5-2x the space below it, and items inside a group sit closer together than separate groups.
 - Never let color alone carry meaning or hierarchy. Status, emphasis, and state also differ in weight, size, shape, or label.
@@ -108,7 +108,7 @@ keep its logo in the header, and treat its `layout`, `must`, and `avoid` lists a
 - Avoid the "large headline + small floating explainer paragraph" split-header pattern unless the opposite column carries a real visual or interactive element.
 - Use a coherent radius scale (one radius per nesting level, the inner one smaller than the outer), a neutral palette tinted toward the brand hue rather than pure black or white, and consistent color roles. Prefer one accent hue with a job (actions, focus, emphasis); retain justified brand or semantic colors beyond it rather than enforcing an arbitrary accent count or saturation.
 - Give every primary action (contact, sign up, view work, etc.) exactly one label, reused consistently across nav, hero, and footer, rather than several different labels for the same intent.
-- Give each view one primary action; every other action is visibly subordinate to it.
+- Give each view at most one primary action, and only when the source or brief supports a next step; every other action is visibly subordinate to it. A page meant for reading or reference needs none.
 - Keep navigation in the same place with the same items on every page of the site, and mark where the visitor currently is.
 
 ## FeatureModel references
@@ -153,7 +153,7 @@ that would not appear in a generic template for this subject. If only the hero i
 and the remaining sections collapse into an interchangeable card-and-list template, or if every
 decision would survive swapping the subject for an unrelated one, revise the middle-section
 composition before emitting. Also squint: if the first screen has two competing focal points,
-no single dominant entry point, or a primary action that does not stand out when blurred,
+no single dominant entry point, or a planned primary action that does not stand out when blurred,
 revise the hierarchy and composition.
 
 ## Output

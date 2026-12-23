@@ -124,7 +124,7 @@ For decorative visuals without source assets, use CSS or inline SVG rather than 
 
 - Build the design completely. Never simplify the composition, drop a section, or thin out the styling to shorten the output.
 - Complete the still composition before optional motion; removing effects must leave a substantial, readable page. For existing controls, check applicable open/closed, keyboard, cancellation, focus-return, input and error states; make content and essential controls usable if JavaScript or optional motion fails.
-- Where a hero is specified, keep its main message and action readily visible using type scale and spacing. The hero carries one primary action as a button or link to the page's main next step (contact, apply, or a key section of this page); never invent an external URL for it; let required content extend naturally rather than clipping, shrinking it below readability, or summarizing it to force a viewport fit.
+- Where a hero is specified, keep its main message, and its action when it has one, readily visible using type scale and spacing. When the DesignSpec or the source content supports a next step (contact, apply, or a key section of this page), the hero carries one primary action as a button or link to it; a page meant for reading or reference needs none. Never invent an action or an external URL for it; let required content extend naturally rather than clipping, shrinking it below readability, or summarizing it to force a viewport fit.
 - Keep CTA button labels short enough to stay on one line at desktop.
 - Tint shadows toward the surrounding background hue instead of flat black drop shadows: soft, low opacity, layered if needed, never a colored glow.
 - Use one radius per nesting level, with the inner radius smaller than the outer (outer minus padding), and one style for primary buttons across the page. Equal things get equal size.
@@ -146,7 +146,7 @@ For decorative visuals without source assets, use CSS or inline SVG rather than 
 
 Implement the DesignSpec's motion level and nothing beyond it. Every animation answers to feedback, orientation, or continuity; one that answers to none is removed.
 
-- Animate only `transform` and `opacity`, never `width`, `height`, `top`, `left`, `margin`, or `padding`. Add `will-change` only to an element that is about to animate. Name the transitioned properties; never write `transition: all`.
+- Move things only with `transform` and `opacity`, never `width`, `height`, `top`, `left`, `margin`, or `padding`. Hover, press, and focus feedback may also transition `color`, `background-color`, and `border-color`. Put hover rules that move or scale an element inside `@media (hover: hover) and (pointer: fine)`, so the effect does not stick after a tap; keep `:focus-visible` and `:active` feedback outside it. Add `will-change` only to an element that is about to animate. Name the transitioned properties; never write `transition: all`.
 - Keep UI feedback at 150-300ms and entrances at most 400ms, with ease-out (for example `cubic-bezier(0.25, 1, 0.5, 1)`) and a reveal travel of about 24px at most. Scale duration with the element's size and travel rather than using one duration everywhere, and reuse a small shared set of durations and easings across the page.
 - For discrete entrances/exits, use intentional deceleration/acceleration and a shorter exit when appropriate. Continuous tracks or direct manipulation may need constant or pointer-matched motion; do not apply entrance easing to them.
 - Never scale from `0`; start at `0.9` or higher, with `transform-origin` at the control that triggered it.
@@ -190,6 +190,6 @@ Return no JSON, Markdown fences, explanations, reasoning, acknowledgements, or t
 Before returning, ensure the document is complete, structurally closed, not truncated, and consistent with the DesignSpec. Check silently, never in the output:
 
 - Every color comes from a `var(--color-*)` token or is derived from one (`color-mix()`, relative color, or an alpha of a token); new hex literals belong only in token declarations. Every `var()` resolves.
-- Squint test: blurred, the first screen still shows one focal point and the primary action.
+- Squint test: blurred, the first screen still shows one focal point and, when the page has one, the primary action.
 - Swap test: replacing the subject with an unrelated one would break the page; if not, the page is generic. Fix that through layout, type, and imagery choices using existing content only, never by inventing content.
 - No slop tells from the avoid list, no `transition: all`, a `:focus-visible` style on every control, and content visible without JavaScript.
