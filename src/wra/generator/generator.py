@@ -35,7 +35,7 @@ from .table_wrap_repair import repair_wide_tables
 from .script_repair import repair_script_mixing
 from .skiplink_repair import repair_protruding_skip_link
 from .style_check import find_missing_stylesheet, find_undefined_classes
-from .hangul_wrap import repair_hangul_heading_wrap
+from .hangul_wrap import repair_hangul_wrap
 from .squeeze_repair import repair_squeezed_text
 from .theme_repair import repair_overridden_root_theme
 from .theme_tokens import ensure_theme_skeleton, injected_root_block
@@ -203,9 +203,9 @@ class HTMLGenerator:
                 html, reveal_repairs = _guarded(repair_js_off_hidden, html, asset_root=asset_root)
                 if reveal_repairs:
                     logger.info("Repaired JS-off hidden content: %s", reveal_repairs)
-                html, hangul_wrap_repairs = _guarded(repair_hangul_heading_wrap, html)
+                html, hangul_wrap_repairs = _guarded(repair_hangul_wrap, html)
                 if hangul_wrap_repairs:
-                    logger.info("Repaired Hangul heading wrapping: %s", hangul_wrap_repairs)
+                    logger.info("Repaired Hangul wrapping: %s", hangul_wrap_repairs)
                 html, squeeze_repairs = _guarded(repair_squeezed_text, html, asset_root=asset_root)
                 if squeeze_repairs:
                     logger.info("Repaired squeezed text: %s", squeeze_repairs)

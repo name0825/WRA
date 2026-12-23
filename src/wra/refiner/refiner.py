@@ -16,7 +16,7 @@ from wra.generator.logo_repair import repair_oversized_header_logo
 from wra.generator.main_repair import repair_missing_main
 from wra.generator.menu_position_repair import repair_menu_position
 from wra.generator.menu_toggle_repair import reapply_menu_toggle
-from wra.generator.hangul_wrap import repair_hangul_heading_wrap
+from wra.generator.hangul_wrap import repair_hangul_wrap
 from wra.generator.record_sync import sync_brief_records
 from wra.generator.reveal_repair import repair_js_off_hidden
 from wra.generator.squeeze_repair import repair_squeezed_text
@@ -197,9 +197,9 @@ class HTMLRefiner:
                 refined, reveal_repairs = _guarded(repair_js_off_hidden, refined, asset_root=asset_root)
                 if reveal_repairs:
                     logger.info("Repaired JS-off hidden content: %s", reveal_repairs)
-                refined, hangul_wrap_repairs = _guarded(repair_hangul_heading_wrap, refined)
+                refined, hangul_wrap_repairs = _guarded(repair_hangul_wrap, refined)
                 if hangul_wrap_repairs:
-                    logger.info("Repaired Hangul heading wrapping: %s", hangul_wrap_repairs)
+                    logger.info("Repaired Hangul wrapping: %s", hangul_wrap_repairs)
                 refined, squeeze_repairs = _guarded(repair_squeezed_text, refined, asset_root=asset_root)
                 if squeeze_repairs:
                     logger.info("Repaired squeezed text: %s", squeeze_repairs)

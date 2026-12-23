@@ -3,6 +3,7 @@ import importlib.util
 import pytest
 from playwright.sync_api import sync_playwright
 
+from wra.generator.hangul_wrap import repair_hangul_wrap
 from wra.generator.table_wrap_repair import _insert_breaks, repair_wide_tables
 
 pytestmark = pytest.mark.skipif(importlib.util.find_spec("playwright") is None, reason="playwright not installed")
@@ -134,6 +135,17 @@ def test_table_wide_only_on_desktop_is_unchanged():
     html = _wrapped("<table><tr><td>a@b.co</td><td>Name</td></tr></table>", "auto").replace(".wrap {", "@media (min-width: 900px) { .wrap { width: 60px; } } .wrap {")
 
     assert repair_wide_tables(html) == (html, [])
+
+
+def test_a_paragraph_in_a_cell_is_still_repaired_after_the_hangul_wrap_rules():
+    table = f"<table><tr><th>설명</th></tr><tr><td><p>한글 {'a' * 64}</p></td></tr></table>"
+    html, _ = repair_hangul_wrap(_wrapped(table, "auto"))
+    assert _table_overflow(html, 390) > 1
+
+    repaired, repairs = repair_wide_tables(html)
+
+    assert repairs
+    assert _table_overflow(repaired, 390) <= 1
 
 
 def test_second_run_is_idempotent():
