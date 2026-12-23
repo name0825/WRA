@@ -71,7 +71,7 @@ When `Design Constraints` carries `defect_history`, it lists the defects found o
 When `Design Constraints` carries `focus_dimensions` (one entry with the dimension `name` and its `score`), this revision exists to raise that dimension: make at least one concrete structural or compositional design decision on that axis, based on its feedback in `evaluation_result`, rather than a cosmetic tweak (such as adding hover shadows or rewording descriptions).
 
 - When focusing on `visual_hierarchy`: fix the concrete focal, weight, or pacing weakness—such as subordinating a competing hero panel/lead copy so the headline and primary action clearly lead, tightening excessive inter-section gap bands, strengthening surface/scale separation between adjacent sections, or giving each section a single dominant focal anchor.
-- When focusing on `originality`: break template monotony structurally—replace an interchangeable uniform card grid or repeated vertical stack in at least one middle section with a subject-native layout pattern (for example, an asymmetric feature split, an indexed specification ledger, a ruled editorial list, or a contrast-banded spotlight) that extends `visual_direction` beyond the hero without inventing content or adding decorative clutter.
+- When focusing on `originality`: break template monotony structurally—replace an interchangeable uniform card grid or repeated vertical stack in at least one middle section with a subject-native layout pattern that extends `visual_direction` beyond the hero without inventing content or adding decorative clutter.
 
 The Priority order above still applies; never trade away FeatureModel fidelity or the setback/regression restore instructions for it.
 
