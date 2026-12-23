@@ -29,6 +29,7 @@ from wra.generator.theme_tokens import ensure_theme_skeleton
 from wra.llm.client import LLMClient
 from wra.llm.context import COMPACT_JSON, estimate_num_ctx
 from wra.core.defects import defect_history_block
+from wra.llm.recovery import MAX_CONSECUTIVE_TIMEOUTS, is_timeout_error
 from wra.utils.placeholders import protect_features, protect_text, restore
 from wra.validator.anchors import repair_broken_anchors, repair_doubled_url_schemes
 from wra.validator.tokens import repair_corrupted_tokens, repair_dropped_numerals, repair_email_substitutions, repair_mid_token_substitutions, repair_particle_swaps, repair_translated_proper_nouns
@@ -118,11 +119,13 @@ class HTMLRefiner:
         num_ctx = estimate_num_ctx(base_prompt, self._min_num_ctx, self._max_num_ctx, ceiling=self._ceiling_num_ctx, headroom_tokens=self._output_headroom_tokens)
         last_error = ""
 
+        timeouts = 0
         for attempt in range(self._max_retries + 1):
             logger.info("Refinement attempt %d/%d: model=%s num_ctx=%d", attempt + 1, self._max_retries + 1, selected_model, num_ctx)
             try:
                 response = self._llm_client.generate(prompt=prompt, model=selected_model, options={"num_ctx": num_ctx}, think=selected_think, timeout=selected_timeout)
                 refined = self._extract_html(response)
+                timeouts = 0
                 refined, _ = restore(refined, placeholder_map)
                 refined, anchor_rewrites = _guarded(repair_broken_anchors, refined)
                 if anchor_rewrites:
@@ -225,7 +228,8 @@ class HTMLRefiner:
                 last_error = f"{type(exc).__name__}: {exc}"
                 logger.warning("Refinement attempt %d failed: %s", attempt + 1, last_error)
 
-            if attempt >= self._max_retries:
+            if attempt >= self._max_retries or timeouts >= MAX_CONSECUTIVE_TIMEOUTS:
+                timeouts = timeouts + 1 if is_timeout_error(exc) else 0
                 break
             prompt = (
                 f"{base_prompt}\n\n"
@@ -236,7 +240,7 @@ class HTMLRefiner:
                 "HTML only, with no fence and no commentary."
             )
 
-        raise RefinerError(f"Refinement failed after {self._max_retries + 1} attempt(s): {last_error}")
+        raise RefinerError(f"Refinement failed after {attempt + 1} attempt(s): {last_error}")
 
     @staticmethod
     def _language_block(language: str | None) -> str:

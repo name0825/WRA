@@ -9,6 +9,7 @@ from wra.designer.schema import DesignSpec
 from wra.llm.client import LLMClient
 from wra.refiner.script_fallback import repair_stubborn_script_mixing
 from wra.llm.context import COMPACT_JSON, estimate_num_ctx, estimate_tokens
+from wra.llm.recovery import MAX_CONSECUTIVE_TIMEOUTS, is_timeout_error
 from wra.core.defects import defect_history_block
 from wra.utils.placeholders import protect_features, protect_text, restore
 from wra.validator.anchors import repair_broken_anchors, repair_doubled_url_schemes
@@ -108,6 +109,7 @@ class HTMLGenerator:
         last_error = None
         first_valid_html = None
 
+        timeouts = 0
         for attempt in range(self._recovery_policy.max_retries + 1):
             num_ctx = estimate_num_ctx(prompt, num_ctx, self._recovery_policy.max_num_ctx, ceiling=None, headroom_tokens=headroom)
             if estimate_tokens(prompt) + headroom > num_ctx and attempt:
@@ -129,6 +131,7 @@ class HTMLGenerator:
                 response = self._llm_client.generate(prompt=prompt, model=selected_model, options={"num_ctx": num_ctx}, think=selected_think, timeout=selected_timeout)
                 previous_response = response
                 html = self._extract_html(response)
+                timeouts = 0
                 html = self._inject_framework_tags(html, cdn_tags)
                 html, theme_skeleton = _guarded(ensure_theme_skeleton, html, design_spec)
                 if theme_skeleton:
@@ -261,7 +264,8 @@ class HTMLGenerator:
                 error = classify_exception(exc, response=response)
                 last_error = str(exc)
                 logger.exception("HTML Generator attempt failed: type=%s", error.value)
-                if attempt >= self._recovery_policy.max_retries:
+                timeouts = timeouts + 1 if is_timeout_error(exc) else 0
+                if attempt >= self._recovery_policy.max_retries or timeouts >= MAX_CONSECUTIVE_TIMEOUTS:
                     break
                 strategy = strategy_for(error)
                 if strategy is RecoveryStrategy.INCREASE_CONTEXT:
@@ -277,7 +281,7 @@ class HTMLGenerator:
             logger.warning("HTML generation exhausted retries; returning the first valid but unstyled HTML: %s", last_error or "unknown error")
             return first_valid_html
         logger.error("HTML generation exhausted retries: %s", last_error or "unknown error")
-        raise GeneratorError(f"HTML generation failed after {self._recovery_policy.max_retries + 1} attempts" + (f": {last_error}" if last_error else ""))
+        raise GeneratorError(f"HTML generation failed after {attempt + 1} attempts" + (f": {last_error}" if last_error else ""))
 
     @staticmethod
     def _prune_features(features: FeatureModel, design_spec: DesignSpec) -> dict[str, Any]:

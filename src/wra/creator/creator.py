@@ -13,6 +13,7 @@ from wra.core.models import AssetInfo, BusinessInfo, Button, Content, FeatureMod
 from wra.core.publication import is_slug
 from wra.llm.client import LLMClient
 from wra.llm.context import COMPACT_JSON, estimate_num_ctx
+from wra.llm.recovery import MAX_CONSECUTIVE_TIMEOUTS, is_timeout_error
 from wra.llm.response import normalize_json_response
 from wra.llm.schema import bound_strings
 from wra.validator.claims import find_unsupported_promises, strip_promises
@@ -154,9 +155,11 @@ class Creator:
         last_error: Exception | None = None
         best: SiteDraft | None = None
         over_limit: SiteDraft | None = None
+        calls = 0
+        timeouts = 0
 
         for attempt in range(self._max_retries + 2):
-            fallback = attempt > self._max_retries
+            fallback = attempt > self._max_retries or timeouts >= MAX_CONSECUTIVE_TIMEOUTS
             if fallback:
                 if over_limit is None or best is not None:
                     break
@@ -164,6 +167,7 @@ class Creator:
                 max_pages = self._max_pages
             num_ctx = estimate_num_ctx(prompt, self._min_num_ctx, self._max_num_ctx, ceiling=self._ceiling_num_ctx)
             logger.info("Site creation attempt %d/%d: model=%s brief_chars=%d images=%d num_ctx=%d", attempt + 1, self._max_retries + 1, self._model, len(brief), len(available), num_ctx)
+            calls += not fallback
             try:
                 response = over_limit.model_dump_json() if fallback else self._llm_client.generate(prompt=prompt, model=self._model, options={"num_ctx": num_ctx}, think=self._think, format=SITE_DRAFT_SCHEMA, timeout=self._timeout)
                 known_images = {item["path"] for item in available}
@@ -196,13 +200,14 @@ class Creator:
                 logger.info("Site draft ready: type=%s industry=%s pages=%s", draft.site_type, draft.industry, [page.slug for page in draft.pages])
                 return draft
             except Exception as exc:
+                timeouts = timeouts + 1 if is_timeout_error(exc) else 0
                 last_error = exc
                 if _is_model_not_found(exc):
                     logger.error("Site creation cannot continue: %s", exc)
                     break
                 if isinstance(exc, PageLimitError) and len(exc.draft.pages) <= self._max_pages:
                     over_limit = exc.draft
-                if attempt >= self._max_retries and (fallback or over_limit is None or best is not None):
+                if fallback or (attempt >= self._max_retries and (over_limit is None or best is not None)):
                     break
                 logger.warning("Site creation attempt %d failed: %s; retrying with repair guidance", attempt + 1, exc)
                 if isinstance(exc, UnsupportedClaimError):
@@ -226,9 +231,9 @@ class Creator:
                 )
 
         if best is not None:
-            logger.warning("Site draft kept offers the brief never made after %d attempt(s); keeping the thickest one with those offers cut out", self._max_retries + 1)
+            logger.warning("Site draft kept offers the brief never made after %d attempt(s); keeping the thickest one with those offers cut out", calls)
             return _with_profile_labels(best, brief)
-        raise CreatorError(f"Site creation failed after {self._max_retries + 1} attempt(s): {last_error}")
+        raise CreatorError(f"Site creation failed after {calls} attempt(s): {last_error}")
 
     @staticmethod
     def _available_images(assets: list[AssetInfo]) -> list[dict]:

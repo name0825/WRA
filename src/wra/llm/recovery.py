@@ -8,6 +8,8 @@ ceiling. Keeping one policy here stops the two curves from drifting apart.
 from dataclasses import dataclass
 from enum import Enum
 
+import httpx
+
 from wra.llm.context import growth_num_ctx
 
 
@@ -59,6 +61,18 @@ _TOKEN_LIMIT_MARKERS = (
     "done reason: length",
     "output limit",
 )
+
+
+MAX_CONSECUTIVE_TIMEOUTS = 2
+
+
+def is_timeout_error(exc: BaseException | None) -> bool:
+    """Whether an LLM request failed by timing out, directly or as the cause of a wrapper."""
+    while exc is not None:
+        if isinstance(exc, (httpx.ReadTimeout, httpx.WriteTimeout, TimeoutError)):
+            return True
+        exc = exc.__cause__
+    return False
 
 
 def is_token_limit_message(message: str) -> bool:

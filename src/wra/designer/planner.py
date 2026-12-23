@@ -19,6 +19,7 @@ from wra.designer.recovery import (
 from wra.designer.schema import DesignSpec
 from wra.llm.client import LLMClient
 from wra.llm.context import COMPACT_JSON, estimate_num_ctx
+from wra.llm.recovery import MAX_CONSECUTIVE_TIMEOUTS, is_timeout_error
 from wra.llm.response import json_root_text, normalize_json_response
 from wra.validator.design import _resolve_path, is_form_type, required_coverage_paths, validate_design_spec
 from wra.llm.schema import bound_strings
@@ -143,6 +144,7 @@ class DesignPlanner:
         last_error = DesignRecoveryError.UNKNOWN
         last_details: list[str] = []
         last_spec: DesignSpec | None = None
+        timeouts = 0
 
         for retry in range(self._recovery_policy.max_retries + 1):
             attempt = retry + 1
@@ -152,6 +154,7 @@ class DesignPlanner:
             try:
                 response = self._llm_client.generate(prompt=prompt, model=model, options=options, think=think, format=DESIGN_SPEC_SCHEMA, timeout=timeout)
                 previous_response = response
+                timeouts = 0
                 logger.debug("Designer response received: chars=%d", len(response))
                 spec = self._parse_response(response)
                 logger.debug("DesignSpec JSON parsed successfully")
@@ -195,9 +198,10 @@ class DesignPlanner:
                 last_error = classify_exception(exc)
                 last_details = [str(exc)]
                 logger.exception("Design Planner attempt failed: type=%s", last_error.value)
+                timeouts = timeouts + 1 if is_timeout_error(exc) else 0
                 strategy = strategy_for(last_error)
 
-            if retry >= self._recovery_policy.max_retries:
+            if retry >= self._recovery_policy.max_retries or timeouts >= MAX_CONSECUTIVE_TIMEOUTS:
                 if last_error is DesignRecoveryError.INVALID_DESIGN and last_spec is not None:
                     candidate = last_spec
                     if not allow_forms and not features.structure.forms:
@@ -232,7 +236,7 @@ class DesignPlanner:
                 previous_response = None
 
         logger.error("Design planning exhausted retries: reason=%s details=%s", last_error.value, last_details)
-        raise RuntimeError(f"Design planning failed after {self._recovery_policy.max_retries} retries: {last_error.value}; {', '.join(last_details)}")
+        raise RuntimeError(f"Design planning failed after {retry} retries: {last_error.value}; {', '.join(last_details)}")
 
     @staticmethod
     def _coerce_unresolvable_sources(spec: DesignSpec, features: FeatureModel) -> DesignSpec | None:
