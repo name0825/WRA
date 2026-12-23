@@ -449,6 +449,7 @@ def test_320px_overflow_reaches_scoring_only_for_created_pages(tmp_path: Path, m
 
     monkeypatch.setattr(_ScriptedEvaluator, "evaluate", spy)
     narrow = WORKING_MENU.model_copy(update={"narrow_scroll_width": 387})
+    monkeypatch.setattr(_ScriptedBrowser, "measure_narrow_width", lambda self, html, asset_root=None: 387)
 
     _run_site(tmp_path, monkeypatch, [narrow], iterations=1, created=created)
 
@@ -559,9 +560,15 @@ class _ScriptedEvaluator:
 
 
 class _ScriptedBrowser:
-    def __init__(self, results) -> None:
+    def __init__(self, results, source_width=None) -> None:
         self.results = list(results)
         self.calls = 0
+        self.source_width = source_width
+        self.source_calls = 0
+
+    def measure_narrow_width(self, html, asset_root=None):
+        self.source_calls += 1
+        return self.source_width
 
     def evaluate(self, html, output_dir, iteration, asset_root):
         result = self.results[min(self.calls, len(self.results) - 1)]
@@ -1205,6 +1212,7 @@ def test_a_source_page_does_not_fail_the_floor_on_what_it_inherited_or_cannot_ju
     page = replace(page, html='<html><body><a href="#">GitHub 저장소 보기</a><a href="https://github.com/name0825">GitHub 저장소 보기</a><a href="#gone">x</a></body></html>')
     nav_missing = BrowserEvaluationResult(enabled=True, mobile_menu=MobileMenuProbe(toggle=None, width=390, opened=False, keyboard_opened=False, nav_missing=True, sections=4))
     narrow = BrowserEvaluationResult(enabled=True, narrow_scroll_width=500)
+    page = replace(page, source_narrow_width=500)
 
     assert collect_floor_violations(page, page.html, "low") == []
     assert collect_floor_violations(page, page.html, "low", nav_missing) == []
@@ -1220,3 +1228,34 @@ def test_a_script_built_source_page_is_compared_with_its_rendered_dom() -> None:
     page = replace(_state().page, html='<html><body><div id="app"></div></body></html>', fact_source_html=kept)
 
     assert collect_floor_violations(page, kept, "low") == []
+
+
+@pytest.mark.parametrize("created,source_width,candidate_width,violated,measured", [
+    (True, 500, 387, True, 0),
+    (False, 320, 387, True, 1),
+    (False, None, 387, True, 1),
+    (False, 500, 387, False, 1),
+    (False, 320, 325, False, 0),
+])
+def test_only_an_overflow_the_redesign_introduced_blocks_a_source_page(tmp_path: Path, monkeypatch, created, source_width, candidate_width, violated, measured) -> None:
+    engine, output_manager, _ = _engine_and_manager(tmp_path, monkeypatch, "<html><body><main>x</main></body></html>", [8.0, 8.0])
+    engine._config = engine._config.model_copy(update={"browser": engine._config.browser.model_copy(update={"enabled": True})})
+    browser = _ScriptedBrowser([BrowserEvaluationResult(enabled=True, narrow_scroll_width=candidate_width)], source_width=source_width)
+    engine._browser_evaluator = browser
+    seen: list[str] = []
+    evaluate = engine._evaluator.evaluate
+
+    def spy(*args, **kwargs):
+        seen.extend(kwargs["visual_findings"])
+        return evaluate(*args, **kwargs)
+
+    engine._evaluator.evaluate = spy
+    page = PreparedPage(slug="index", relative="index.html", html="", features=FeatureModel(), run_root=tmp_path, data_dir=tmp_path / "data" / "index", is_entry=True, created=created)
+    state = _PageRun(page=page)
+
+    results = [engine._run_one_iteration(state, iteration, None, output_manager, tmp_path / ".browser_tmp") for iteration in (1, 2)]
+
+    assert all(any("320px" in item for item in result.floor_violations) is violated for result in results)
+    assert browser.source_calls == measured
+    if violated:
+        assert any("320px" in item for item in seen)

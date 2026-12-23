@@ -105,6 +105,7 @@ class _PageRun:
     shared_findings: list[str] = field(default_factory=list)
     site_brief_findings: list[str] = field(default_factory=list)
     lost_facts: list[dict] = field(default_factory=list)
+    source_width_measured: bool = False
 
     @property
     def best_score(self) -> float | None:
@@ -411,6 +412,10 @@ def _adherence_findings(page: PreparedPage, html: str, design_spec, frameworks: 
     return findings + _directive_and_language_findings(page, html)
 
 
+def _inherits_narrow_overflow(page: PreparedPage) -> bool:
+    return page.source_narrow_width is not None and page.source_narrow_width - 320 > 8
+
+
 def collect_floor_violations(page: PreparedPage, html: str, freedom: ContentFreedom, browser_result: BrowserEvaluationResult | None = None) -> list[str]:
     violations: list[str] = []
     if page.created and page.brief and page.is_entry and not coverage_is_enforced(freedom):
@@ -418,7 +423,7 @@ def collect_floor_violations(page: PreparedPage, html: str, freedom: ContentFree
     if page.created:
         violations += _link_target_findings(page, html) + find_broken_anchors(html) + find_menu_floor_defects(browser_result) + find_undefined_classes(html) + find_clipped_text_defects(browser_result) + find_narrow_overflow_floor_defects(browser_result) + find_hidden_column_floor_defects(browser_result)
     else:
-        violations += _link_target_findings(page, html) + _introduced_findings(find_broken_anchors, page, html) + find_menu_floor_defects(browser_result, report_missing_nav=False) + find_clipped_text_defects(browser_result) + find_hidden_column_floor_defects(browser_result)
+        violations += _link_target_findings(page, html) + _introduced_findings(find_broken_anchors, page, html) + find_menu_floor_defects(browser_result, report_missing_nav=False) + find_clipped_text_defects(browser_result) + ([] if _inherits_narrow_overflow(page) else find_narrow_overflow_floor_defects(browser_result)) + find_hidden_column_floor_defects(browser_result)
     return violations + _directive_and_language_findings(page, html)
 
 
@@ -893,13 +898,17 @@ class IterationEngine:
                 logger.info("Current task: browser evaluation")
                 browser_result = self._browser_evaluator.evaluate(html=html, output_dir=browser_tmp / slug, iteration=iteration, asset_root=output_manager.run_dir)
                 logger.info("Craft browser metrics: %s", browser_craft_metrics(browser_result))
+                if not state.page.created and not state.source_width_measured and find_narrow_overflow_floor_defects(browser_result):
+                    state.source_width_measured = True
+                    state.page = replace(state.page, source_narrow_width=self._browser_evaluator.measure_narrow_width(state.page.html, asset_root=output_manager.run_dir))
             try:
                 if self._visual_inspector is not None and self._browser_evaluator is not None and self._config.browser.enabled:
                     logger.info("Current task: visual inspection")
                     inspection_findings = self._visual_inspector.inspect(browser_result, html, model=evaluator_model.name, think=evaluator_model.think, timeout=evaluator_model.timeout)
                     visual_check_failed = self._visual_inspector.last_check_failed
                 logger.info("Current task: LLM evaluation")
-                scoring_browser = browser_result if state.page.created or browser_result is None else browser_result.model_copy(update={"narrow_scroll_width": None, "narrow_overflow_elements": []})
+                introduced_overflow = bool(find_narrow_overflow_floor_defects(browser_result)) and not _inherits_narrow_overflow(state.page)
+                scoring_browser = browser_result if state.page.created or introduced_overflow or browser_result is None else browser_result.model_copy(update={"narrow_scroll_width": None, "narrow_overflow_elements": []})
                 evaluation = self._evaluator.evaluate(features, design_spec, html, browser_result=scoring_browser, content_findings=collect_content_findings(state.page, html, self._config.content.freedom),ux_findings=find_broken_anchors(html) + find_browser_errors(browser_result) + find_syntax_defects(html) + _brief_fact_findings(state.page, html) + _invented_form_findings(state.page, html), visual_findings=find_visual_defects(html, features, scoring_browser) + inspection_findings + _adherence_findings(state.page, html, design_spec, self._config.frameworks), model=evaluator_model.name, think=evaluator_model.think, timeout=evaluator_model.timeout, fact_loss_findings=collect_fact_loss_findings(state.page, html, self._config.content.freedom), visual_check_failed=visual_check_failed)
             except Exception as exc:
                 logger.exception("Evaluation failed for iteration %d, page '%s'", iteration, slug)

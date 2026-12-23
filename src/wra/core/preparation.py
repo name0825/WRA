@@ -95,6 +95,7 @@ class PreparedPage:
     shared_fact_sources: tuple[tuple[str, str, FeatureModel], ...] = ()
     # Every page of a multi-page site, this one included; empty for a single page.
     site_pages: tuple[SitePage, ...] = ()
+    source_narrow_width: int | None = None
 
     @property
     def site_path(self) -> Path:

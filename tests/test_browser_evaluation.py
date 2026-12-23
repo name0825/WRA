@@ -1582,3 +1582,71 @@ def test_a_heading_and_a_button_broken_inside_a_word_are_reported() -> None:
 ])
 def test_labels_not_broken_inside_a_word_are_not_reported(body: str) -> None:
     assert _split_words(body) == []
+
+
+LINE_PAGE = """<!DOCTYPE html><html><head><style>
+body{{margin:0;font:16px/24px sans-serif}} .item{{position:relative;margin:40px;height:60px}}
+span{{position:absolute;left:20px;top:10px;{span}}}
+.item::before{{content:"";position:absolute;{line}background:#c00}}
+</style></head><body><div class="item"><span>2022.11 - 2023.02</span></div></body></html>"""
+
+
+@pytest.mark.parametrize("line,span,crossed", [
+    ("left:60px;top:0;width:2px;height:60px;", "", True),
+    ("left:62px;top:0;width:2px;height:60px;transform:translateX(-2px);", "", True),
+    ("left:0;top:20px;width:200px;height:2px;", "", True),
+    ("left:4px;top:0;width:2px;height:60px;", "", False),
+    ("left:20px;top:33px;width:200px;height:2px;", "", False),
+    ("left:60px;top:0;width:2px;height:60px;", "background:#fff", False),
+])
+def test_a_thin_line_is_reported_only_when_it_runs_through_text(run_dir: Path, tmp_path: Path, line: str, span: str, crossed: bool) -> None:
+    result = _evaluate(LINE_PAGE.format(line=line, span=span), run_dir, tmp_path / "shots", run_dir)
+
+    elements = result.viewports[0].line_crossed_text_elements
+    assert [(element.selector, element.line) for element in elements] == ([("span", "div.item::before")] if crossed else [])
+
+
+def test_an_ancestor_positioned_line_and_a_line_element_below_the_fold_are_reported(run_dir: Path, tmp_path: Path) -> None:
+    html = """<!DOCTYPE html><html><body style="margin:0;font:16px/24px sans-serif">
+<div style="height:1500px"></div>
+<div style="position:relative;height:60px"><ul style="margin:0;padding:0"><li style="list-style:none;padding-left:20px">2022.11</li></ul>
+<div style="position:absolute;left:40px;top:0;width:2px;height:60px;background:#c00"></div></div>
+</body></html>"""
+
+    result = _evaluate(html, run_dir, tmp_path / "shots", run_dir)
+
+    assert [element.text for element in result.viewports[0].line_crossed_text_elements] == ["2022.11"]
+
+
+HONOR_PAGE = """<!DOCTYPE html><html><body style="margin:0;font:16px/24px sans-serif">
+<div style="display:grid;grid-template-columns:132px 1fr;column-gap:16px;width:700px">
+<span>2023.05</span><strong>Grand Prize</strong>
+<p style="margin:0">Awarded for a long running project that handled many requests every single day without failure</p>
+</div></body></html>"""
+THREE_CARDS_PAGE = """<!DOCTYPE html><html><body style="margin:0;font:16px/24px sans-serif;display:flex">
+""" + "<div style='width:33%'>Each card holds enough words to wrap across several lines of its narrow column, again and again and again until four lines show</div>" * 3 + """
+</body></html>"""
+
+
+def test_a_description_auto_placed_in_a_narrow_grid_column_is_reported_as_squeezed(run_dir: Path, tmp_path: Path) -> None:
+    result = _evaluate(HONOR_PAGE, run_dir, tmp_path / "shots", run_dir)
+
+    squeezed = result.viewports[0].squeezed_text_elements
+    assert [(element.selector, element.width, element.container_width) for element in squeezed] == [("p", 132, 700)]
+    assert squeezed[0].line_count >= 4
+
+
+def test_ordinary_cards_are_not_reported_as_squeezed(run_dir: Path, tmp_path: Path) -> None:
+    result = _evaluate(THREE_CARDS_PAGE, run_dir, tmp_path / "shots", run_dir)
+
+    assert result.viewports[0].squeezed_text_elements == []
+
+
+@pytest.mark.parametrize("width,expected", [(100, False), (600, True)])
+def test_the_narrow_width_of_a_page_is_measured_alone(run_dir: Path, width: int, expected: bool) -> None:
+    config = BrowserConfig(enabled=True, viewports=[BrowserViewport(name="mobile", width=390, height=844)])
+
+    measured = BrowserEvaluator(config).measure_narrow_width(f'<body style="margin:0"><div style="width:{width}px">x</div></body>', asset_root=run_dir)
+
+    assert (measured > 320) is expected
+    assert sorted(path.name for path in run_dir.iterdir()) == ["assets"]

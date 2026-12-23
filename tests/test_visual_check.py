@@ -5,7 +5,7 @@ import logging
 import pytest
 from PIL import Image
 
-from wra.browser.models import BrowserEvaluationResult, BrowserViewportResult, ContrastFailure, EdgeHuggingTextElement, HeaderOverlapPair, OccludedTextElement, OverflowElement, SplitWordElement, VerticalGapBand, WrappedTextElement
+from wra.browser.models import BrowserEvaluationResult, BrowserViewportResult, ContrastFailure, EdgeHuggingTextElement, HeaderOverlapPair, LineCrossedTextElement, OccludedTextElement, SqueezedTextElement, OverflowElement, SplitWordElement, VerticalGapBand, WrappedTextElement
 from wra.evaluator.screenshots import PIXELS_PER_IMAGE_TOKEN
 from wra.evaluator.visual_check import VISUAL_CHECK_SCHEMA, VISUAL_INSPECTION_PREFIX, VisualInspector
 from wra.llm.client import LLMClient
@@ -689,3 +689,20 @@ def test_split_word_on_another_viewport_is_not_evidence(tmp_path) -> None:
     ])
 
     assert _inspector(tmp_path, FakeClient(response)).inspect(browser_result, "<html></html>", model="vision-model") == []
+
+
+@pytest.mark.parametrize("kind,field,element", [
+    ("overlapping_elements", "line_crossed_text_elements", LineCrossedTextElement(selector="span", text="2022.11", line="li::before")),
+    ("broken_layout", "squeezed_text_elements", SqueezedTextElement(selector="p", text="Awarded", width=132, container_width=700, line_count=5)),
+])
+def test_a_claim_is_kept_only_with_its_new_dom_evidence(tmp_path, kind, field, element) -> None:
+    response = json.dumps({"defects": [{"viewport": "desktop", "kind": kind, "description": "Seen on screen.", "severity": "high"}]})
+
+    def browser(**evidence):
+        return BrowserEvaluationResult(enabled=True, viewports=[BrowserViewportResult(name="desktop", width=1440, height=900, screenshot_path="desktop.png", **evidence)])
+
+    kept = _inspector(tmp_path, FakeClient(response)).inspect(browser(**{field: [element]}), "<html></html>", model="vision-model")
+    dropped = _inspector(tmp_path, FakeClient(response)).inspect(browser(), "<html></html>", model="vision-model")
+
+    assert kept == [f"{VISUAL_INSPECTION_PREFIX} [desktop] {kind}: Seen on screen."]
+    assert dropped == []

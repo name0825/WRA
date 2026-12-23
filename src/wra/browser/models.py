@@ -107,6 +107,20 @@ class OccludedTextElement(BaseModel):
     occluder: str
 
 
+class LineCrossedTextElement(BaseModel):
+    selector: str
+    text: str
+    line: str
+
+
+class SqueezedTextElement(BaseModel):
+    selector: str
+    text: str
+    width: int
+    container_width: int
+    line_count: int
+
+
 class BrowserViewportResult(BaseModel):
     name: str
     width: int
@@ -132,6 +146,8 @@ class BrowserViewportResult(BaseModel):
     edge_hugging_text_elements: list[EdgeHuggingTextElement] = Field(default_factory=list)
     header_overlap_pairs: list[HeaderOverlapPair] = Field(default_factory=list)
     occluded_text_elements: list[OccludedTextElement] = Field(default_factory=list)
+    line_crossed_text_elements: list[LineCrossedTextElement] = Field(default_factory=list)
+    squeezed_text_elements: list[SqueezedTextElement] = Field(default_factory=list)
     forced_visible: int = 0
 
 

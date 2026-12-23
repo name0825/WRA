@@ -816,20 +816,7 @@ HEADER_OVERLAP_SCRIPT = """() => {
   }
   return out.slice(0, 5);
 }"""
-# Visible text whose rendered box is painted over by another element that is
-# neither its ancestor nor descendant, e.g. an absolutely positioned card
-# stacked on top of a heading. elementFromPoint only hit-tests the currently
-# visible viewport, so candidates below the fold are checked in scroll bands
-# rather than against the page's full height at once. Fixed/sticky occluders
-# are ignored once the page has scrolled (a pinned header sitting over
-# scrolled-under content is normal and already covered by
-# HEADER_OVERLAP_SCRIPT), but not at scrollY 0, where a fixed/sticky header
-# painting over first-screen text is a real layout defect. Occluders with no
-# paint are ignored too (elementFromPoint already skips pointer-events: none
-# for us), as is text inside an absolutely/fixed positioned in-page skip
-# link (a[href^="#"]), which is meant to sit under the header until focused.
-TEXT_OCCLUSION_SCRIPT = """() => {
-""" + RGB_HELPER_JS + """
+VISIBILITY_HELPER_JS = """
   function selectorFor(el) {
     const tag = el.tagName.toLowerCase();
     if (el.id) return `${tag}#${el.id}`;
@@ -860,6 +847,21 @@ TEXT_OCCLUSION_SCRIPT = """() => {
     }
     return false;
   }
+"""
+# Visible text whose rendered box is painted over by another element that is
+# neither its ancestor nor descendant, e.g. an absolutely positioned card
+# stacked on top of a heading. elementFromPoint only hit-tests the currently
+# visible viewport, so candidates below the fold are checked in scroll bands
+# rather than against the page's full height at once. Fixed/sticky occluders
+# are ignored once the page has scrolled (a pinned header sitting over
+# scrolled-under content is normal and already covered by
+# HEADER_OVERLAP_SCRIPT), but not at scrollY 0, where a fixed/sticky header
+# painting over first-screen text is a real layout defect. Occluders with no
+# paint are ignored too (elementFromPoint already skips pointer-events: none
+# for us), as is text inside an absolutely/fixed positioned in-page skip
+# link (a[href^="#"]), which is meant to sit under the header until focused.
+TEXT_OCCLUSION_SCRIPT = """() => {
+""" + RGB_HELPER_JS + VISIBILITY_HELPER_JS + """
   function clipPathHidesBox(clipPath, rect) {
     if (clipPath === 'none') return false;
     if (/^(?:circle|ellipse)\\(\\s*0(?:px|%)?[\\s,)]/i.test(clipPath)) return true;
@@ -975,6 +977,191 @@ TEXT_OCCLUSION_SCRIPT = """() => {
     }
   }
   window.scrollTo({ top: originalScrollY, left: 0, behavior: 'instant' });
+  return out;
+}"""
+# A thin painted rule or bar drawn through text, e.g. a timeline line placed
+# across its dates. Evidence for a visual-inspection claim only, never a
+# finding by itself.
+LINE_CROSSED_TEXT_SCRIPT = """() => {
+""" + RGB_HELPER_JS + VISIBILITY_HELPER_JS + """
+  function alpha(color) {
+    const match = rgb(color).match(/rgba?\\(([^)]+)\\)/);
+    if (!match) return 0;
+    const parts = match[1].split(',').map(Number);
+    return parts.length < 4 ? 1 : parts[3];
+  }
+  function isPaintedBox(style) {
+    if (alpha(style.backgroundColor) > 0.05 || (style.backgroundImage && style.backgroundImage !== 'none')) return true;
+    return ['Top', 'Right', 'Bottom', 'Left'].some((side) =>
+      parseFloat(style[`border${side}Width`]) > 0 && !['none', 'hidden'].includes(style[`border${side}Style`]) && alpha(style[`border${side}Color`]) > 0.05);
+  }
+  function isShown(el) {
+    return !isHiddenAncestor(el) && !isFixedOrSticky(el) && (typeof el.checkVisibility !== 'function' || el.checkVisibility({ opacityProperty: true, visibilityProperty: true }));
+  }
+  const px = (value) => (/^-?[\\d.]+px$/.test(value) ? parseFloat(value) : null);
+  function containingOrigin(host) {
+    for (let node = host; node && node !== document.documentElement; node = node.parentElement) {
+      const style = getComputedStyle(node);
+      if (style.position !== 'static' || style.transform !== 'none') {
+        const rect = node.getBoundingClientRect();
+        return { left: rect.left + parseFloat(style.borderLeftWidth), top: rect.top + parseFloat(style.borderTopWidth) };
+      }
+    }
+    return { left: -window.scrollX, top: -window.scrollY };
+  }
+  function translation(style, width, height) {
+    let x = 0;
+    let y = 0;
+    const matrix = style.transform.match(/^matrix(3d)?\\(([^)]+)\\)$/);
+    if (matrix) {
+      const values = matrix[2].split(',').map(Number);
+      x = values[matrix[1] ? 12 : 4];
+      y = values[matrix[1] ? 13 : 5];
+    }
+    if (style.translate && style.translate !== 'none') {
+      const [tx = '0px', ty = '0px'] = style.translate.split(' ');
+      x += tx.endsWith('%') ? (parseFloat(tx) / 100) * width : parseFloat(tx) || 0;
+      y += ty.endsWith('%') ? (parseFloat(ty) / 100) * height : parseFloat(ty) || 0;
+    }
+    return { x, y };
+  }
+  function pseudoRect(host, style) {
+    const left = px(style.left);
+    const top = px(style.top);
+    let width = px(style.width);
+    let height = px(style.height);
+    if (left === null || top === null || width === null || height === null) return null;
+    if (style.boxSizing !== 'border-box') {
+      width += parseFloat(style.paddingLeft) + parseFloat(style.paddingRight) + parseFloat(style.borderLeftWidth) + parseFloat(style.borderRightWidth);
+      height += parseFloat(style.paddingTop) + parseFloat(style.paddingBottom) + parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth);
+    }
+    const origin = containingOrigin(host);
+    const shift = translation(style, width, height);
+    return { left: origin.left + left + (parseFloat(style.marginLeft) || 0) + shift.x, top: origin.top + top + (parseFloat(style.marginTop) || 0) + shift.y, width, height };
+  }
+  const lines = [];
+  const addLine = (rect, name) => {
+    if (Math.min(rect.width, rect.height) <= 12 && Math.max(rect.width, rect.height) >= 24) {
+      lines.push({ left: rect.left, top: rect.top, width: rect.width, height: rect.height, name });
+    }
+  };
+  for (const el of [document.body, ...document.body.querySelectorAll('*')]) {
+    if (['SCRIPT', 'STYLE', 'NOSCRIPT'].includes(el.tagName) || !isShown(el)) continue;
+    for (const pseudo of ['::before', '::after']) {
+      const style = getComputedStyle(el, pseudo);
+      if (style.content === 'none' || style.content === 'normal' || style.position !== 'absolute' || !isVisible(style) || !isPaintedBox(style)) continue;
+      const rect = pseudoRect(el, style);
+      if (rect) addLine(rect, `${selectorFor(el)}${pseudo}`);
+    }
+    if (el !== document.body && !el.textContent.trim() && isPaintedBox(getComputedStyle(el))) addLine(el.getBoundingClientRect(), selectorFor(el));
+  }
+  const out = [];
+  if (!lines.length) return out;
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  let node;
+  while (out.length < 20 && (node = walker.nextNode())) {
+    const text = node.textContent.trim();
+    if (!text) continue;
+    const el = node.parentElement;
+    if (!el || ['SCRIPT', 'STYLE', 'NOSCRIPT'].includes(el.tagName) || !isVisible(getComputedStyle(el)) || !isShown(el)) continue;
+    if (alpha(getComputedStyle(el).backgroundColor) >= 0.95) continue;
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    let crossing = null;
+    for (const rect of range.getClientRects()) {
+      if (rect.width < 8 || rect.height < 4) continue;
+      crossing = lines.find((line) => {
+        const right = line.left + line.width;
+        const bottom = line.top + line.height;
+        if (line.height > line.width) {
+          return line.left >= rect.left + 2 && right <= rect.right - 2 && Math.min(bottom, rect.bottom) - Math.max(line.top, rect.top) >= rect.height * 0.5;
+        }
+        const center = line.top + line.height / 2;
+        return center >= rect.top + rect.height * 0.25 && center <= rect.top + rect.height * 0.75 && Math.min(right, rect.right) - Math.max(line.left, rect.left) >= 8;
+      });
+      if (crossing) break;
+    }
+    if (crossing) out.push({ selector: selectorFor(el), text: text.slice(0, 30), line: crossing.name });
+  }
+  return out;
+}"""
+# Text stuck in a narrow grid or flex column while the space beside it is
+# empty, e.g. a description auto-placed into a date column. Evidence for a
+# visual-inspection claim only, never a finding by itself.
+SQUEEZED_TEXT_SCRIPT = """() => {
+""" + VISIBILITY_HELPER_JS + """
+  function isShown(el) {
+    return !isHiddenAncestor(el) && (typeof el.checkVisibility !== 'function' || el.checkVisibility({ opacityProperty: true, visibilityProperty: true }));
+  }
+  function textRects(root) {
+    const rects = [];
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let node = root.nodeType === Node.TEXT_NODE ? root : walker.nextNode();
+    for (; node; node = walker.nextNode()) {
+      const el = node.parentElement;
+      if (!node.textContent.trim() || !el || ['SCRIPT', 'STYLE', 'NOSCRIPT'].includes(el.tagName) || !isShown(el)) continue;
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      for (const rect of range.getClientRects()) {
+        if (rect.width >= 1 && rect.height >= 4) rects.push(rect);
+      }
+    }
+    return rects;
+  }
+  function contentRects(node) {
+    const rects = textRects(node);
+    if (node.nodeType === Node.ELEMENT_NODE) {
+      const media = 'img, svg, video, canvas';
+      for (const el of [...(node.matches(media) ? [node] : []), ...node.querySelectorAll(media)]) {
+        const rect = el.getBoundingClientRect();
+        if (rect.width >= 8 && rect.height >= 8 && isShown(el)) rects.push(rect);
+      }
+    }
+    return rects;
+  }
+  function lineCount(rects) {
+    let count = 0;
+    let bottom = -Infinity;
+    for (const rect of [...rects].sort((a, b) => a.top - b.top)) {
+      if (rect.top + rect.height / 2 > bottom) {
+        count++;
+        bottom = rect.bottom;
+      }
+    }
+    return count;
+  }
+  const out = [];
+  for (const el of document.body.querySelectorAll('*')) {
+    if (out.length >= 20) break;
+    const parent = el.parentElement;
+    const parentStyle = getComputedStyle(parent);
+    if (!/grid|flex/.test(parentStyle.display)) continue;
+    const containerWidth = parent.clientWidth - parseFloat(parentStyle.paddingLeft) - parseFloat(parentStyle.paddingRight);
+    const box = el.getBoundingClientRect();
+    if (box.width <= 1 || box.height <= 1 || box.width > containerWidth * 0.35 || !isShown(el)) continue;
+    const lines = lineCount(textRects(el));
+    if (lines < 4) continue;
+    const spans = [];
+    for (const sibling of parent.childNodes) {
+      if (sibling === el) continue;
+      const rects = contentRects(sibling);
+      if (!rects.length) continue;
+      const left = Math.min(...rects.map((rect) => rect.left));
+      const right = Math.max(...rects.map((rect) => rect.right));
+      if (Math.min(right, box.right) - Math.max(left, box.left) > 1) continue;
+      const top = Math.max(box.top, Math.min(...rects.map((rect) => rect.top)));
+      const bottom = Math.min(box.bottom, Math.max(...rects.map((rect) => rect.bottom)));
+      if (bottom > top) spans.push([top, bottom]);
+    }
+    let covered = 0;
+    let reached = box.top;
+    for (const [top, bottom] of spans.sort((a, b) => a[0] - b[0])) {
+      covered += Math.max(0, bottom - Math.max(top, reached));
+      reached = Math.max(reached, bottom);
+    }
+    if (covered >= box.height * 0.5) continue;
+    out.push({ selector: selectorFor(el), text: el.textContent.trim().slice(0, 30), width: Math.round(box.width), container_width: Math.round(containerWidth), line_count: lines });
+  }
   return out;
 }"""
 TEXT_WIDTH_VIEWPORT = {"width": 1920, "height": 1080}
@@ -1462,6 +1649,55 @@ class BrowserEvaluator:
         self._cache_dir = Path(cache_dir)
         self._http_cache_dir = Path(http_cache_dir)
 
+    def measure_narrow_width(self, html: str, asset_root: str | Path | None = None) -> int | None:
+        """The 320px scroll width of `html`, loaded as `evaluate` loads it; None when it cannot be measured."""
+        try:
+            from playwright.sync_api import sync_playwright
+
+            with tempfile.TemporaryDirectory() as temp_dir:
+                page_root = Path(asset_root) if asset_root is not None else Path(temp_dir)
+                page_root.mkdir(parents=True, exist_ok=True)
+                html_path = page_root / PREVIEW_NAME
+                owned_cache_dirs: list[Path] = []
+                try:
+                    for base_name in (FRAMEWORK_CACHE_DIRNAME, HTTP_CACHE_DIRNAME):
+                        owned_cache_dirs.append(Path(tempfile.mkdtemp(prefix=f"{base_name}_", dir=page_root)))
+                    framework_dirname, http_dirname = (path.name for path in owned_cache_dirs)
+                    browser_html = _localize_framework_cdns(html, self._frameworks, self._cache_dir, page_root, framework_dirname) if self._frameworks is not None else html
+                    if self._config.localize_web_fonts:
+                        browser_html = _localize_google_fonts(browser_html, self._http_cache_dir, page_root, http_dirname)
+                    html_path.write_text(browser_html, encoding="utf-8")
+                    mobile = next((viewport for viewport in self._config.viewports if viewport.name.casefold() == "mobile"), None)
+                    size = {"width": mobile.width, "height": mobile.height} if mobile is not None else {"width": NARROW_WIDTH, "height": 844}
+                    with sync_playwright() as playwright:
+                        browser = launch_guarded(playwright)
+                        try:
+                            context = browser.new_context(viewport=size)
+                            guard_context(context, page_root.resolve())
+                            page = context.new_page()
+                            page.goto(html_path.resolve().as_uri(), wait_until="domcontentloaded", timeout=self._config.timeout_ms)
+                            try:
+                                page.wait_for_load_state("networkidle", timeout=self._config.timeout_ms)
+                            except Exception:
+                                logger.debug("Browser networkidle timeout: narrow width")
+                            if self._config.screenshot:
+                                try:
+                                    reveal_animated_content(page, self._config.timeout_ms)
+                                except Exception as exc:
+                                    logger.warning("Browser narrow width reveal pass failed: error=%s", exc)
+                            page.set_viewport_size({"width": NARROW_WIDTH, "height": size["height"]})
+                            page.wait_for_timeout(250)
+                            return page.evaluate("() => Math.max(document.documentElement.scrollWidth, document.body?.scrollWidth || 0)")
+                        finally:
+                            browser.close()
+                finally:
+                    html_path.unlink(missing_ok=True)
+                    for cache_path in owned_cache_dirs:
+                        shutil.rmtree(cache_path, ignore_errors=True)
+        except Exception as exc:
+            logger.warning("Browser source narrow width check failed: error=%s", exc)
+            return None
+
     def evaluate(self, html: str, output_dir: str | Path, iteration: int, asset_root: str | Path | None = None) -> BrowserEvaluationResult:
         if not self._config.enabled:
             logger.debug("Browser evaluation skipped: disabled")
@@ -1617,7 +1853,17 @@ class BrowserEvaluator:
                                 except Exception as exc:
                                     logger.warning("Browser viewport text-occlusion check failed: name=%s error=%s", viewport.name, exc)
                                     occluded_text_elements = []
-                                results.append(BrowserViewportResult(name=viewport.name, width=viewport.width, height=viewport.height, horizontal_overflow=metrics["scrollWidth"] > metrics["viewportWidth"], scroll_width=metrics["scrollWidth"], viewport_width=metrics["viewportWidth"], page_height=metrics["pageHeight"], console_errors=console_errors, page_errors=page_errors, screenshot_path=screenshot_path, stylesheet_rule_count=metrics["cssRuleCount"], contrast_failures=failures, broken_images=broken_images, overflow_elements=overflow_elements, clipped_tables=clipped_tables, clipped_text_elements=clipped_text_elements, first_screen_max_right=first_screen_max_right, wrapped_text_elements=wrapped_text_elements, split_word_elements=split_word_elements, vertical_gap_bands=vertical_gap_bands, header_logo_elements=header_logo_elements, edge_hugging_text_elements=edge_hugging_text_elements, header_overlap_pairs=header_overlap_pairs, occluded_text_elements=occluded_text_elements, forced_visible=revealed))
+                                try:
+                                    line_crossed_text_elements = page.evaluate(LINE_CROSSED_TEXT_SCRIPT)
+                                except Exception as exc:
+                                    logger.warning("Browser viewport line-crossed-text check failed: name=%s error=%s", viewport.name, exc)
+                                    line_crossed_text_elements = []
+                                try:
+                                    squeezed_text_elements = page.evaluate(SQUEEZED_TEXT_SCRIPT)
+                                except Exception as exc:
+                                    logger.warning("Browser viewport squeezed-text check failed: name=%s error=%s", viewport.name, exc)
+                                    squeezed_text_elements = []
+                                results.append(BrowserViewportResult(name=viewport.name, width=viewport.width, height=viewport.height, horizontal_overflow=metrics["scrollWidth"] > metrics["viewportWidth"], scroll_width=metrics["scrollWidth"], viewport_width=metrics["viewportWidth"], page_height=metrics["pageHeight"], console_errors=console_errors, page_errors=page_errors, screenshot_path=screenshot_path, stylesheet_rule_count=metrics["cssRuleCount"], contrast_failures=failures, broken_images=broken_images, overflow_elements=overflow_elements, clipped_tables=clipped_tables, clipped_text_elements=clipped_text_elements, first_screen_max_right=first_screen_max_right, wrapped_text_elements=wrapped_text_elements, split_word_elements=split_word_elements, vertical_gap_bands=vertical_gap_bands, header_logo_elements=header_logo_elements, edge_hugging_text_elements=edge_hugging_text_elements, header_overlap_pairs=header_overlap_pairs, occluded_text_elements=occluded_text_elements, line_crossed_text_elements=line_crossed_text_elements, squeezed_text_elements=squeezed_text_elements, forced_visible=revealed))
                                 logger.info("Browser viewport completed: name=%s overflow=%s console_errors=%d page_errors=%d", viewport.name, results[-1].horizontal_overflow, len(console_errors), len(page_errors))
                                 if viewport.name.casefold() == "mobile" and viewport.width > NARROW_WIDTH:
                                     try:

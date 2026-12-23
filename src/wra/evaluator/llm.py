@@ -669,7 +669,7 @@ class LLMEvaluator:
             "feature_model": _drop_in_page_anchor_hrefs(features.model_dump(mode="json", exclude=_LINK_PAIRING_FIELDS)),
             "design_spec": design_spec.model_dump(mode="json"),
             "generated_html": html,
-            "browser_evaluation": browser_result.model_dump(mode="json", exclude={"wide_text_width_median": True, "wide_text_width_limiters": True, "wide_text_width_overwide": True, "wide_text_width_overwide_limiters": True, "craft": True, "mobile_menu": True,"viewports": {"__all__": {"screenshot_path"}}}) if browser_result is not None else None,
+            "browser_evaluation": browser_result.model_dump(mode="json", exclude={"wide_text_width_median": True, "wide_text_width_limiters": True, "wide_text_width_overwide": True, "wide_text_width_overwide_limiters": True, "craft": True, "mobile_menu": True,"viewports": {"__all__": {"screenshot_path", "line_crossed_text_elements", "squeezed_text_elements"}}}) if browser_result is not None else None,
             "deterministic_content_findings": content_findings or [],
             "deterministic_ux_findings": ux_findings or [],
             "deterministic_visual_findings": visual_findings or [],
