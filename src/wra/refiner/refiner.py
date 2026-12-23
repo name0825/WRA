@@ -5,6 +5,7 @@ from pathlib import Path
 
 from wra.core.models import LOCAL_DIMENSIONS, ContentFreedom, EvaluationResult, FeatureModel
 from wra.designer.schema import DesignSpec
+from wra.generator.anchor_offset_repair import reapply_anchor_offset
 from wra.generator.contrast_repair import repair_low_contrast
 from wra.generator.fixed_trap_repair import mask_raw_text, repair_trapped_fixed
 from wra.generator.font_link_repair import repair_google_pretendard
@@ -14,6 +15,7 @@ from wra.generator.link_repair import repair_dead_links, repair_profile_labels
 from wra.generator.logo_repair import repair_oversized_header_logo
 from wra.generator.main_repair import repair_missing_main
 from wra.generator.menu_position_repair import repair_menu_position
+from wra.generator.menu_toggle_repair import reapply_menu_toggle
 from wra.generator.hangul_wrap import repair_hangul_heading_wrap
 from wra.generator.record_sync import sync_brief_records
 from wra.generator.reveal_repair import repair_js_off_hidden
@@ -216,6 +218,12 @@ class HTMLRefiner:
                 refined, menu_repairs = _guarded(repair_menu_position, refined, asset_root=asset_root)
                 if menu_repairs:
                     logger.info("Repaired mobile menu position: %s", menu_repairs)
+                refined, menu_toggle_repairs = _guarded(reapply_menu_toggle, refined, asset_root=asset_root)
+                if menu_toggle_repairs:
+                    logger.info("Repaired mobile menu toggle: %s", menu_toggle_repairs)
+                refined, anchor_offset_repairs = _guarded(reapply_anchor_offset, refined, asset_root=asset_root)
+                if anchor_offset_repairs:
+                    logger.info("Repaired anchor offset: %s", anchor_offset_repairs)
                 refined, theme_repairs = _guarded(repair_overridden_root_theme, refined, asset_root=asset_root)
                 if theme_repairs:
                     logger.info("Repaired overridden root theme: %s", theme_repairs)

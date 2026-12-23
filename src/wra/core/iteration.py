@@ -15,8 +15,10 @@ from wra.core.site_chrome import SiteChrome, apply_site_chrome, extract_site_chr
 from wra.core.site_nav import ensure_site_navigation
 from wra.core.publication import recover_publication
 from wra.generator.generator import GeneratorContextError, _guarded
+from wra.generator.anchor_offset_repair import reapply_anchor_offset
 from wra.generator.logo_insert import insert_missing_logo
 from wra.generator.menu_position_repair import reapply_menu_position
+from wra.generator.menu_toggle_repair import reapply_menu_toggle
 from wra.generator.record_sync import sync_brief_records
 from wra.generator.style_check import find_undefined_classes
 from wra.designer.schema import DesignSpec
@@ -842,6 +844,12 @@ class IterationEngine:
                 html, menu_repairs = _guarded(reapply_menu_position, html, asset_root=output_manager.run_dir)
                 if menu_repairs:
                     logger.info("Repaired mobile menu position: %s", menu_repairs)
+                html, menu_toggle_repairs = _guarded(reapply_menu_toggle, html, asset_root=output_manager.run_dir)
+                if menu_toggle_repairs:
+                    logger.info("Repaired mobile menu toggle: %s", menu_toggle_repairs)
+                html, anchor_offset_repairs = _guarded(reapply_anchor_offset, html, asset_root=output_manager.run_dir)
+                if anchor_offset_repairs:
+                    logger.info("Repaired anchor offset: %s", anchor_offset_repairs)
         brief_logo = state.page.directives.logo if state.page.directives is not None else None
         if brief_logo:
             html, logo_repairs = insert_missing_logo(html, brief_logo, (features.business.company_name if features.business else None) or features.metadata.title or "")

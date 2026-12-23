@@ -17,6 +17,8 @@ _BROWSER_REPAIRS = (
     "repair_overridden_root_theme",
     "repair_js_syntax",
     "repair_menu_position",
+    "reapply_menu_toggle",
+    "reapply_anchor_offset",
 )
 
 

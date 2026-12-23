@@ -17,6 +17,7 @@ from wra.validator.facts import business_facts
 from wra.validator.html import validate_html
 from wra.validator.tokens import repair_corrupted_tokens, repair_dropped_numerals, repair_email_substitutions, repair_mid_token_substitutions, repair_particle_swaps, repair_translated_proper_nouns
 from wra.validator.structure import repair_structure
+from .anchor_offset_repair import reapply_anchor_offset
 from .contrast_repair import repair_low_contrast
 from .fixed_trap_repair import find_head_close, mask_raw_text, repair_trapped_fixed
 from .font_link_repair import repair_google_pretendard
@@ -25,6 +26,7 @@ from .link_repair import repair_dead_links, repair_profile_labels
 from .logo_repair import repair_oversized_header_logo
 from .main_repair import repair_missing_main
 from .menu_position_repair import repair_menu_position
+from .menu_toggle_repair import reapply_menu_toggle
 from .reveal_repair import repair_js_off_hidden
 from .tailwind_repair import repair_tailwind_v3_remnants, repair_unknown_apply_utilities
 from .edge_repair import repair_edge_hugging_text
@@ -222,6 +224,12 @@ class HTMLGenerator:
                 html, menu_repairs = _guarded(repair_menu_position, html, asset_root=asset_root)
                 if menu_repairs:
                     logger.info("Repaired mobile menu position: %s", menu_repairs)
+                html, menu_toggle_repairs = _guarded(reapply_menu_toggle, html, asset_root=asset_root)
+                if menu_toggle_repairs:
+                    logger.info("Repaired mobile menu toggle: %s", menu_toggle_repairs)
+                html, anchor_offset_repairs = _guarded(reapply_anchor_offset, html, asset_root=asset_root)
+                if anchor_offset_repairs:
+                    logger.info("Repaired anchor offset: %s", anchor_offset_repairs)
                 html, theme_repairs = _guarded(repair_overridden_root_theme, html, asset_root=asset_root)
                 if theme_repairs:
                     logger.info("Repaired overridden root theme: %s", theme_repairs)
