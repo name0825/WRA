@@ -1,3 +1,5 @@
+import pytest
+
 from pathlib import Path
 
 from test_generator import FakeLLMClient, make_spec
@@ -28,6 +30,69 @@ def test_an_unusable_designer_value_falls_back_to_the_preset_and_a_usable_one_wi
     assert tokens["--color-primary"] == "#112233"
     assert tokens["--font-heading"] == DEFAULT_TOKENS["--font-heading"]
     assert tokens["--font-body"] == "Pretendard, sans-serif"
+
+
+def test_a_colour_with_prose_after_it_resolves_to_the_literal_it_starts_with() -> None:
+    spec = _spec(
+        background="#F5F6F4 — warm mineral-paper neutral tinted toward cream",
+        accent="#C3BBDD lavender, #BBDDDD mint, #DDC3BB peach: the three source colours",
+        text="#231C35, deep aubergine ink for body text; #F8F6FB on the dark contact sheet",
+    )
+
+    tokens = resolved_tokens(spec)
+
+    assert tokens["--color-bg"] == "#F5F6F4"
+    assert tokens["--color-accent"] == "#C3BBDD"
+    assert tokens["--color-text"] == "#231C35"
+
+
+def test_a_font_with_prose_after_it_resolves_to_its_family_names_and_a_generic() -> None:
+    spec = _spec()
+    spec.design.typography.heading = "Noto Serif KR with system Korean serif fallbacks, preserving the source's editorial serif presence"
+    spec.design.typography.body = "Noto Sans KR with Pretendard and system Korean sans-serif fallbacks, keeping body text plain"
+
+    tokens = resolved_tokens(spec)
+
+    assert tokens["--font-heading"] == '"Noto Serif KR", serif'
+    assert tokens["--font-body"] == '"Noto Sans KR", sans-serif'
+
+    spec.design.typography.heading = "Noto Serif KR, inherited from the source and now given one clear job: headings"
+
+    assert resolved_tokens(spec)["--font-heading"] == '"Noto Serif KR", serif'
+
+    spec.design.typography.heading = "Noto Sans KR 700, 한글 기준 자간 0em (네거티브 트래킹 없음)"
+
+    assert resolved_tokens(spec)["--font-heading"] == '"Noto Sans KR", sans-serif'
+
+
+def test_prose_without_a_font_name_or_a_single_colour_literal_falls_back_to_the_preset() -> None:
+    spec = _spec(background="warm paper tone", primary="warm paper with #112233 and #445566")
+    spec.design.typography.heading = "a sturdy serif for headings"
+
+    tokens = resolved_tokens(spec)
+
+    assert tokens["--color-bg"] == DEFAULT_TOKENS["--color-bg"]
+    assert tokens["--color-primary"] == DEFAULT_TOKENS["--color-primary"]
+    assert tokens["--font-heading"] == DEFAULT_TOKENS["--font-heading"]
+
+
+@pytest.mark.parametrize("font", ["Use Noto Serif KR for headings and titles", "Headings: Noto Serif KR with system fallbacks, bold"])
+def test_leading_prose_is_never_taken_for_a_font_name(font: str) -> None:
+    spec = _spec()
+    spec.design.typography.heading = font
+
+    assert resolved_tokens(spec)["--font-heading"] == DEFAULT_TOKENS["--font-heading"]
+
+
+def test_an_extracted_colour_function_needs_numeric_arguments_and_names_lose_extra_spaces() -> None:
+    spec = _spec(background="rgb(var(--x), 0, 0) warm paper", accent="hsl(210deg 40% 20% / 0.5) deep ink")
+    spec.design.typography.heading = "Noto   Serif  KR with system fallbacks, preserving the editorial presence"
+
+    tokens = resolved_tokens(spec)
+
+    assert tokens["--color-bg"] == DEFAULT_TOKENS["--color-bg"]
+    assert tokens["--color-accent"] == "hsl(210deg 40% 20% / 0.5)"
+    assert tokens["--font-heading"] == '"Noto Serif KR", serif'
 
 
 def test_the_skeleton_carries_tokens_and_a_base_layer_ahead_of_the_authors_style() -> None:

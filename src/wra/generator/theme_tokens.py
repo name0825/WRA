@@ -31,6 +31,11 @@ DEFAULT_TOKENS = {
 
 _COLOR_VALUE_RE = re.compile(r"#[0-9a-f]{3,8}|(?:rgb|hsl)a?\([^()]*\)", re.IGNORECASE)
 _GENERIC_FAMILY_RE = re.compile(r"\b(?:sans-serif|serif|monospace|system-ui|cursive|fantasy)\b", re.IGNORECASE)
+_COLOR_LITERAL_RE = re.compile(r"#[0-9a-f]{3,8}(?!\w)|(?:rgb|hsl)a?\([^()]*\)", re.IGNORECASE)
+_FONT_PROSE_RE = re.compile(r"[\u2014\u2013;:(]|\s-\s|\.(?=\s|$)|\b(?:with|for|and|as|in|on|at)\b", re.IGNORECASE)
+_FONT_WEIGHT_RE = re.compile(r"\s+[1-9]00$")
+_HANGUL_RE = re.compile(r"[\uac00-\ud7a3\u3131-\u318e]")
+_LEADING_PROSE_WORDS = frozenset("a an the use using set keep pair choose primary heading headings headline headlines body title titles font fonts".split())
 _BOOTSTRAP_BRIDGE = (
     ("--bs-body-bg", "--color-bg"),
     ("--bs-body-color", "--color-text"),
@@ -60,17 +65,70 @@ def _usable_font(value: str) -> bool:
     return all(part.strip() and len(part.strip().split()) <= 4 and len(part.strip()) <= 40 for part in value.split(","))
 
 
+def _extractable_color(literal: str) -> bool:
+    arguments = literal.partition("(")[2][:-1].replace("deg", "")
+    return _usable_color(literal) and re.fullmatch(r"[\d\s.,%/+-]*", arguments) is not None
+
+
+def _color_value(value: str) -> str:
+    if _usable_color(value):
+        return value
+    leading = _COLOR_LITERAL_RE.match(value)
+    if leading:
+        return leading.group(0) if _extractable_color(leading.group(0)) else ""
+    literals = {literal for literal in _COLOR_LITERAL_RE.findall(value) if _extractable_color(literal)}
+    return literals.pop() if len(literals) == 1 else ""
+
+
+def _is_font_name(name: str) -> bool:
+    words = name.split()
+    return (
+        0 < len(words) <= 4
+        and len(name) <= 40
+        and not re.search(r"[;{}<>\"\\]", name)
+        and words[0].lower() not in _LEADING_PROSE_WORDS
+        and all(word[0].isupper() or word[0].isdigit() or _HANGUL_RE.match(word[0]) for word in words)
+    )
+
+
+def _prose_font(value: str) -> str:
+    families = []
+    for segment in _FONT_PROSE_RE.split(value, 1)[0].split(","):
+        named = " ".join(segment.split()).strip("\"'").strip()
+        bare = _FONT_WEIGHT_RE.sub("", named)
+        if _GENERIC_FAMILY_RE.fullmatch(bare):
+            families.append(bare)
+        elif _is_font_name(bare):
+            families.append(f'"{bare}"')
+        else:
+            break
+        if bare != named:
+            break
+    names = [family for family in families if family.startswith('"')]
+    if not names:
+        return ""
+    if not any(_GENERIC_FAMILY_RE.fullmatch(family) for family in families):
+        first = names[0].strip('"')
+        if "Mono" in first or "Code" in first:
+            families.append("monospace")
+        elif ("Serif" in first or "Myeongjo" in first or "Batang" in first) and "Sans" not in first:
+            families.append("serif")
+        else:
+            families.append("sans-serif")
+    return ", ".join(families)
+
+
 def resolved_tokens(design_spec: DesignSpec) -> dict[str, str]:
     """Each token from the design spec when it is a usable colour or font list, else the neutral default."""
     tokens = {}
     for token, group, field in _FIELDS:
         value = _spec_value(design_spec, group, field)
         if token.startswith("--color-"):
-            tokens[token] = value if _usable_color(value) else DEFAULT_TOKENS[token]
+            tokens[token] = _color_value(value) or DEFAULT_TOKENS[token]
         elif _usable_font(value):
             tokens[token] = value if _GENERIC_FAMILY_RE.search(value) else f"{value}, sans-serif"
         else:
-            tokens[token] = DEFAULT_TOKENS[token]
+            tokens[token] = _prose_font(value) or DEFAULT_TOKENS[token]
     return tokens
 
 
