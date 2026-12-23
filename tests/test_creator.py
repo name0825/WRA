@@ -13,6 +13,7 @@ from wra.core.inputs import InputError, discover
 from wra.core.models import AssetInfo, BusinessInfo, VisionInsight, WRAConfig
 from wra.core.preparation import InputPreparer
 from wra.creator.creator import SITE_DRAFT_SCHEMA, CreatedPage, Creator, CreatorError, SiteDraft, _phone_tokens, _weight, _without_unbacked_contacts, feature_model_for, seed_business
+from wra.validator.brief_facts import find_overstated_role
 from wra.validator.claims import find_unsupported_promises
 from support import sample_config_data
 
@@ -1337,3 +1338,61 @@ def test_an_over_limit_draft_does_not_replace_a_cleaned_single_page_draft(caplog
     assert "견적은 무료입니다" not in draft.pages[0].buttons
     assert client.calls == 3
     assert "exceeded the single-page limit" not in caplog.text
+
+
+GOAL_BRIEF = "- 이름: 박민재\n- 소개: 백엔드 개발자를 목표로 공부하는 대학생입니다."
+
+
+def _goal_draft(heading: str, paragraph: str = "서버를 공부합니다.") -> str:
+    page = {"slug": "index", "title": "박민재", "entry": True, "headings": [heading], "paragraphs": [paragraph]}
+    return json.dumps({"pages": [page]}, ensure_ascii=False)
+
+
+def test_a_goal_role_stated_as_fact_is_retried_with_guidance() -> None:
+    client = ReplyClient(_goal_draft("안녕하세요, 백엔드 개발자 박민재입니다."), _goal_draft("안녕하세요, 박민재입니다."))
+
+    draft = _creator(client).create(GOAL_BRIEF)
+
+    assert draft.pages[0].headings == ["안녕하세요, 박민재입니다."]
+    assert client.calls == 2
+    assert "role the brief gives only as a goal" in client.prompts[1]
+    assert "overstated role" in client.prompts[1]
+
+
+@pytest.mark.parametrize("brief, expected", [
+    (GOAL_BRIEF, "백엔드 개발자를 목표로 공부하는 대학생입니다."),
+    ("- 이름: 박민재\n- 진로 목표: 백엔드 개발자", "백엔드 개발자를 목표로 하고 있습니다."),
+    ("- 이름: 박민재\n- **목표**: AI 연구원", "AI 연구원을 목표로 하고 있습니다."),
+    ("- 이름: 박민재\n백엔드 개발자 지망: 신입", "백엔드 개발자를 목표로 하고 있습니다."),
+    ("- 이름: 박민재\n박민재, 백엔드 개발자 지망생의 포트폴리오 사이트를 만들어 주세요.", "백엔드 개발자를 목표로 하고 있습니다."),
+    ("- 이름: 박민재\n저는 정보통신공학과 4학년입니다. 백엔드 개발자가 되고 싶습니다. 연락은 이메일로 주세요. 디자인은 어둡게 해 주세요.", "백엔드 개발자가 되고 싶습니다."),
+])
+def test_exhausted_attempts_restate_only_the_overstated_sentence(brief: str, expected: str) -> None:
+    role = "연구원" if "연구원" in brief else "개발자"
+    client = ReplyClient(_goal_draft(f"안녕하세요, {role} 박민재입니다.", f"저는 {role}입니다. 서버를 공부합니다."))
+
+    draft = _creator(client).create(brief)
+
+    assert client.calls == 3
+    assert draft.pages[0].headings == [expected]
+    assert draft.pages[0].paragraphs == [f"{expected} 서버를 공부합니다."]
+    assert draft.pages[0].title == "박민재"
+    assert find_overstated_role(f"<h1>{draft.pages[0].headings[0]}</h1><p>{draft.pages[0].paragraphs[0]}</p>", brief) == []
+
+
+def test_a_draft_that_only_names_the_goal_stays_as_written() -> None:
+    reply = _goal_draft("백엔드 개발자를 목표로 하는 박민재입니다.")
+    client = ReplyClient(reply)
+
+    draft = _creator(client).create(GOAL_BRIEF)
+
+    assert client.calls == 1
+    assert draft.pages[0].headings == ["백엔드 개발자를 목표로 하는 박민재입니다."]
+
+
+def test_several_overstated_sentences_in_one_string_become_one_statement() -> None:
+    client = ReplyClient(_goal_draft("박민재", "저는 백엔드 개발자입니다. 서버를 공부합니다. 나는 백엔드 개발자입니다."))
+
+    draft = _creator(client).create(GOAL_BRIEF)
+
+    assert draft.pages[0].paragraphs == ["백엔드 개발자를 목표로 공부하는 대학생입니다. 서버를 공부합니다."]
