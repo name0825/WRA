@@ -348,6 +348,74 @@ COVERED_TARGET_SCRIPT = (
 }"""
 )
 
+UNNAMED_SCRIPT = r"""() => {
+  const mark = document.querySelector('[data-wra-toggle]');
+  if (!mark) return false;
+  const el = mark.tagName === 'INPUT' ? mark : mark.closest('button,[role=button],label,summary,a') || mark;
+  const text = (e) => !!e && !!(e.textContent || '').trim();
+  const attr = (e, name) => !!(e.getAttribute(name) || '').trim();
+  const named = (e) => text(e) || attr(e, 'aria-label') || attr(e, 'title') || attr(e, 'alt') || [...e.querySelectorAll('[aria-label],[title],img[alt]')].some(c => attr(c, 'aria-label') || attr(c, 'title') || attr(c, 'alt'));
+  const by = (el.getAttribute('aria-labelledby') || '').split(/\s+/).some(id => text(document.getElementById(id)));
+  const value = el.tagName === 'INPUT' && el.type !== 'checkbox' && attr(el, 'value');
+  return !(named(el) || by || value || [...(el.labels || [])].some(named) || (el.control && attr(el.control, 'aria-label')));
+}"""
+
+DUPLICATE_SCRIPT = (
+    "() => {"
+    + _VISIBILITY_HELPERS
+    + r"""
+  const hrefs = (list) => new Set(list.filter(a => !a.closest('footer')).map(a => a.getAttribute('href')).filter(h => !HOME.test(h)));
+  const revealed = hrefs([...document.querySelectorAll('a[href]:not([data-wra-seen])')].filter(inView));
+  const already = hrefs([...document.querySelectorAll('a[data-wra-seen]')].filter(a => a.closest('header,nav,[role=navigation]')));
+  const count = [...revealed].filter(h => already.has(h)).length;
+  return count >= 3 && count * 2 >= revealed.size ? count : 0;
+}"""
+)
+
+REVEALS_NAV_SCRIPT = (
+    "() => {"
+    + _VISIBILITY_HELPERS
+    + r"""
+  const tracked = [...document.querySelectorAll('[data-wra-link]')];
+  const want = new Set(tracked.map(a => a.getAttribute('href')).filter(h => !HOME.test(h)));
+  const isNav = (a) => !a.closest('footer') && (want.has(a.getAttribute('href')) || !!a.closest('nav,[role=navigation]'));
+  if ([...document.querySelectorAll('a[href]:not([data-wra-seen])')].some(a => isNav(a) && inView(a))) return true;
+  const toggle = document.querySelector('[data-wra-toggle]');
+  const ctrl = toggle && toggle.getAttribute('aria-controls');
+  const target = ctrl ? document.getElementById(ctrl) : null;
+  return !!target && [...target.querySelectorAll('a[href]')].some(isNav);
+}"""
+)
+
+HEADER_COVER_SCRIPT = (
+    "async () => {"
+    + _VISIBILITY_HELPERS
+    + r"""
+  const tapped = document.querySelector('[data-wra-tap]');
+  const target = tapped && document.getElementById(tapped.getAttribute('href').slice(1));
+  if (!target) return null;
+  const heading = [target, ...target.querySelectorAll('h1,h2,h3,h4')].find(h => { const b = h.getBoundingClientRect(); return h.matches('h1,h2,h3,h4') && b.width > 2 && b.height > 2 && shown(h); });
+  const links = [...document.querySelectorAll('[data-wra-link]')];
+  if (!heading || links.filter(inView).length * 2 >= links.length) return null;
+  const until = performance.now() + 1000;
+  for (let y = null; y !== scrollY && performance.now() < until;) { y = scrollY; await new Promise(r => setTimeout(r, 100)); }
+  const range = document.createRange();
+  range.selectNodeContents(heading);
+  const r = range.getBoundingClientRect();
+  if (r.height <= 0) return null;
+  const pinned = (el) => { for (let e = el; e && e !== document.body && e !== document.documentElement; e = e.parentElement) if (/fixed|sticky/.test(getComputedStyle(e).position)) return true; return false; };
+  const covers = [...document.querySelectorAll('header,nav,[role=banner],[class*=header],[class*=nav]')].some(h => {
+    if (h.contains(heading) || !shown(h) || !pinned(h)) return false;
+    const b = h.getBoundingClientRect();
+    const top = Math.max(r.top, b.top, 0), bottom = Math.min(r.bottom, b.bottom);
+    if (b.top > 1 || b.bottom > VH / 2 || bottom - top < r.height / 2) return false;
+    const hit = document.elementFromPoint(r.left + r.width / 2, (top + bottom) / 2);
+    return !!hit && h.contains(hit);
+  });
+  return covers ? (heading.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 60) : null;
+}"""
+)
+
 ANIMATIONS_SCRIPT = """(cap) => Promise.race([
   Promise.all(document.getAnimations().filter(a => { try { return a.effect.getComputedTiming().endTime !== Infinity; } catch (e) { return false; } }).map(a => a.finished.then(() => null, () => null))).then(() => null),
   new Promise(resolve => setTimeout(resolve, cap)),
@@ -413,6 +481,26 @@ def _missing_nav_probe(page, viewport: dict[str, int]) -> MobileMenuProbe | None
     return MobileMenuProbe(toggle=None, width=viewport["width"], opened=False, keyboard_opened=False, nav_missing=True, sections=found["sections"], reason="the page has no navigation links and no menu button")
 
 
+def _visible_links_probe(page, toggle_selector: str, viewport: dict[str, int]) -> MobileMenuProbe | None:
+    unnamed = page.evaluate(UNNAMED_SCRIPT)
+    duplicates = 0
+    reveals = False
+    try:
+        start_url = page.url.split("#")[0]
+        page.evaluate(SNAPSHOT_SCRIPT)
+        page.locator("[data-wra-toggle]").first.click()
+        _settle(page)
+        if page.url.split("#")[0] == start_url:
+            duplicates = page.evaluate(DUPLICATE_SCRIPT)
+            reveals = page.evaluate(REVEALS_NAV_SCRIPT)
+    except Exception as exc:
+        logger.debug("Menu probe duplicate link check failed: error=%s", exc)
+    unnamed = unnamed and reveals
+    if not unnamed and not duplicates:
+        return None
+    return MobileMenuProbe(toggle=toggle_selector, width=viewport["width"], opened=True, toggle_unnamed=unnamed, duplicate_links=duplicates)
+
+
 def probe_mobile_menu(browser, page_url: str, allowed_root: Path, timeout_ms: int, viewport: dict[str, int]) -> MobileMenuProbe | None:
     context = None
     try:
@@ -430,14 +518,18 @@ def probe_mobile_menu(browser, page_url: str, allowed_root: Path, timeout_ms: in
             return _hidden_nav_probe(page, found, viewport)
         if not links and not found["toggle"]:
             return _missing_nav_probe(page, viewport)
-        if not links or found["visible"] * 2 >= links:
+        if not links:
             return None
+        if found["visible"] * 2 >= links:
+            return _visible_links_probe(page, found["toggle"], viewport)
         is_open = lambda state: state["visible"] * 2 >= links
         aria: list[tuple[str | None, bool]] = [(found["aria"], False)]
         reason = None
         toggle = page.locator("[data-wra-toggle]").first
         start_url = page.url.split("#")[0]
         closed_focus_links = 0
+        unnamed = page.evaluate(UNNAMED_SCRIPT)
+        duplicates = 0
 
         try:
             page.evaluate(SNAPSHOT_SCRIPT)
@@ -454,6 +546,8 @@ def probe_mobile_menu(browser, page_url: str, allowed_root: Path, timeout_ms: in
                     state = page.evaluate(STATE_SCRIPT)
                     opened = is_open(state)
             aria.append((state["aria"], opened))
+            if opened:
+                duplicates = page.evaluate(DUPLICATE_SCRIPT)
             if not opened:
                 reason = f"links open outside the viewport (top y={state['offscreenTop']})" if state["offscreenTop"] is not None else "links stay hidden"
         except Exception as exc:
@@ -508,14 +602,18 @@ def probe_mobile_menu(browser, page_url: str, allowed_root: Path, timeout_ms: in
                 logger.debug("Menu probe keyboard step failed: error=%s", exc)
 
         covered_heading = None
+        header_covered_heading = None
         if time.monotonic() - started < BUDGET_S:
             try:
                 if page.evaluate(TAP_LINK_SCRIPT):
                     page.locator("[data-wra-tap]").first.click()
                     _settle(page)
-                    if page.evaluate(COVERED_TARGET_SCRIPT) is not None and time.monotonic() - started < TAP_BUDGET_S - COVER_RECHECK_MS / 1000:
+                    covered = page.evaluate(COVERED_TARGET_SCRIPT)
+                    under_header = page.evaluate(HEADER_COVER_SCRIPT)
+                    if (covered is not None or under_header is not None) and time.monotonic() - started < TAP_BUDGET_S - COVER_RECHECK_MS / 1000:
                         page.wait_for_timeout(COVER_RECHECK_MS)
                         covered_heading = page.evaluate(COVERED_TARGET_SCRIPT)
+                        header_covered_heading = page.evaluate(HEADER_COVER_SCRIPT)
             except Exception as exc:
                 logger.debug("Menu probe link tap failed: error=%s", exc)
 
@@ -530,6 +628,9 @@ def probe_mobile_menu(browser, page_url: str, allowed_root: Path, timeout_ms: in
             reason=reason,
             closed_focus_links=closed_focus_links,
             covered_heading=covered_heading,
+            toggle_unnamed=unnamed,
+            duplicate_links=duplicates,
+            header_covered_heading=header_covered_heading,
         )
     except Exception as exc:
         logger.debug("Mobile menu probe failed: error=%s", exc)

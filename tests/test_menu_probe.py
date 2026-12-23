@@ -646,3 +646,107 @@ def test_a_menu_that_closes_late_after_a_tap_is_not_reported_as_covering(tmp_pat
     probe = _probe(COVERING_MENU_PAGE.replace(TOGGLE_JS, script), tmp_path)
 
     assert probe is not None and probe.opened is True and probe.covered_heading is None
+
+
+def _named_page(button: str, extra: str = "") -> str:
+    return _page(".nav-links{display:none}.nav-links.open{display:block}", f'<header><a class="logo" href="#top">Brand</a>{button}<nav><ul class="nav-links">{LINKS}</ul></nav></header>{extra}', "const b=document.querySelector('.nav-toggle'),m=document.querySelector('.nav-links');b.addEventListener('click',()=>{m.classList.toggle('open')});")
+
+
+ICON = '<svg width="20" height="20"><rect width="20" height="2"/></svg>'
+
+
+def test_a_menu_button_without_an_accessible_name_is_reported(tmp_path: Path) -> None:
+    probe = _probe(_named_page(f'<button class="nav-toggle toggle">{ICON}</button>'), tmp_path)
+
+    assert probe is not None and probe.toggle_unnamed is True
+    assert any("no accessible name" in finding for finding in find_menu_floor_defects(_result(probe)))
+    assert any("no accessible name" in finding for finding in find_refinable_browser_defects(_result(probe)))
+
+
+@pytest.mark.parametrize(
+    "button",
+    [
+        f'<button class="nav-toggle toggle" aria-label="Menu">{ICON}</button>',
+        f'<button class="nav-toggle toggle" title="Menu">{ICON}</button>',
+        f'<button class="nav-toggle toggle" aria-labelledby="name">{ICON}</button><span id="name" hidden>Menu</span>',
+        '<button class="nav-toggle toggle"><svg width="20" height="20"><title>Menu</title><rect width="20" height="2"/></svg></button>',
+        '<button class="nav-toggle toggle"><img alt="Menu" width="20" height="20"></button>',
+    ],
+    ids=["aria-label", "title", "labelledby", "svg-title", "img-alt"],
+)
+def test_a_named_menu_button_is_not_reported(tmp_path: Path, button: str) -> None:
+    probe = _probe(_named_page(button), tmp_path)
+
+    assert probe is not None and probe.opened is True and probe.toggle_unnamed is False
+
+
+@pytest.mark.parametrize("menu_css", [".menu{display:none}.menu.open{display:block}", ".menu{display:none}.menu.open{display:block;position:absolute;top:100%;background:#fff}header{position:relative}"], ids=["in-flow", "overlay"])
+def test_a_menu_that_repeats_the_links_already_on_screen_is_reported(tmp_path: Path, menu_css: str) -> None:
+    page = _page(
+        menu_css,
+        f'<header><nav><ul>{LINKS}</ul></nav><button class="nav-toggle toggle" aria-label="Menu" aria-controls="menu">&#9776;</button><div id="menu" class="menu"><ul>{LINKS}</ul></div></header>',
+        "document.querySelector('.nav-toggle').addEventListener('click',()=>document.getElementById('menu').classList.toggle('open'));",
+    )
+    probe = _probe(page, tmp_path)
+
+    assert probe is not None and probe.duplicate_links == 3
+    assert any("already on screen" in finding for finding in find_menu_floor_defects(_result(probe)))
+
+
+def test_visible_links_beside_an_unnamed_button_are_still_checked(tmp_path: Path) -> None:
+    page = ALWAYS_VISIBLE_PAGE.replace(' aria-label="Menu"', ' aria-controls="menu"').replace("&#9776;", ICON).replace("<nav><ul>", '<nav><ul id="menu">')
+    probe = _probe(page, tmp_path)
+
+    assert probe is not None and probe.toggle_unnamed is True and probe.duplicate_links == 0
+
+
+def test_a_menu_beside_one_visible_link_is_not_reported_as_repeating(tmp_path: Path) -> None:
+    probe = _probe(_named_page('<a href="#c">Contact</a><button class="nav-toggle toggle" aria-label="Menu">&#9776;</button>'), tmp_path)
+
+    assert probe is not None and probe.opened is True and probe.duplicate_links == 0
+
+
+def _sticky_target_page(css: str) -> str:
+    return _page(
+        ".nav-links{display:none}.nav-links.open{display:block}header{position:sticky;top:0;background:#fff;height:80px;box-sizing:border-box}h2{margin:0;font-size:32px;line-height:40px}" + css,
+        f'{TOGGLE_HEADER}<div style="height:300px"></div><section id="a"><h2>Target a</h2></section><section id="b"><h2>B</h2></section><section id="c"><h2>C</h2></section><div style="height:2000px"></div>',
+        TOGGLE_JS + "m.querySelectorAll('a').forEach(a=>a.addEventListener('click',()=>m.classList.remove('open')));",
+    )
+
+
+@pytest.mark.parametrize("css", ["", "html{scroll-behavior:smooth}"], ids=["instant", "smooth"])
+def test_a_pinned_header_covering_the_tapped_heading_is_reported(tmp_path: Path, css: str) -> None:
+    probe = _probe(_sticky_target_page(css), tmp_path)
+
+    assert probe is not None and probe.covered_heading is None and probe.header_covered_heading == "Target a"
+    assert any("pinned header covers" in finding for finding in find_menu_floor_defects(_result(probe)))
+
+
+@pytest.mark.parametrize("css", ["html{scroll-padding-top:80px}", "section{padding-top:70px}", "header{position:static}"], ids=["scroll-padding", "quarter-covered", "static"])
+def test_a_tapped_heading_left_readable_is_not_reported(tmp_path: Path, css: str) -> None:
+    probe = _probe(_sticky_target_page(css), tmp_path)
+
+    assert probe is not None and probe.opened is True and probe.header_covered_heading is None
+
+
+def test_an_icon_marked_inside_a_named_button_is_not_reported_unnamed(tmp_path: Path) -> None:
+    button = '<button aria-label="Menu" class="p-2"><span class="hamburger" style="display:block;width:20px;height:14px"></span></button>'
+    script = "document.querySelector('.p-2').addEventListener('click',()=>document.querySelector('.nav-links').classList.toggle('open'));"
+    probe = _probe(_page(".nav-links{display:none}.nav-links.open{display:block}", f'<header>{button}<nav><ul class="nav-links">{LINKS}</ul></nav></header>', script), tmp_path)
+
+    assert probe is not None and "hamburger" in probe.toggle and probe.opened is True and probe.toggle_unnamed is False
+
+
+def test_a_visually_hidden_heading_under_a_pinned_header_is_not_reported(tmp_path: Path) -> None:
+    css = ".sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap}"
+    page = _sticky_target_page(css).replace("<h2>Target a</h2>", '<h2 class="sr-only">Target a</h2><div style="height:90px"></div><p>Visible</p>')
+    probe = _probe(page, tmp_path)
+
+    assert probe is not None and probe.opened is True and probe.header_covered_heading is None
+
+
+def test_an_unnamed_theme_button_beside_visible_links_is_not_taken_for_the_menu(tmp_path: Path) -> None:
+    page = ALWAYS_VISIBLE_PAGE.replace('<button class="nav-toggle toggle" aria-label="Menu" aria-expanded="false">&#9776;</button>', f'<button id="mode">{ICON}</button>')
+    probe = _probe(page, tmp_path)
+
+    assert probe is None or probe.toggle_unnamed is False

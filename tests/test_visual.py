@@ -5,6 +5,8 @@ import pytest
 from wra.browser.models import BrowserEvaluationResult,BrowserViewportResult, EdgeHuggingTextElement, HeaderLogoElement, HeaderOverlapPair, OccludedTextElement, OverflowElement, SplitWordElement, VerticalGapBand, WrappedTextElement
 from wra.browser.models import ClippedTable, ClippedTextElement
 from wra.core.models import FeatureModel, Image, Media
+from wra.browser.models import MobileMenuProbe
+from wra.validator.visual import find_menu_floor_defects
 from wra.validator.visual import STUCK_REVEAL_PREFIX, find_clipped_table_defects, find_clipped_text_defects, find_refinable_browser_defects, find_stuck_reveal_defects
 from wra.validator.visual import EDGE_HUGGING_TEXT_PREFIX, HEADER_OVERLAP_PREFIX, IMAGES_DROPPED_PREFIX, IMAGES_MISSING_PREFIX, OCCLUDED_TEXT_PREFIX, OVERSIZED_HEADER_LOGO_PREFIX, OVERWIDE_CONTENT_PREFIX, RENDER_COLLAPSE_PREFIX, SPLIT_WORD_PREFIX, VERTICAL_GAP_PREFIX, WIDE_TEXT_WIDTH_PREFIX, find_split_word_defects, find_broken_image_markup, find_edge_hugging_text_defects, find_exposed_markup, find_header_overlap_defects, find_missing_content_images, find_occluded_text_defects, find_oversized_header_logo_defects, find_overflow_defects, find_overwide_content_defects, find_render_collapse_defects, find_vertical_gap_defects, find_visual_defects, find_wide_text_width_defects, _is_unstyled
 
@@ -881,3 +883,14 @@ def test_narrow_overflow_floor_needs_more_than_8px(width: int | None, count: int
 
     result = BrowserEvaluationResult(enabled=True, narrow_scroll_width=width)
     assert len(find_narrow_overflow_floor_defects(result)) == count
+
+
+def test_menu_use_checks_are_refinable_and_floor_findings_and_old_json_loads():
+    menu = MobileMenuProbe.model_validate({"toggle": "button#m", "width": 390, "opened": True})
+    assert find_menu_floor_defects(BrowserEvaluationResult(enabled=True, mobile_menu=menu)) == []
+
+    bad = menu.model_copy(update={"toggle_unnamed": True, "duplicate_links": 4, "header_covered_heading": "Work"})
+    result = BrowserEvaluationResult(enabled=True, mobile_menu=bad)
+    findings = find_menu_floor_defects(result)
+    assert len(findings) == 3 and findings == find_refinable_browser_defects(result)
+    assert "aria-label" in findings[0] and "reveals 4 links" in findings[1] and "scroll-padding-top" in findings[2]

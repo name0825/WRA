@@ -154,6 +154,9 @@ class MobileMenuProbe(BaseModel):
     sections: int | None = None
     closed_focus_links: int = 0
     covered_heading: str | None = None
+    toggle_unnamed: bool = False
+    duplicate_links: int = 0
+    header_covered_heading: str | None = None
 
 
 class BrowserEvaluationResult(BaseModel):

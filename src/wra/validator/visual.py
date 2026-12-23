@@ -569,6 +569,12 @@ def _menu_use_defects(menu: MobileMenuProbe) -> list[str]:
         findings.append(f"{MOBILE_MENU_PREFIX} with the menu closed at {menu.width}px, {menu.closed_focus_links} of its links still take keyboard (Tab) focus while off-screen or invisible. Hide the closed menu with `visibility:hidden`, `display:none` or `inert`, not only with an offset, transform or opacity, and undo that when it opens.")
     if menu.covered_heading is not None:
         findings.append(f"{MOBILE_MENU_PREFIX} after tapping a menu link at {menu.width}px the menu stays open and covers the target heading '{menu.covered_heading}'. Close the menu (and set aria-expanded to false) when one of its in-page links is clicked.")
+    if menu.toggle_unnamed:
+        findings.append(f"{MOBILE_MENU_PREFIX} the menu button `{menu.toggle}` has no accessible name at {menu.width}px. Add an `aria-label` (e.g. \"메뉴\" or \"Menu\") to the button, or visually hidden text inside it.")
+    if menu.duplicate_links:
+        findings.append(f"{MOBILE_MENU_PREFIX} at {menu.width}px the menu button `{menu.toggle}` reveals {menu.duplicate_links} links that are already on screen in the header/nav while the menu is closed. Hide the always-visible copy below the breakpoint where the button appears, so each link shows only once.")
+    if menu.header_covered_heading is not None:
+        findings.append(f"{MOBILE_MENU_PREFIX} after tapping a menu link at {menu.width}px the pinned header covers the target heading '{menu.header_covered_heading}'. Add `scroll-padding-top` on `html` (or `scroll-margin-top` on the targets) at least as tall as the header.")
     return findings
 
 
