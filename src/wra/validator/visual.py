@@ -254,6 +254,18 @@ def find_overflow_defects(browser_result: BrowserEvaluationResult | None) -> lis
     return [f"{OVERFLOW_PREFIX} " + "; ".join(lines)]
 
 
+def find_narrow_overflow_floor_defects(browser_result: BrowserEvaluationResult | None) -> list[str]:
+    """The 320px page is wider than the viewport by more than 8px."""
+    if browser_result is None or not browser_result.enabled:
+        return []
+    narrow = browser_result.narrow_scroll_width
+    if narrow is None or narrow - 320 <= 8:
+        return []
+    line = f"{OVERFLOW_PREFIX} narrow phone 320px: page is {narrow}px wide (+{narrow - 320}px)"
+    offenders = ", ".join(element.selector for element in browser_result.narrow_overflow_elements[:3])
+    return [f"{line}, caused by {offenders}" if offenders else line]
+
+
 def find_clipped_table_defects(browser_result: BrowserEvaluationResult | None) -> list[str]:
     if browser_result is None or not browser_result.enabled:
         return []

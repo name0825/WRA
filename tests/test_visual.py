@@ -873,3 +873,11 @@ def test_a_split_word_flows_through_find_visual_defects_without_a_render_collaps
 
     assert any(finding.startswith(SPLIT_WORD_PREFIX) for finding in findings)
     assert not any(finding.startswith(RENDER_COLLAPSE_PREFIX) for finding in findings)
+
+
+@pytest.mark.parametrize(("width", "count"), [(328, 0), (329, 1), (None, 0)])
+def test_narrow_overflow_floor_needs_more_than_8px(width: int | None, count: int) -> None:
+    from wra.validator.visual import find_narrow_overflow_floor_defects
+
+    result = BrowserEvaluationResult(enabled=True, narrow_scroll_width=width)
+    assert len(find_narrow_overflow_floor_defects(result)) == count

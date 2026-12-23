@@ -21,7 +21,7 @@ from wra.generator.style_check import find_undefined_classes
 from wra.designer.schema import DesignSpec
 from wra.validator.adherence import find_directive_deviations, find_unapplied_design_tokens
 from wra.validator.anchors import find_broken_anchors
-from wra.validator.brief_facts import MISSING_BRIEF_FACT_PREFIX, brief_fact_sections, find_dropped_brief_facts, find_invented_emails, find_invented_expansions, find_overstated_role, locate_brief_facts
+from wra.validator.brief_facts import MISSING_BRIEF_FACT_PREFIX, brief_fact_sections, find_dropped_brief_facts, find_invented_emails, find_invented_expansions, find_overstated_role, find_unstated_goal, locate_brief_facts
 from wra.validator.browser_errors import find_browser_errors
 from wra.validator.claims import find_unsupported_claims
 from wra.validator.craft import find_refinable_craft_defects
@@ -36,7 +36,7 @@ from wra.validator.link_targets import find_dead_links, find_mislabeled_links, f
 from wra.validator.regression import find_regressions, source_link_defects, undecidable_source_links
 from wra.validator.syntax import find_syntax_defects
 from wra.validator.tokens import extract_visible_text, find_corrupted_tokens
-from wra.validator.visual import browser_craft_metrics, find_clipped_text_defects, find_menu_floor_defects, find_refinable_browser_defects,find_stuck_reveal_defects, find_visual_defects
+from wra.validator.visual import browser_craft_metrics, find_clipped_text_defects, find_menu_floor_defects, find_narrow_overflow_floor_defects, find_refinable_browser_defects,find_stuck_reveal_defects, find_visual_defects
 from wra.llm.model_selector import ModelSelector
 
 logger = logging.getLogger(__name__)
@@ -206,7 +206,8 @@ def _brief_fact_findings(page: PreparedPage, html: str) -> list[str]:
 
 def _link_target_findings(page: PreparedPage, html: str) -> list[str]:
     findings = find_mislabeled_links(html, (page.brief or page.site_brief) if page.created else "")
-    return findings + find_dead_links(html) + find_nested_links(html) + find_invented_emails(html, page.brief or page.site_brief) + find_overstated_role(html, page.brief or page.site_brief) + find_invented_expansions(html, page.brief or page.site_brief) if page.created else findings
+    unstated = find_unstated_goal(html, page.brief or page.site_brief) if page.created and page.is_entry else []
+    return findings + find_dead_links(html) + find_nested_links(html) + find_invented_emails(html, page.brief or page.site_brief) + find_overstated_role(html, page.brief or page.site_brief) + find_invented_expansions(html, page.brief or page.site_brief) + unstated if page.created else findings
 
 
 def _dropped_date_findings(page: PreparedPage, html: str) -> list[str]:
@@ -398,7 +399,7 @@ def collect_floor_violations(page: PreparedPage, html: str, freedom: ContentFree
     if page.created and page.brief and page.is_entry and not coverage_is_enforced(freedom):
         violations += find_dropped_brief_facts(html, page.brief, limit=_FLOOR_BRIEF_FACT_LIMIT)
     if page.created:
-        violations += _link_target_findings(page, html) + find_broken_anchors(html) + find_menu_floor_defects(browser_result) + find_undefined_classes(html) + find_clipped_text_defects(browser_result)
+        violations += _link_target_findings(page, html) + find_broken_anchors(html) + find_menu_floor_defects(browser_result) + find_undefined_classes(html) + find_clipped_text_defects(browser_result) + find_narrow_overflow_floor_defects(browser_result)
     return violations + _directive_and_language_findings(page, html)
 
 

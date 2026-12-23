@@ -615,6 +615,7 @@ def find_invented_emails(html: str, brief: str) -> list[str]:
 _INLINE_TAG_RE = re.compile(r"</?(?:a|abbr|b|code|em|font|i|mark|small|span|strong|sub|sup|u)(?![\w-])[^<>]*>", re.IGNORECASE)
 _SENTENCE_END_RE = re.compile(r"(?<=[.!?。])\s+")
 _ROLE_NOUNS = ("개발자", "엔지니어", "디자이너", "기획자", "연구원", "분석가")
+_FIELD_NOUNS = dict(zip(_ROLE_NOUNS, ("개발", "엔지니어링", "디자인", "기획", "연구", "분석")))
 _WISH_RE = re.compile(r"목표|지망|꿈|희망|준비|성장|되고|되기|되려|되겠|학생|예비|지향|배우|배워|향해")
 _SUBJECT_RE = re.compile(r"([가-힣A-Za-z0-9]+?)(께서는|께서|은|는|이|가)(?=[\s,])")
 _VERB_ENDINGS = ("하는", "되는", "있는", "없는", "만드는", "다루는", "배우는", "즐기는")
@@ -622,11 +623,23 @@ _GROUP_RE = re.compile(r"모두|대상|사용자|팀원")
 _COMMON_ACRONYMS = frozenset("AI API AR AWS CD CI CLI CMS CRM CSS CV DB DNS ERP ETL GCP GPU HTML HTTP IDE IOT IT JSON JWT LLM ML NLP OCR ORM OS QA RAG REST SDK SEO SQL SSH SSL TCP UI URL UX VPN VR XML".split())
 _NAME_VALUE_RE = re.compile(r"(?:이름|성명)\s*[:：]\s*([가-힣A-Za-z]+)")
 _ACRONYM_RE = re.compile(r"[A-Z]{2,6}")
+_PURSUIT_RE = re.compile(r"싶|겠|될|다짐|포부|미래|앞으로|키우|키워|쌓|익히|익혀|공부|학습|발전|갖추|거듭|나아(?:갈|가(?![\s,]))")
+_OTHER_AIM_RE = re.compile("".join(f"(?<!{word})" for word in ("것", "기", *_ROLE_NOUNS)) + r"[을를]\s*목표(?:로)?")
+_ASPIRE_RE = re.compile(r"고자|려고|시작(?=합니다|하는|하려|할)|첫발|첫걸음|내딛|나아갈|익[힙힐]|갖춰야")
+_OTHER_PERSON_RE = re.compile(r"선배|동료|멘토|선생|교수")
+_THANKS_RE = re.compile(r"주신\s*(?:선배|동료|멘토|선생|교수|분)|(?<!함)께\s*감사")
+_AIM_WORDING_RE = re.compile(r"고자|려고")
+_ROLE_NAMES = dict(zip(_ROLE_NOUNS, ("개발자|엔지니어|developer|engineer", "엔지니어|개발자|engineer|developer", "디자이너|designer", "기획자|planner|product manager", "연구원|researcher", "분석가|analyst")))
+_AIM_LABEL_RE = re.compile(r"^\W*(?:(?:진로|커리어|최종|나의)\s*)?(?:목표|진로|희망\s*(?:직무|직업|직군|분야)|지망\s*(?:직무|직군|분야)|장래\s*희망|꿈|(?:career\s*)?(?:goal|objective))(?![가-힣A-Za-z])", re.IGNORECASE)
+
+
+def _blocks(html: str) -> list[str]:
+    blocks = extract_visible_text(_INLINE_TAG_RE.sub("", re.sub(r"<br\s*/?>", " ", html)), "\x00").split("\x00")
+    return [text for text in (" ".join(block.split()) for block in blocks) if text]
 
 
 def _sentences(html: str) -> list[str]:
-    blocks = extract_visible_text(_INLINE_TAG_RE.sub("", re.sub(r"<br\s*/?>", " ", html)), "\x00").split("\x00")
-    return [sentence for block in blocks for sentence in _SENTENCE_END_RE.split(" ".join(block.split())) if sentence]
+    return [sentence for block in _blocks(html) for sentence in _SENTENCE_END_RE.split(block) if sentence]
 
 
 def _predicate(sentence: str, role: str, name: str) -> re.Match[str] | None:
@@ -638,24 +651,70 @@ def _states_role(sentence: str, role: str, name: str) -> bool:
     match = _predicate(sentence, role, name)
     if match is None or _WISH_RE.search(sentence) or _GROUP_RE.search(sentence):
         return False
-    before = sentence[:match.start()]
+    return _about_self(sentence[:match.start()], name)
+
+
+def _about_self(before: str, name: str) -> bool:
     selves = {"저", "나", "내", "제", "본인", name, name[1:]}
     return not re.search("[:：]", before) and all(stem in selves or (particle in ("은", "는") and (stem + particle).endswith(_VERB_ENDINGS)) for stem, particle in _SUBJECT_RE.findall(before))
 
 
-def find_overstated_role(html: str, brief: str) -> list[str]:
-    """Sentences stating as present fact a role the brief gives only as a goal."""
+def _wishes(sentence: str, role: str) -> bool:
+    if re.search(rf"{role}로[서써]", sentence):
+        sentence = _OTHER_AIM_RE.sub("", sentence)
+    return bool(_WISH_RE.search(sentence) or _PURSUIT_RE.search(sentence))
+
+
+def _acts_as_role(sentence: str, role: str, name: str) -> bool:
+    match = re.search(rf"{role}로[서써](?!의)", sentence)
+    if match is None or _GROUP_RE.search(sentence) or _wishes(sentence, role) or _ASPIRE_RE.search(sentence) or _OTHER_PERSON_RE.search(sentence[:match.start()]) or _THANKS_RE.search(sentence, match.end()):
+        return False
+    return _about_self(sentence[:match.start()], name)
+
+
+def _goal_roles(brief: str) -> list[tuple[str, str]]:
+    """Roles the brief gives only as a goal, each with the line that says so."""
     lines = [re.sub(r"[*_`]", "", line).strip().lstrip("-# ") for line in brief.splitlines()]
-    match = _NAME_VALUE_RE.search(brief)
-    name = match.group(1) if match else ""
-    findings: list[str] = []
+    goals: list[tuple[str, str]] = []
     for role in _ROLE_NOUNS:
         aim = re.compile(rf"{role}(?:를|을)?\s*(?:목표|지망|꿈)|{role}(?:가|이)?\s*되|^(?:진로\s*목표|목표|희망\s*(?:직무|직업|직군|분야)|장래\s*희망|꿈)\s*[:：]\s*(?:[가-힣A-Za-z\-]+\s+){{0,2}}{role}$")
         goal = next((line for line in lines if aim.search(line)), None)
-        if goal is None or any(role in aim.sub("", line) for line in lines):
-            continue
-        findings += [f'overstated role: "{sentence}" states {role} as a present fact, but the brief gives it only as a goal; restore the brief\'s wording: "{goal}"' for sentence in _sentences(html) if _states_role(sentence, role, name)]
+        if goal is not None and not any(role in aim.sub("", line) for line in lines):
+            goals.append((role, goal))
+    return goals
+
+
+def find_overstated_role(html: str, brief: str) -> list[str]:
+    """Sentences stating as present fact a role the brief gives only as a goal."""
+    match = _NAME_VALUE_RE.search(brief)
+    name = match.group(1) if match else ""
+    findings: list[str] = []
+    for role, goal in _goal_roles(brief):
+        findings += [f'overstated role: "{sentence}" states {role} as a present fact, but the brief gives it only as a goal; restore the brief\'s wording: "{goal}"' for sentence in _sentences(html) if _states_role(sentence, role, name) or _acts_as_role(sentence, role, name)]
     return list(dict.fromkeys(findings))[:_MAX_FINDINGS]
+
+
+def find_unstated_goal(html: str, brief: str) -> list[str]:
+    """A Korean page that nowhere says the brief's goal role is a goal."""
+    goals = _goal_roles(brief)
+    if not goals:
+        return []
+    blocks = _blocks(html)
+    text = " ".join(blocks)
+    hangul = len(re.findall(r"[가-힣]", text))
+    if not hangul or hangul < 0.2 * (hangul + len(re.findall(r"[A-Za-z]", text))):
+        return []
+    for role, _ in goals:
+        if re.search(rf"{_FIELD_NOUNS[role]}(?:\s*(?:분야|직무|직군)[을를]?|[을를])\s*(?:목표|지망|희망)", text):
+            return []
+        names = f"(?:{_ROLE_NAMES[role]})"
+        named = re.compile(names, re.IGNORECASE)
+        if any(named.search(sentence) and (_wishes(sentence, names) or _AIM_WORDING_RE.search(sentence) or re.search(rf"{names}[을를]?\s*향한", sentence, re.IGNORECASE)) for block in blocks for sentence in _SENTENCE_END_RE.split(block)):
+            return []
+        if any(_AIM_LABEL_RE.match(block) and named.search(" ".join(blocks[index:index + 2])) for index, block in enumerate(blocks)):
+            return []
+    role, goal = goals[0]
+    return [f'unstated goal: the page never says that becoming a {role} is the goal; state it as an aim, in the brief\'s wording: "{goal}"']
 
 
 def _plain(text: str) -> str:

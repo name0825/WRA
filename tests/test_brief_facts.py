@@ -394,3 +394,141 @@ def test_find_invented_expansions_ignores_runs_that_do_not_label_the_acronym(pag
     from wra.validator.brief_facts import find_invented_expansions
 
     assert find_invented_expansions(page, "### DMW") == []
+
+
+@pytest.mark.parametrize("sentence", [
+    "백엔드 개발자로서 견고한 시스템 아키텍처와 효율적인 데이터 처리를 목표로 합니다.",
+    "백엔드 개발자로써 안정적인 서비스를 운영합니다.",
+])
+def test_find_overstated_role_flags_acting_as_the_role(sentence: str) -> None:
+    from wra.validator.brief_facts import find_overstated_role
+
+    assert len(find_overstated_role(f"<p>{sentence}</p>", _GOAL_BRIEF)) == 1
+
+
+@pytest.mark.parametrize("sentence", [
+    "개발자로서 성장하고 싶습니다.",
+    "개발자로서의 꿈을 키웁니다.",
+    "예비 개발자로서 기록합니다.",
+    "개발자로서 첫걸음을 준비합니다.",
+    "학생 개발자로서 활동합니다.",
+    "개발자로서 일하는 것을 목표로 합니다.",
+    "멘토는 개발자로서 조언합니다.",
+])
+def test_find_overstated_role_allows_wishes_and_others_acting_as_the_role(sentence: str) -> None:
+    from wra.validator.brief_facts import find_overstated_role
+
+    assert find_overstated_role(f"<p>{sentence}</p>", _GOAL_BRIEF) == []
+
+
+@pytest.mark.parametrize("page", [
+    "<p>백엔드 개발자를 목표로 공부합니다.</p>",
+    "<dl><dt>진로 목표</dt><dd>백엔드 개발자</dd></dl>",
+    "<p>희망 직무: 백엔드 개발자</p>",
+    "<p>I build reliable backend services with Python and Django every day. 개발자</p>",
+])
+def test_find_unstated_goal_accepts_a_stated_goal_and_non_korean_pages(page: str) -> None:
+    from wra.validator.brief_facts import find_unstated_goal
+
+    assert find_unstated_goal(page, _GOAL_BRIEF) == []
+
+
+@pytest.mark.parametrize("page", [
+    "<h1>백엔드 개발자</h1><p>서버를 만드는 대학생입니다.</p>",
+    "<p>백엔드 개발자로서 효율적인 데이터 처리를 목표로 합니다.</p>",
+])
+def test_find_unstated_goal_reports_a_page_that_never_states_it(page: str) -> None:
+    from wra.validator.brief_facts import find_unstated_goal
+
+    findings = find_unstated_goal(page, _GOAL_BRIEF)
+    assert len(findings) == 1 and "개발자" in findings[0]
+    assert find_unstated_goal(page, "- 직무: 백엔드 개발자") == []
+
+
+@pytest.mark.parametrize("page", [
+    "<p>백엔드 개발을 목표로 공부하는 대학생입니다.</p>",
+    "<p>백엔드 개발 분야를 지망합니다.</p>",
+])
+def test_find_unstated_goal_accepts_the_field_as_the_aim(page: str) -> None:
+    from wra.validator.brief_facts import find_unstated_goal
+
+    assert find_unstated_goal(page, _GOAL_BRIEF) == []
+
+
+@pytest.mark.parametrize("page", [
+    "<p>개발자로서 효율적인 데이터 처리를 목표로 합니다.</p>",
+    "<p>웹 개발 프로젝트를 준비했습니다.</p>",
+])
+def test_find_unstated_goal_needs_the_field_to_be_the_aim(page: str) -> None:
+    from wra.validator.brief_facts import find_unstated_goal
+
+    assert len(find_unstated_goal(page, _GOAL_BRIEF)) == 1
+
+
+@pytest.mark.parametrize("page", [
+    "<p>서버 개발자로 일하고자 합니다.</p>",
+    "<p>백엔드 개발자로 취업하려고 합니다.</p>",
+    "<p>백엔드 개발자를 향한 여정</p>",
+    "<p>백엔드 엔지니어를 꿈꾸는 김하늘입니다.</p>",
+    "<p>Backend Developer를 목표로 합니다.</p>",
+    "<dl><dt>진로</dt><dd>백엔드 개발자</dd></dl>",
+])
+def test_find_unstated_goal_accepts_other_goal_wordings(page: str) -> None:
+    from wra.validator.brief_facts import find_unstated_goal
+
+    assert find_unstated_goal(page, "- 진로 목표: 백엔드 개발자") == []
+
+
+@pytest.mark.parametrize("sentence", [
+    "개발자로서 커리어를 시작하고자 합니다.",
+    "백엔드 개발자로서 첫발을 내딛습니다.",
+    "개발자로서 첫걸음을 내딛습니다.",
+    "개발자로서 나아갈 방향을 고민합니다.",
+    "개발자로서 갖춰야 할 기본기를 익힙니다.",
+    "선배 개발자로서 조언해 주신 분께 감사합니다.",
+    "동료 개발자로서 함께해 주셔서 감사합니다.",
+    "멘토 개발자로서 도움을 주었습니다.",
+])
+def test_find_overstated_role_allows_aspirations_and_other_people(sentence: str) -> None:
+    from wra.validator.brief_facts import find_overstated_role
+
+    assert find_overstated_role(f"<p>{sentence}</p>", _GOAL_BRIEF) == []
+
+
+@pytest.mark.parametrize("sentence", [
+    "백엔드 개발자로서 팀과 함께 서비스를 운영합니다.",
+    "백엔드 개발자로서 동료와 협업하며 서비스를 운영합니다.",
+    "백엔드 개발자로서 확장성을 고민하며 시스템을 설계합니다.",
+    "백엔드 개발자로서 2020년에 커리어를 시작해 서비스를 운영합니다.",
+    "백엔드 개발자로서 서비스를 운영하고 나아가 인프라까지 담당합니다.",
+    "백엔드 개발자로서 현장에서 익힌 기술로 서비스를 운영합니다.",
+    "백엔드 개발자로서 필요한 역량을 갖춰 서비스를 운영합니다.",
+    "백엔드 개발자로서 고객이 맡겨 주신 서비스를 운영합니다.",
+])
+def test_find_overstated_role_exemptions_stay_narrow(sentence: str) -> None:
+    from wra.validator.brief_facts import find_overstated_role
+
+    assert len(find_overstated_role(f"<p>{sentence}</p>", _GOAL_BRIEF)) == 1
+
+
+def test_find_unstated_goal_needs_the_role_right_before_hyanghan() -> None:
+    from wra.validator.brief_facts import find_unstated_goal
+
+    assert len(find_unstated_goal("<p>사용자를 향한 마음을 가진 백엔드 개발자입니다.</p>", "- 진로 목표: 백엔드 개발자")) == 1
+
+
+@pytest.mark.parametrize("sentence", [
+    "개발자로서 나아가고 있습니다.",
+    "개발자로서 첫 커리어를 시작하는 김하늘입니다.",
+    "개발자로서 조언해 주신 선배께 감사합니다.",
+])
+def test_find_overstated_role_allows_beginnings_and_thanks(sentence: str) -> None:
+    from wra.validator.brief_facts import find_overstated_role
+
+    assert find_overstated_role(f"<p>{sentence}</p>", _GOAL_BRIEF) == []
+
+
+def test_find_unstated_goal_accepts_moving_toward_the_role() -> None:
+    from wra.validator.brief_facts import find_unstated_goal
+
+    assert find_unstated_goal("<p>백엔드 개발자로 나아가는 김하늘입니다.</p>", "- 진로 목표: 백엔드 개발자") == []
