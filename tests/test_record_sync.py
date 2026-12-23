@@ -896,3 +896,124 @@ def test_an_unclosed_chip_is_not_cloned() -> None:
     page = _page(f'<section id="skills">{body}</section>')
 
     assert body in _appended_untouched(page, _stack("React, Vite, Docker"))
+
+
+def _resynced(page: str, records: list[RecordSection]) -> str:
+    fixed, _ = sync_brief_records(page, records, "high")
+    assert sync_brief_records(fixed, records, "high") == (fixed, [])
+    return fixed
+
+
+def _history() -> list[RecordSection]:
+    school = [BriefRecord(id="school.0", fields={"date": "2023.03", "title": "가람대학교 통신학과", "text": "입학, 재학 중"})]
+    awards = [BriefRecord(id=f"awards.{index}", fields={"date": date, "text": text}) for index, (date, text) in enumerate([("2021.11", "제3회 창업 캠프 동상"), ("2022.11", "제4회 창업 캠프 동상")])]
+    return [RecordSection(id="school", heading="학력", records=school), RecordSection(id="awards", heading="수상 경력", records=awards)]
+
+
+def test_a_record_tagged_on_its_date_element_sees_the_fields_beside_it() -> None:
+    page = _page(
+        '<section><div><div><h2>학력</h2><div><h3 data-wra-field="title">가람대학교 통신학과</h3><p data-wra-record="school.0" data-wra-field="date">2023.03</p><p data-wra-field="text">입학, 재학 중</p></div></div>'
+        '<div><h2>수상 경력</h2><ul><li><p data-wra-record="awards.0" data-wra-field="date">2021.11</p><p data-wra-field="text">제3회 창업 캠프 동상</p></li>'
+        '<li><p data-wra-record="awards.1" data-wra-field="date">2022.11</p><p data-wra-field="text">제4회 창업 캠프 동상</p></li></ul></div></div></section>'
+    )
+
+    assert sync_brief_records(page, _history(), "high") == (page, [])
+
+
+def test_a_field_missing_beside_a_date_element_goes_after_it_and_not_into_a_neighbour() -> None:
+    body = '<div><p data-wra-record="awards.0" data-wra-field="date">2021.11</p><p data-wra-record="awards.1" data-wra-field="date">2022.11</p><p data-wra-field="text">제4회 창업 캠프 동상</p></div>'
+    fixed = _resynced(_page(body), _history()[1:])
+
+    assert '2021.11</p><span data-wra-field="text">제3회 창업 캠프 동상</span><p data-wra-record="awards.1"' in fixed
+    assert fixed.count("제3회") == 1 and fixed.count("제4회") == 1
+
+
+def test_an_untagged_neighbour_does_not_lend_its_fields_to_a_date_element() -> None:
+    records = _awards(("2021.11", "동상"), ("2022.11", "동상"))
+    page = _page('<ul><li><p data-wra-record="awards.0" data-wra-field="date">2021.11</p></li><li><p>2022.11</p><p>동상</p></li></ul>')
+    fixed = _resynced(page, records)
+
+    assert '2021.11</p><span data-wra-field="title">동상</span></li>' in fixed
+
+
+def test_a_name_in_the_hero_heading_is_not_appended_to_the_intro_sentence() -> None:
+    records = [
+        RecordSection(id="intro", heading="소개", records=[
+            BriefRecord(id="intro.0", fields={"소개": "백엔드 개발자를 목표로 공부하는 대학생입니다.", "이름": "홍길동"}),
+            BriefRecord(id="intro.1", fields={"현재": "가람대학교에 재학 중입니다."}),
+        ])
+    ]
+    page = _page(
+        '<section><div><h1>홍길동</h1></div><div><p data-wra-record="intro.0" data-wra-field="소개">백엔드 개발자를 목표로 공부하는 대학생입니다.</p>'
+        '<p data-wra-record="intro.1" data-wra-field="현재">가람대학교에 재학 중입니다.</p></div></section>'
+    )
+
+    assert sync_brief_records(page, records, "high") == (page, [])
+    assert _resynced(page.replace("<h1>홍길동</h1>", "<h1>소개</h1>"), records).count("홍길동") == 1
+
+
+def test_a_slash_chip_is_split_into_one_chip_per_member() -> None:
+    records = _stack("HTML, JavaScript, React, TypeScript")
+    page = _page('<section id="skills"><div data-wra-record="skills.0"><ul data-wra-field="기술"><li><span class="t">React</span></li><li><span class="t">TypeScript</span></li><li><span class="t">HTML/JS</span></li></ul></div></section>')
+
+    assert _resynced(page, records) == page.replace('HTML/JS</span></li>', 'HTML</span></li><li><span class="t">JavaScript</span></li>')
+
+
+@pytest.mark.parametrize("value, chip", [("CI/CD, Docker, Vite", "CI/CD"), ("Java, JavaScript, JSON Schema, Vite", "JS/Vite")])
+def test_a_slash_chip_that_is_a_member_or_ambiguous_is_not_split(value: str, chip: str) -> None:
+    page = _page(f'<section id="skills"><div><span>{chip}</span> <span>Vite</span></div></section>')
+
+    assert f"<span>{chip}</span>" in _appended_untouched(page, _stack(value))
+
+
+def _prize() -> list[RecordSection]:
+    records = [BriefRecord(id="awards.0", fields={"date": "2021.11", "org": "한국학회"}), BriefRecord(id="awards.1", fields={"date": "2022.11", "org": "한국협회"})]
+    return [RecordSection(id="awards", heading="Awards", records=records)]
+
+
+NEIGHBOUR = '<tr><td data-wra-record="awards.1" data-wra-field="date">2022.11</td><td>한국협회</td></tr>'
+
+
+@pytest.mark.parametrize(
+    "row, expected",
+    [
+        ("<tr>{date}<td>알고리즘 대상</td></tr>", '<tr>{date}<td>알고리즘 대상<br><span data-wra-field="org">한국학회</span></td></tr>'),
+        ("<tr>{date}</tr>", '<tr>{date}<td><span data-wra-field="org">한국학회</span></td></tr>'),
+    ],
+)
+def test_a_field_missing_beside_a_date_cell_keeps_the_column_count(row: str, expected: str) -> None:
+    date = '<td data-wra-record="awards.0" data-wra-field="date">2021.11</td>'
+    page = _page(f"<table>{row.format(date=date)}{NEIGHBOUR}</table>")
+
+    assert _resynced(page, _prize()) == _page(f"<table>{expected.format(date=date)}{NEIGHBOUR}</table>")
+
+
+@pytest.mark.parametrize("outer, tag, added", [("ul", "li", "li"), ("dl", "dd", "dd"), ("dl", "dt", "dd")])
+def test_a_field_missing_beside_a_date_item_becomes_the_next_item(outer: str, tag: str, added: str) -> None:
+    date = f'<{tag} data-wra-record="awards.0" data-wra-field="date">2021.11</{tag}>'
+    neighbour = f'<{tag} data-wra-record="awards.1" data-wra-field="date">2022.11</{tag}><{added} data-wra-field="org">한국협회</{added}>'
+    page = _page(f"<{outer}>{date}{neighbour}</{outer}>")
+
+    assert _resynced(page, _prize()) == _page(f'<{outer}>{date}<{added} data-wra-field="org">한국학회</{added}>{neighbour}</{outer}>')
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        '<tr><th>대회</th><th>날짜</th></tr><tr><td colspan="2" data-wra-record="awards.0" data-wra-field="date">2021.11</td></tr>',
+        '<tr><td rowspan="2">수상</td><td>날짜</td></tr><tr><td data-wra-record="awards.0" data-wra-field="date">2021.11</td></tr>',
+    ],
+)
+def test_a_row_filled_by_spans_gets_no_extra_cell(rows: str) -> None:
+    fixed = _resynced(_page(f"<table>{rows}</table>"), _awards(("2021.11", "동상")))
+
+    assert fixed.count("<td") == rows.count("<td") and '2021.11<br><span data-wra-field="title">동상</span></td>' in fixed
+
+
+@pytest.mark.parametrize("tag, first", [("dt", ""), ("dd", "<dt>첫째</dt>")])
+def test_a_date_described_under_a_tagged_term_is_not_repeated(tag: str, first: str) -> None:
+    records = _awards(("2021.11", "동상"), ("2022.11", "은상"))
+    entries = [f'{first}<{tag} data-wra-record="awards.{index}" data-wra-field="title">{title}</{tag}><dd>{date}</dd>' for index, (date, title) in enumerate([("2021.11", "동상"), ("2022.11", "은상")])]
+    page = _page(f"<dl>{''.join(entries)}</dl>")
+
+    assert sync_brief_records(page, records, "high") == (page, [])

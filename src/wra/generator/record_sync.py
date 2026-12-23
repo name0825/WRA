@@ -545,18 +545,42 @@ def _chip_copy(doc: _Doc, chip: _Node, leaf: _Node, member: str, chips: list[_No
     return _CLONE_DROP_RE.sub("", copy)
 
 
-def _chip_edits(doc: _Doc, chips: list[_Node], leaves: list[_Node], found: list[int], members: list[str]) -> list[tuple[int, int, str]] | None:
-    edits = [(leaf.open_end, leaf.close_start, escape(members[index])) for leaf, index in zip(leaves, found) if _text(doc, leaf).casefold() != members[index].casefold()]
+def _slash_members(part: str, members: list[str]) -> list[int] | None:
+    """The members a chip such as `HTML/JS` merges, when every side of the slash names a different one."""
+    pieces = [piece.strip() for piece in part.split("/")]
+    if len(pieces) < 2 or not all(pieces) or any(member.casefold() == part.casefold() for member in members):
+        return None
+    found = []
+    for piece in pieces:
+        matches = [index for index, member in enumerate(members) if member.casefold() == piece.casefold()]
+        matches = matches or [index for index, member in enumerate(members) if _shortens(piece, member)]
+        if len(matches) != 1:
+            return None
+        found.append(matches[0])
+    return found if len(set(found)) == len(found) else None
+
+
+def _chip_edits(doc: _Doc, chips: list[_Node], leaves: list[_Node], groups: list[list[int]], members: list[str]) -> list[tuple[int, int, str]] | None:
+    edits = [(leaf.open_end, leaf.close_start, escape(members[group[0]])) for leaf, group in zip(leaves, groups) if len(group) == 1 and _text(doc, leaf).casefold() != members[group[0]].casefold()]
     gap = doc.html[chips[0].end:chips[1].start]
     gap = "" if gap.strip() else gap
     plain = [position for position, chip in enumerate(chips) if not any(node.tag in _UNCLONABLE for node in [chip, *chip.descendants()])]
+    closed = all(chip.end > chip.close_start for chip in chips)
+    for position, group in enumerate(groups):
+        if len(group) == 1:
+            continue
+        if position not in plain or not closed:
+            return None
+        copies = [_chip_copy(doc, chips[position], leaves[position], members[index], chips) for index in group]
+        edits.append((chips[position].start, chips[position].end, gap.join(copies)))
+    found = [index for group in groups for index in group]
     added: dict[int, str] = {}
     for index, member in enumerate(members):
         if index in found:
             continue
-        if not plain or any(chip.end <= chip.close_start for chip in chips):
+        if not plain or not closed:
             return None
-        after = max((position for position, other in enumerate(found) if other < index), key=lambda position: found[position], default=None)
+        after = max((position for position, group in enumerate(groups) if min(group) < index), key=lambda position: max(groups[position]), default=None)
         donor = after if after in plain else plain[-1]
         copy = _chip_copy(doc, chips[donor], leaves[donor], member, chips)
         position = chips[0].start if after is None else chips[after].end
@@ -630,10 +654,12 @@ def _repair_list(doc: _Doc, scope: _Node, key: str, value: str | list[str], reco
             if len(chips) < 2 or None in leaves or _squash(_text(doc, node)) != _squash("".join(_text(doc, chip) for chip in chips)):
                 continue
             parts = [_text(doc, leaf) for leaf in leaves]
-            found = _pair(parts, members)
+            merged = [_slash_members(part, members) for part in parts]
+            found = _pair([name for part, group in zip(parts, merged) for name in ([part] if group is None else [members[index] for index in group])], members)
             if found is None:
                 continue
-            edits = _chip_edits(doc, chips, leaves, found, members)
+            remaining = iter(found)
+            edits = _chip_edits(doc, chips, leaves, [[next(remaining) for _ in group or [0]] for group in merged], members)
         if not edits or {part.casefold() for part in parts} in other_lists or _shown_outside(doc, scope, node, [member for index, member in enumerate(members) if index not in found]):
             continue
         if best is None or len(found) > best[0]:
@@ -678,6 +704,94 @@ def _inject(doc: _Doc, section: RecordSection, record: BriefRecord, freedom: Con
     return _apply(doc.html, [_new_section_edit(doc, section, markup)])
 
 
+def _shown_around(doc: _Doc, section: RecordSection, record: BriefRecord, node: _Node, freedom: ContentFreedom, ids: set[str], headings: set[str]) -> set[str]:
+    """The keys a record tagged on one of its own fields already shows beside that element."""
+    foreign = ids - {record.id}
+    own = {_squash(item) for value in record.fields.values() for item in _items(value)}
+    rivals = [item for other in section.records if other.id != record.id for key, value in other.fields.items() for item in _items(value) if _is_fact(key, item) and _squash(item) not in own]
+    scope = _list_scope(doc, section, headings)
+    area = node
+    row = node.parent
+    if node.tag in ("td", "th") and row is not None and row.tag == "tr" and not any(inner.attrs.get(RECORD_ATTR) in foreign for inner in [row, *row.descendants()]):
+        area = row
+    for other in area.ancestors():
+        if area.tag in ("section", "article") or other.tag in ("#root", "html", "body", "main"):
+            break
+        if scope is not None and not (scope.start <= other.start and other.end <= scope.end):
+            break
+        if any(inner.attrs.get(RECORD_ATTR) in foreign for inner in [other, *other.descendants()]):
+            break
+        view = _view(doc.fragment(other))
+        if any(_present(item, view) for item in rivals):
+            break
+        area = other
+    end = area.end
+    if area is node and node.parent is not None:
+        for sibling in node.parent.children:
+            if sibling.start < node.end:
+                continue
+            described = node.tag in ("dt", "dd") and sibling.tag == "dd"
+            if (FIELD_ATTR not in sibling.attrs and not described) or RECORD_ATTR in sibling.attrs:
+                break
+            end = sibling.end
+    view = _view(doc.html[area.start:end])
+    titles = {_squash(_text(doc, other)) for other in doc.nodes if other.tag == "h1"}
+    return {
+        key
+        for key, value in record.fields.items()
+        if not _missing(key, value, freedom, view, doc.page, "date" in record.fields) or (isinstance(value, str) and _squash(value) in titles)
+    }
+
+
+def _span(cell: _Node, name: str) -> int:
+    value = cell.attrs.get(name, "").strip()
+    return int(value) if value.isdigit() else 1
+
+
+def _row_widths(table: _Node) -> dict[int, int]:
+    """The columns each row of the table fills, counting spans, keyed by where the row starts."""
+    widths: dict[int, int] = {}
+    carried: list[tuple[int, int]] = []
+    for row in table.descendants():
+        if row.tag != "tr" or next(other for other in row.ancestors() if other.tag == "table") is not table:
+            continue
+        cells = [child for child in row.children if child.tag in ("td", "th")]
+        widths[row.start] = sum(columns for _, columns in carried) + sum(_span(cell, "colspan") for cell in cells)
+        carried = [(rows - 1, columns) for rows, columns in carried if rows > 1]
+        carried += [(_span(cell, "rowspan") - 1, _span(cell, "colspan")) for cell in cells if _span(cell, "rowspan") > 1]
+    return widths
+
+
+def _beside_cell(doc: _Doc, cell: _Node, tail: list[tuple[str, list[str], bool]], ids: set[str]) -> tuple[int, int, str]:
+    """Where the fields missing beside a tagged cell go without changing the table's column count."""
+    body = "<br>".join(_field_markup(key, items, is_list, None, "td") for key, items, is_list in tail)
+    cells = [child for child in cell.parent.children if child.tag in ("td", "th")]
+    others = [other for other in cells if other is not cell and not any(inner.attrs.get(RECORD_ATTR) in ids for inner in [other, *other.descendants()])]
+    free = [other for other in others if FIELD_ATTR not in other.attrs]
+    if not free:
+        table = next((other for other in cell.ancestors() if other.tag == "table"), None)
+        widths = {} if table is None else _row_widths(table)
+        if widths and widths[cell.parent.start] < max(widths.values()):
+            return cells[-1].end, cells[-1].end, f"<td>{body}</td>"
+    host = (free or others or [cell])[-1]
+    return host.close_start, host.close_start, ("<br>" if _text(doc, host) else "") + body
+
+
+def _beside_field(doc: _Doc, node: _Node, tail: list[tuple[str, list[str], bool]], styles: dict[str, _Node], ids: set[str]) -> tuple[int, int, str]:
+    """Where the fields missing from an element that is itself one field go, so none joins its text."""
+    if node.tag in ("td", "th") and node.parent is not None and node.parent.tag == "tr":
+        return _beside_cell(doc, node, tail, ids)
+    if node.tag in ("li", "dd", "dt"):
+        tag = "li" if node.tag == "li" else "dd"
+        attrs = _attrs(node) if tag == node.tag else ""
+        markup = "".join(f'<{tag}{attrs} {FIELD_ATTR}="{escape(key, quote=True)}">{", ".join(_item_markup(item) for item in items)}</{tag}>' for key, items, _ in tail)
+        return node.end, node.end, markup
+    markup = "".join(_field_markup(key, items, is_list, styles.get(key), node.tag) for key, items, is_list in tail)
+    if node.tag == "tr":
+        return node.close_start, node.close_start, markup
+    return node.end, node.end, (" " if node.tag in _INLINE else "") + markup
+
+
 def _sync_record(html: str, section: RecordSection, record: BriefRecord, freedom: ContentFreedom, repairs: list[str], ids: set[str], headings: set[str], keys: set[str], lists: list[set[str]]) -> str:
     doc = _Doc(html)
     tagged = doc.tagged(RECORD_ATTR).get(record.id, [])
@@ -699,8 +813,9 @@ def _sync_record(html: str, section: RecordSection, record: BriefRecord, freedom
     }
     claimed = {edit[:2] for edit in overwrites.values() if edit is not None}
     loose: dict[str, tuple[int, int, str]] = {}
+    shown = _shown_around(doc, section, record, node, freedom, ids, headings) if FIELD_ATTR in node.attrs else set()
     for key, value in record.fields.items():
-        if key in fields or not isinstance(value, str) or not _is_url(value) or not _is_fact(key, value):
+        if key in fields or key in shown or not isinstance(value, str) or not _is_url(value) or not _is_fact(key, value):
             continue
         _, edit = _anchor_edit(doc, node, value, False)
         if edit is not None and edit[:2] not in claimed:
@@ -711,7 +826,7 @@ def _sync_record(html: str, section: RecordSection, record: BriefRecord, freedom
     styles = _section_styles(doc, section, record.id)
     prefix = "tagged" if located is not None else "fallback"
     edits: list[tuple[int, int, str]] = []
-    tail: list[str] = []
+    tail: list[tuple[str, list[str], bool]] = []
     used: list[tuple[int, int]] = []
     notes: list[str] = []
     for key, value in record.fields.items():
@@ -729,6 +844,8 @@ def _sync_record(html: str, section: RecordSection, record: BriefRecord, freedom
                 continue
             if not element.children:
                 continue
+        if element is None and key in shown:
+            continue
         missing = _missing(key, value, freedom, view, doc.page, "date" in record.fields)
         if not missing:
             continue
@@ -748,10 +865,13 @@ def _sync_record(html: str, section: RecordSection, record: BriefRecord, freedom
             separator = "" if anchor is not element else " "
             edits.append((anchor.end, anchor.end, "".join(f"{separator}{sibling}" for sibling in siblings)))
         else:
-            tail.append(_field_markup(key, missing if is_list else [missing[0]], is_list, styles.get(key), row.tag))
+            tail.append((key, missing if is_list else [missing[0]], is_list))
         notes.append(f"{prefix}: appended {record.id}.{key}")
     if tail:
-        edits.append((row.close_start, row.close_start, "".join(tail)))
+        if FIELD_ATTR in row.attrs:
+            edits.append(_beside_field(doc, row, tail, styles, ids - {record.id}))
+        else:
+            edits.append((row.close_start, row.close_start, "".join(_field_markup(key, items, is_list, styles.get(key), row.tag) for key, items, is_list in tail)))
     if not edits:
         return html
     if located is None:
