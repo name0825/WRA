@@ -95,6 +95,24 @@ def test_an_extracted_colour_function_needs_numeric_arguments_and_names_lose_ext
     assert tokens["--font-heading"] == '"Noto Serif KR", serif'
 
 
+@pytest.mark.parametrize("heading, body, expected", [
+    ("'JetBrains Mono', monospace", "Pretendard", "'JetBrains Mono', Consolas, Menlo, \"Pretendard\", \"Apple SD Gothic Neo\", \"Malgun Gothic\", monospace"),
+    ("'JetBrains Mono', Consolas, monospace", "'Noto Sans KR', sans-serif", "'JetBrains Mono', Consolas, Menlo, \"Noto Sans KR\", \"Apple SD Gothic Neo\", \"Malgun Gothic\", monospace"),
+    ("'JetBrains Mono', monospace", "Pretendard 400", "'JetBrains Mono', Consolas, Menlo, \"Pretendard\", \"Apple SD Gothic Neo\", \"Malgun Gothic\", monospace"),
+    ("'JetBrains Mono', monospace", "Noto Sans KR 400, 17px", "'JetBrains Mono', Consolas, Menlo, \"Noto Sans KR\", \"Apple SD Gothic Neo\", \"Malgun Gothic\", monospace"),
+    ("'JetBrains Mono', monospace", "Pretendard (400)", "'JetBrains Mono', monospace"),
+    ("'Nanum Gothic Coding', monospace", "Pretendard", "'Nanum Gothic Coding', monospace"),
+    ("'JetBrains Mono', monospace", "Inter, sans-serif", "'JetBrains Mono', monospace"),
+    ("Inter, sans-serif", "Pretendard", "Inter, sans-serif"),
+])
+def test_a_monospace_stack_gets_a_hangul_fallback_from_the_body_family(heading: str, body: str, expected: str) -> None:
+    spec = _spec()
+    spec.design.typography.heading = heading
+    spec.design.typography.body = body
+
+    assert resolved_tokens(spec)["--font-heading"] == expected
+
+
 def test_the_skeleton_carries_tokens_and_a_base_layer_ahead_of_the_authors_style() -> None:
     page, repairs = ensure_theme_skeleton(BARE, make_spec())
 

@@ -36,6 +36,7 @@ _FONT_PROSE_RE = re.compile(r"[\u2014\u2013;:(]|\s-\s|\.(?=\s|$)|\b(?:with|for|a
 _FONT_WEIGHT_RE = re.compile(r"\s+[1-9]00$")
 _HANGUL_RE = re.compile(r"[\uac00-\ud7a3\u3131-\u318e]")
 _LEADING_PROSE_WORDS = frozenset("a an the use using set keep pair choose primary heading headings headline headlines body title titles font fonts".split())
+_HANGUL_FAMILY_RE = re.compile(r"(?:pretendard|suit\b|spoqa han sans|nanum|malgun gothic|apple sd gothic neo|gothic a1|gowun)|.*(?: kr|kr variable)$", re.IGNORECASE)
 _BOOTSTRAP_BRIDGE = (
     ("--bs-body-bg", "--color-bg"),
     ("--bs-body-color", "--color-text"),
@@ -118,6 +119,31 @@ def _prose_font(value: str) -> str:
     return ", ".join(families)
 
 
+def _family_name(family: str) -> str:
+    return _FONT_WEIGHT_RE.sub("", family.strip().strip("\"'").strip())
+
+
+def _family_key(family: str) -> str:
+    return _family_name(family).lower()
+
+
+def _with_hangul_fallback(stack: str, body_stack: str) -> str:
+    families = [family.strip() for family in stack.split(",")]
+    keys = [_family_key(family) for family in families]
+    if "monospace" not in keys or any(_HANGUL_FAMILY_RE.match(key) for key in keys):
+        return stack
+    hangul = next((name for name in map(_family_name, body_stack.split(",")) if _HANGUL_FAMILY_RE.match(name) and _is_font_name(name)), "")
+    if not hangul:
+        return stack
+    additions = []
+    for family in ("Consolas", "Menlo", f'"{hangul}"', '"Apple SD Gothic Neo"', '"Malgun Gothic"'):
+        if _family_key(family) not in keys:
+            keys.append(_family_key(family))
+            additions.append(family)
+    position = keys.index("monospace")
+    return ", ".join(families[:position] + additions + families[position:])
+
+
 def resolved_tokens(design_spec: DesignSpec) -> dict[str, str]:
     """Each token from the design spec when it is a usable colour or font list, else the neutral default."""
     tokens = {}
@@ -129,6 +155,8 @@ def resolved_tokens(design_spec: DesignSpec) -> dict[str, str]:
             tokens[token] = value if _GENERIC_FAMILY_RE.search(value) else f"{value}, sans-serif"
         else:
             tokens[token] = _prose_font(value) or DEFAULT_TOKENS[token]
+    for token in ("--font-heading", "--font-body"):
+        tokens[token] = _with_hangul_fallback(tokens[token], tokens["--font-body"])
     return tokens
 
 
