@@ -30,6 +30,7 @@ from wra.validator.dates import DROPPED_DATE_PREFIX, find_dropped_dates
 from wra.validator.quantities import find_dropped_questions, find_dropped_quantities
 from wra.validator.names import find_dropped_identity_name, find_misnamed_people
 from wra.validator.facts import find_missing_business_facts
+from wra.validator.figures import find_invented_figures
 from wra.validator.forms import find_invented_forms
 from wra.validator.html import HTMLValidationResult, validate_html
 from wra.validator.language import find_language_drift, output_language_rule
@@ -208,7 +209,7 @@ def _brief_fact_findings(page: PreparedPage, html: str) -> list[str]:
 def _link_target_findings(page: PreparedPage, html: str) -> list[str]:
     findings = find_mislabeled_links(html, (page.brief or page.site_brief) if page.created else "")
     unstated = find_unstated_goal(html, page.brief or page.site_brief) if page.created and page.is_entry else []
-    return findings + find_dead_links(html) + find_nested_links(html) + find_invented_emails(html, page.brief or page.site_brief) + find_overstated_role(html, page.brief or page.site_brief) + find_invented_expansions(html, page.brief or page.site_brief) + unstated if page.created else findings
+    return findings + find_dead_links(html) + find_nested_links(html) + find_invented_emails(html, page.brief or page.site_brief) + find_overstated_role(html, page.brief or page.site_brief) + find_invented_expansions(html, page.brief or page.site_brief) + find_invented_figures(html, page.brief or page.site_brief) + unstated if page.created else findings
 
 
 def _dropped_date_findings(page: PreparedPage, html: str) -> list[str]:

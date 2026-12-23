@@ -232,6 +232,16 @@ def test_an_invented_email_or_a_broken_anchor_fails_the_floor_of_created_pages_o
     assert len([finding for finding in _link_target_findings(_page(tmp_path, brief=brief), invented) if "invented email" in finding]) == 1
 
 
+def test_an_invented_figure_fails_the_floor_of_created_pages_only(tmp_path: Path) -> None:
+    from wra.core.iteration import collect_floor_violations
+
+    brief = "# Profile\n\n- Name: Kim\n"
+    html = "<html><body><p>CPU Usage 12%</p></body></html>"
+
+    assert any("invented figure" in finding for finding in collect_floor_violations(_page(tmp_path, brief=brief), html, "low"))
+    assert not any("invented figure" in finding for finding in collect_floor_violations(_page(tmp_path, brief=brief, created=False), html, "low"))
+
+
 def test_undefined_classes_fail_the_floor_of_created_pages_only(tmp_path: Path) -> None:
     from wra.core.iteration import collect_floor_violations
 
