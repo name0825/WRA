@@ -567,6 +567,8 @@ def _menu_use_defects(menu: MobileMenuProbe) -> list[str]:
     findings = []
     if menu.closed_focus_links:
         findings.append(f"{MOBILE_MENU_PREFIX} with the menu closed at {menu.width}px, {menu.closed_focus_links} of its links still take keyboard (Tab) focus while off-screen or invisible. Hide the closed menu with `visibility:hidden`, `display:none` or `inert`, not only with an offset, transform or opacity, and undo that when it opens.")
+    if menu.tab_skips_menu:
+        findings.append(f"{MOBILE_MENU_PREFIX} at {menu.width}px, after opening with Enter, Tab skips the menu links and moves on to the page because they come before `{menu.toggle}` in the HTML. Put the button before the menu in the markup (keep the look with flex `order`) or move focus to the first link on open.")
     if menu.covered_heading is not None:
         findings.append(f"{MOBILE_MENU_PREFIX} after tapping a menu link at {menu.width}px the menu stays open and covers the target heading '{menu.covered_heading}'. Close the menu (and set aria-expanded to false) when one of its in-page links is clicked.")
     if menu.toggle_unnamed:
@@ -578,8 +580,10 @@ def _menu_use_defects(menu: MobileMenuProbe) -> list[str]:
     return findings
 
 
-def find_menu_floor_defects(browser_result: BrowserEvaluationResult | None) -> list[str]:
+def find_menu_floor_defects(browser_result: BrowserEvaluationResult | None, *, report_missing_nav: bool = True) -> list[str]:
     if browser_result is None or not browser_result.enabled or browser_result.mobile_menu is None:
+        return []
+    if browser_result.mobile_menu.nav_missing and not report_missing_nav:
         return []
     return find_unopenable_menu(browser_result) + _menu_use_defects(browser_result.mobile_menu)
 

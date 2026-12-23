@@ -157,6 +157,7 @@ class MobileMenuProbe(BaseModel):
     toggle_unnamed: bool = False
     duplicate_links: int = 0
     header_covered_heading: str | None = None
+    tab_skips_menu: bool = False
 
 
 class BrowserEvaluationResult(BaseModel):

@@ -894,3 +894,13 @@ def test_menu_use_checks_are_refinable_and_floor_findings_and_old_json_loads():
     findings = find_menu_floor_defects(result)
     assert len(findings) == 3 and findings == find_refinable_browser_defects(result)
     assert "aria-label" in findings[0] and "reveals 4 links" in findings[1] and "scroll-padding-top" in findings[2]
+
+
+def test_a_menu_that_tab_skips_is_a_floor_finding_and_a_missing_nav_can_be_left_out():
+    skipped = MobileMenuProbe(toggle="button#m", width=390, opened=True, tab_skips_menu=True)
+    findings = find_menu_floor_defects(BrowserEvaluationResult(enabled=True, mobile_menu=skipped))
+    assert len(findings) == 1 and "Tab skips the menu links" in findings[0] and "`button#m`" in findings[0]
+
+    missing = BrowserEvaluationResult(enabled=True, mobile_menu=MobileMenuProbe(width=390, opened=False, keyboard_opened=False, nav_missing=True, sections=4))
+    assert find_menu_floor_defects(missing)
+    assert find_menu_floor_defects(missing, report_missing_nav=False) == []

@@ -426,6 +426,24 @@ COVERED_SCRIPT = "() => { const t = document.querySelector('[data-wra-toggle]');
 FOCUS_SCRIPT ="() => { const el = document.querySelector('[data-wra-toggle]'); if (!el) return false; el.focus(); return document.activeElement === el; }"
 
 
+TAB_START_SCRIPT = (
+    "() => {"
+    + _VISIBILITY_HELPERS
+    + r"""
+  const toggle = document.querySelector('[data-wra-toggle]');
+  if (!toggle || document.activeElement !== toggle) return null;
+  const links = [...document.querySelectorAll('[data-wra-link]')].filter(shown);
+  if (!links.length || links.some(a => toggle.compareDocumentPosition(a) & Node.DOCUMENT_POSITION_FOLLOWING)) return null;
+  if (links.every(a => a.getAttribute('role') === 'menuitem' || a.tabIndex < 0)) return null;
+  return [scrollX, scrollY];
+}"""
+)
+
+TAB_ON_LINK_SCRIPT = "() => !!(document.activeElement && document.activeElement.closest('[data-wra-link]'))"
+
+TAB_RESTORE_SCRIPT = "([x, y]) => { const t = document.querySelector('[data-wra-toggle]'); if (t) t.focus({preventScroll: true}); scrollTo({left: x, top: y, behavior: 'instant'}); }"
+
+
 def _settle(page) -> None:
     page.wait_for_timeout(SETTLE_MS)
     try:
@@ -499,6 +517,40 @@ def _visible_links_probe(page, toggle_selector: str, viewport: dict[str, int]) -
     if not unnamed and not duplicates:
         return None
     return MobileMenuProbe(toggle=toggle_selector, width=viewport["width"], opened=True, toggle_unnamed=unnamed, duplicate_links=duplicates)
+
+
+def _tab_skips_menu(page) -> tuple[bool, bool]:
+    """Whether Tab from the toggle of a just-opened menu misses every menu link, and whether the menu is still open."""
+    skips = False
+    still_open = True
+    try:
+        scroll = page.evaluate(TAB_START_SCRIPT)
+        if scroll is not None:
+            page.wait_for_timeout(SETTLE_MS)
+            scroll = page.evaluate(TAB_START_SCRIPT)
+        if scroll is None:
+            return skips, still_open
+        try:
+            for _ in range(3):
+                page.keyboard.press("Tab")
+                if page.evaluate(TAB_ON_LINK_SCRIPT):
+                    break
+            else:
+                skips = True
+        finally:
+            page.evaluate(TAB_RESTORE_SCRIPT, scroll)
+            _settle(page)
+            state = page.evaluate(STATE_SCRIPT)
+            links = page.locator("[data-wra-link]").count()
+            still_open = state["visible"] * 2 >= links
+            if not still_open:
+                page.keyboard.press("Enter")
+                _settle(page)
+                still_open = page.evaluate(STATE_SCRIPT)["visible"] * 2 >= links
+    except Exception as exc:
+        logger.debug("Menu probe tab check failed: error=%s", exc)
+        skips = False
+    return skips, still_open
 
 
 def probe_mobile_menu(browser, page_url: str, allowed_root: Path, timeout_ms: int, viewport: dict[str, int]) -> MobileMenuProbe | None:
@@ -578,6 +630,8 @@ def probe_mobile_menu(browser, page_url: str, allowed_root: Path, timeout_ms: in
                     started += time.monotonic() - focus_started
 
         keyboard_opened = None
+        tab_skips_menu = False
+        menu_still_open = True
         if (not opened or closed) and time.monotonic() - started < BUDGET_S - KEYBOARD_RESERVE_S:
             try:
                 if page.evaluate(FOCUS_SCRIPT):
@@ -593,6 +647,10 @@ def probe_mobile_menu(browser, page_url: str, allowed_root: Path, timeout_ms: in
                             state = page.evaluate(STATE_SCRIPT)
                             keyboard_opened = is_open(state)
                     aria.append((state["aria"], keyboard_opened))
+                    if keyboard_opened and time.monotonic() - started < BUDGET_S:
+                        tab_started = time.monotonic()
+                        tab_skips_menu, menu_still_open = _tab_skips_menu(page)
+                        started += time.monotonic() - tab_started
                     if not keyboard_opened:
                         reason = reason or ("the toggle does not reopen the menu after closing it" if via_control else "Enter does not open the menu")
                 else:
@@ -603,7 +661,7 @@ def probe_mobile_menu(browser, page_url: str, allowed_root: Path, timeout_ms: in
 
         covered_heading = None
         header_covered_heading = None
-        if time.monotonic() - started < BUDGET_S:
+        if menu_still_open and time.monotonic() - started < BUDGET_S:
             try:
                 if page.evaluate(TAP_LINK_SCRIPT):
                     page.locator("[data-wra-tap]").first.click()
@@ -631,6 +689,7 @@ def probe_mobile_menu(browser, page_url: str, allowed_root: Path, timeout_ms: in
             toggle_unnamed=unnamed,
             duplicate_links=duplicates,
             header_covered_heading=header_covered_heading,
+            tab_skips_menu=tab_skips_menu,
         )
     except Exception as exc:
         logger.debug("Mobile menu probe failed: error=%s", exc)

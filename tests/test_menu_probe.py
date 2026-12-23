@@ -750,3 +750,55 @@ def test_an_unnamed_theme_button_beside_visible_links_is_not_taken_for_the_menu(
     probe = _probe(page, tmp_path)
 
     assert probe is None or probe.toggle_unnamed is False
+
+
+def _ordered_page(header: str, on_open: str = "") -> str:
+    return _page(
+        ".nav-links{display:none}.nav-links.open{display:block}",
+        f'<header>{header}</header><main><a href="#a">One</a> <a href="#b">Two</a> <a href="#c">Three</a> <a href="#d">Four</a></main>',
+        "const b=document.querySelector('.nav-toggle'),m=document.querySelector('.nav-links');b.addEventListener('click',()=>{const o=m.classList.toggle('open');b.setAttribute('aria-expanded',String(o));" + on_open + "});",
+    )
+
+
+TOGGLE = '<button class="nav-toggle toggle" aria-label="Menu" aria-expanded="false">&#9776;</button>'
+MENU = f'<nav><ul class="nav-links">{LINKS}</ul></nav>'
+
+
+def test_a_menu_placed_before_its_toggle_is_skipped_by_tab(tmp_path: Path) -> None:
+    probe = _probe(_ordered_page(MENU + TOGGLE), tmp_path)
+
+    assert probe is not None
+    assert (probe.opened, probe.closed, probe.keyboard_opened, probe.tab_skips_menu) == (True, True, True, True)
+
+
+@pytest.mark.parametrize(
+    ("header", "on_open"),
+    [(TOGGLE + MENU, ""), (MENU + TOGGLE, "if(o)m.querySelector('a').focus()"), (TOGGLE + '<a href="#cta">Start</a>' + MENU, "")],
+    ids=["toggle-first", "focus-moved", "cta-between"],
+)
+def test_a_menu_reachable_after_opening_is_not_reported_as_skipped(tmp_path: Path, header: str, on_open: str) -> None:
+    probe = _probe(_ordered_page(header, on_open), tmp_path)
+
+    assert probe is not None
+    assert (probe.keyboard_opened, probe.tab_skips_menu) == (True, False)
+
+
+def test_menuitem_links_left_out_of_the_tab_order_are_not_reported_as_skipped(tmp_path: Path) -> None:
+    menu = MENU.replace("<a ", '<a role="menuitem" tabindex="-1" ')
+    probe = _probe(_ordered_page(menu + TOGGLE), tmp_path)
+
+    assert probe is not None
+    assert (probe.keyboard_opened, probe.tab_skips_menu) == (True, False)
+
+
+def test_a_menu_that_tab_closes_is_reopened_for_the_covered_heading_tap(tmp_path: Path) -> None:
+    page = _page(
+        ".nav-links{display:none}.nav-links.open{display:block}header{position:sticky;top:0;background:#fff;height:80px;box-sizing:border-box}h2{margin:0;font-size:32px;line-height:40px}",
+        f'<header>{MENU}{TOGGLE}</header><a href="#c">More</a><div style="height:300px"></div><section id="a"><h2>Target a</h2></section><section id="b"><h2>B</h2></section><section id="c"><h2>C</h2></section><div style="height:2000px"></div>',
+        "const b=document.querySelector('.nav-toggle'),m=document.querySelector('.nav-links'),h=document.querySelector('header');const set=o=>{m.classList.toggle('open',o);b.setAttribute('aria-expanded',String(o))};b.addEventListener('click',()=>set(!m.classList.contains('open')));h.addEventListener('focusout',e=>{if(!h.contains(e.relatedTarget))set(false)});m.querySelectorAll('a').forEach(a=>a.addEventListener('click',()=>set(false)));",
+    )
+
+    probe = _probe(page, tmp_path)
+
+    assert probe is not None
+    assert (probe.tab_skips_menu, probe.header_covered_heading) == (True, "Target a")

@@ -208,10 +208,23 @@ def _brief_fact_findings(page: PreparedPage, html: str) -> list[str]:
     return find_missing_business_facts(html, page.features) if page.is_entry and page.created else []
 
 
+def _source_findings(check, page: PreparedPage) -> set[str]:
+    rendered = _fact_source(page)
+    return set(check(page.html)) | set(check(rendered) if rendered != page.html else [])
+
+
+def _introduced_findings(check, page: PreparedPage, html: str) -> list[str]:
+    inherited = _source_findings(check, page)
+    return [finding for finding in check(html) if finding not in inherited]
+
+
 def _link_target_findings(page: PreparedPage, html: str) -> list[str]:
-    findings = find_mislabeled_links(html, (page.brief or page.site_brief) if page.created else "")
-    unstated = find_unstated_goal(html, page.brief or page.site_brief) if page.created and page.is_entry else []
-    return findings + find_dead_links(html) + find_nested_links(html) + find_invented_emails(html, page.brief or page.site_brief) + find_overstated_role(html, page.brief or page.site_brief) + find_invented_expansions(html, page.brief or page.site_brief) + find_invented_figures(html, page.brief or page.site_brief) + unstated if page.created else findings
+    if not page.created:
+        dead = [] if _source_findings(find_dead_links, page) else find_dead_links(html)
+        return _introduced_findings(find_mislabeled_links, page, html) + dead + _introduced_findings(find_nested_links, page, html)
+    findings = find_mislabeled_links(html, page.brief or page.site_brief)
+    unstated = find_unstated_goal(html, page.brief or page.site_brief) if page.is_entry else []
+    return findings + find_dead_links(html) + find_nested_links(html) + find_invented_emails(html, page.brief or page.site_brief) + find_overstated_role(html, page.brief or page.site_brief) + find_invented_expansions(html, page.brief or page.site_brief) + find_invented_figures(html, page.brief or page.site_brief) + unstated
 
 
 def _dropped_date_findings(page: PreparedPage, html: str) -> list[str]:
@@ -404,6 +417,8 @@ def collect_floor_violations(page: PreparedPage, html: str, freedom: ContentFree
         violations += find_dropped_brief_facts(html, page.brief, limit=_FLOOR_BRIEF_FACT_LIMIT)
     if page.created:
         violations += _link_target_findings(page, html) + find_broken_anchors(html) + find_menu_floor_defects(browser_result) + find_undefined_classes(html) + find_clipped_text_defects(browser_result) + find_narrow_overflow_floor_defects(browser_result)
+    else:
+        violations += _link_target_findings(page, html) + _introduced_findings(find_broken_anchors, page, html) + find_menu_floor_defects(browser_result, report_missing_nav=False) + find_clipped_text_defects(browser_result)
     return violations + _directive_and_language_findings(page, html)
 
 

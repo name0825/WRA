@@ -1,5 +1,6 @@
 """The search discipline around the iteration loop: never build on a worse page."""
 
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -1170,3 +1171,40 @@ def test_the_menu_repair_is_redone_only_after_the_header_was_really_swapped(tmp_
     engine._run_one_iteration(state, 1, None, output_manager, tmp_path / ".browser_tmp")
 
     assert reapplied == ["reapply_menu_position", "reapply_menu_toggle", "reapply_anchor_offset"] * calls
+
+
+def test_a_source_page_fails_the_floor_on_defects_the_redesign_introduced() -> None:
+    from wra.browser.models import ClippedTextElement
+    from wra.core.iteration import collect_floor_violations
+
+    page = replace(_state().page, html="<html><body><p>Body</p></body></html>")
+    mislabeled = '<html><body><a href="https://github.com/name0825">GitHub 저장소 보기</a></body></html>'
+    clipped = BrowserEvaluationResult(enabled=True, viewports=[BrowserViewportResult(name="mobile", width=390, height=844, clipped_text_elements=[ClippedTextElement(container="div.card", container_width=300, clipped_px=60, text="cut")])])
+
+    assert any("does not match" in item for item in collect_floor_violations(page, mislabeled, "low"))
+    assert any(item.startswith(MOBILE_MENU_PREFIX) for item in collect_floor_violations(page, page.html, "low", UNOPENED_MENU))
+    assert collect_floor_violations(page, page.html, "low", clipped)
+
+
+def test_a_source_page_does_not_fail_the_floor_on_what_it_inherited_or_cannot_judge() -> None:
+    from wra.core.iteration import collect_floor_violations
+
+    page = _state().page
+    page = replace(page, html='<html><body><a href="#">GitHub 저장소 보기</a><a href="https://github.com/name0825">GitHub 저장소 보기</a><a href="#gone">x</a></body></html>')
+    nav_missing = BrowserEvaluationResult(enabled=True, mobile_menu=MobileMenuProbe(toggle=None, width=390, opened=False, keyboard_opened=False, nav_missing=True, sections=4))
+    narrow = BrowserEvaluationResult(enabled=True, narrow_scroll_width=500)
+
+    assert collect_floor_violations(page, page.html, "low") == []
+    assert collect_floor_violations(page, page.html, "low", nav_missing) == []
+    assert collect_floor_violations(page, page.html, "low", narrow) == []
+    page = replace(page, created=True)
+    assert any(item.startswith(MOBILE_MENU_PREFIX) for item in collect_floor_violations(page, "<p>x</p>", "low", nav_missing))
+
+
+def test_a_script_built_source_page_is_compared_with_its_rendered_dom() -> None:
+    from wra.core.iteration import collect_floor_violations
+
+    kept = '<html><body><a href="#">GitHub 저장소 보기</a><a href="#gone">x</a></body></html>'
+    page = replace(_state().page, html='<html><body><div id="app"></div></body></html>', fact_source_html=kept)
+
+    assert collect_floor_violations(page, kept, "low") == []

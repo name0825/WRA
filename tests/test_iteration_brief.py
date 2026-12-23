@@ -136,7 +136,7 @@ def test_the_records_constraint_forbids_invented_sections(tmp_path: Path) -> Non
     assert "only content sections" in instruction and "invent no job title" in instruction
 
 
-def test_link_destination_defects_fail_the_floor_of_created_pages_only(tmp_path: Path) -> None:
+def test_link_destination_defects_fail_the_floor(tmp_path: Path) -> None:
     from wra.core.iteration import collect_floor_violations
 
     dead = '<html><body><a href="#">GitHub 저장소 보기</a></body></html>'
@@ -147,11 +147,11 @@ def test_link_destination_defects_fail_the_floor_of_created_pages_only(tmp_path:
     for html, word in ((dead, "dead link"), (nested, "nested"), (mislabeled, "does not match")):
         assert any(word in finding for finding in collect_floor_violations(_page(tmp_path, brief=""), html, "low"))
         assert any(word in finding for finding in collect_floor_violations(_page(tmp_path, is_entry=False), html, "madmax"))
-        assert not any(word in finding for finding in collect_floor_violations(_page(tmp_path, created=False), html, "madmax"))
+        assert any(word in finding for finding in collect_floor_violations(_page(tmp_path, created=False), html, "madmax"))
     assert collect_floor_violations(_page(tmp_path, brief=""), clean, "low") == []
 
 
-def test_an_unopened_mobile_menu_fails_the_floor_of_created_pages_only(tmp_path: Path) -> None:
+def test_an_unopened_mobile_menu_fails_the_floor(tmp_path: Path) -> None:
     from wra.core.iteration import collect_floor_violations
 
     html = "<html><body><p>Body</p></body></html>"
@@ -159,7 +159,7 @@ def test_an_unopened_mobile_menu_fails_the_floor_of_created_pages_only(tmp_path:
     failed = BrowserEvaluationResult(enabled=True, mobile_menu=unopened)
 
     assert any(item.startswith(MOBILE_MENU_PREFIX) for item in collect_floor_violations(_page(tmp_path), html, "low", failed))
-    assert not any(item.startswith(MOBILE_MENU_PREFIX) for item in collect_floor_violations(_page(tmp_path, created=False), html, "madmax", failed))
+    assert any(item.startswith(MOBILE_MENU_PREFIX) for item in collect_floor_violations(_page(tmp_path, created=False), html, "madmax", failed))
     for browser_result in (
         BrowserEvaluationResult(enabled=True, mobile_menu=unopened.model_copy(update={"opened": True})),
         BrowserEvaluationResult(enabled=True, mobile_menu=unopened.model_copy(update={"keyboard_opened": True})),
@@ -170,7 +170,7 @@ def test_an_unopened_mobile_menu_fails_the_floor_of_created_pages_only(tmp_path:
         assert not any(item.startswith(MOBILE_MENU_PREFIX) for item in collect_floor_violations(_page(tmp_path), html, "low", browser_result))
 
 
-def test_clipped_text_fails_the_floor_of_created_pages_only(tmp_path: Path) -> None:
+def test_clipped_text_fails_the_floor(tmp_path: Path) -> None:
     from wra.browser.models import BrowserViewportResult, ClippedTextElement
     from wra.core.iteration import collect_floor_violations
     from wra.validator.visual import CLIPPED_TEXT_PREFIX
@@ -179,12 +179,12 @@ def test_clipped_text_fails_the_floor_of_created_pages_only(tmp_path: Path) -> N
     clipped = BrowserEvaluationResult(enabled=True, viewports=[BrowserViewportResult(name="mobile", width=390, height=844, clipped_text_elements=[ClippedTextElement(container="div.card", container_width=300, clipped_px=60, text="(https://github.com/x/y)")])])
 
     assert sum(item.startswith(CLIPPED_TEXT_PREFIX) for item in collect_floor_violations(_page(tmp_path), html, "low", clipped)) == 1
-    assert not any(item.startswith(CLIPPED_TEXT_PREFIX) for item in collect_floor_violations(_page(tmp_path, created=False), html, "madmax", clipped))
+    assert any(item.startswith(CLIPPED_TEXT_PREFIX) for item in collect_floor_violations(_page(tmp_path, created=False), html, "madmax", clipped))
     assert not any(item.startswith(CLIPPED_TEXT_PREFIX) for item in collect_floor_violations(_page(tmp_path), html, "low", BrowserEvaluationResult(enabled=True)))
     assert not any(item.startswith(CLIPPED_TEXT_PREFIX) for item in collect_floor_violations(_page(tmp_path), html, "low", None))
 
 
-def test_dead_and_nested_links_are_fed_back_for_created_pages_only(tmp_path: Path) -> None:
+def test_dead_and_nested_links_are_fed_back(tmp_path: Path) -> None:
     from wra.core.iteration import _link_target_findings
 
     html = '<html><body><a href="#">GitHub 저장소 보기</a><a href="/a"><a href="/b">b</a></a><a href="https://github.com/name0825">GitHub 저장소 보기</a></body></html>'
@@ -192,7 +192,7 @@ def test_dead_and_nested_links_are_fed_back_for_created_pages_only(tmp_path: Pat
     created = _link_target_findings(_page(tmp_path), html)
     assert any("dead link" in item for item in created) and any("nested" in item for item in created) and any("does not match" in item for item in created)
     source = _link_target_findings(_page(tmp_path, created=False), html)
-    assert source and all("does not match" in item for item in source)
+    assert source == created
 
 
 def test_the_kept_reason_follows_the_recorded_iterations() -> None:
@@ -214,7 +214,7 @@ def test_the_kept_reason_follows_the_recorded_iterations() -> None:
     assert reason(state, higher, True, True).startswith("taken from the site iteration")
 
 
-def test_an_invented_email_or_a_broken_anchor_fails_the_floor_of_created_pages_only(tmp_path: Path) -> None:
+def test_an_invented_email_fails_only_created_pages_and_a_broken_anchor_fails_both(tmp_path: Path) -> None:
     from wra.core.iteration import _link_target_findings, collect_floor_violations
 
     brief = "# Profile\n\n- Email: Hello@Morirt.xyz\n"
@@ -228,7 +228,7 @@ def test_an_invented_email_or_a_broken_anchor_fails_the_floor_of_created_pages_o
     assert not any("invented email" in finding for finding in collect_floor_violations(_page(tmp_path, brief=""), invented, "low"))
     assert not any("invented email" in finding for finding in collect_floor_violations(_page(tmp_path, brief=brief, created=False), invented, "low"))
     assert any('anchor "#skills"' in finding for finding in collect_floor_violations(_page(tmp_path), anchor, "low"))
-    assert not any("anchor" in finding for finding in collect_floor_violations(_page(tmp_path, created=False), anchor, "low"))
+    assert any("anchor" in finding for finding in collect_floor_violations(_page(tmp_path, created=False), anchor, "low"))
     assert len([finding for finding in _link_target_findings(_page(tmp_path, brief=brief), invented) if "invented email" in finding]) == 1
 
 
