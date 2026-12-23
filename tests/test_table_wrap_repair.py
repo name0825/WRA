@@ -148,6 +148,65 @@ def test_a_paragraph_in_a_cell_is_still_repaired_after_the_hangul_wrap_rules():
     assert _table_overflow(repaired, 390) <= 1
 
 
+_SHORT_TABLE = "<table><tr><th>Name</th><th>Role</th><th>Team</th></tr><tr><td>Kim</td><td>Lead</td><td>Core</td></tr></table>"
+
+
+def _cell_padding(html: str, width: int) -> str:
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(viewport={"width": width, "height": 800})
+        page.set_content(html)
+        result = page.evaluate("() => { const t = document.querySelector('table'); return `${Math.round(t.getBoundingClientRect().width)} ${getComputedStyle(t.querySelector('td')).paddingLeft}`; }")
+        browser.close()
+    return result
+
+
+def test_a_table_with_a_fixed_min_width_is_repaired():
+    html = _wrapped(_SHORT_TABLE, "auto").replace(".wrap {", "table { min-width: 600px; } .wrap {")
+
+    repaired, repairs = repair_wide_tables(html)
+
+    assert len(repairs) == 1 and "(min-width)" in repairs[0]
+    assert _table_overflow(repaired, 390) <= 1
+    assert "@media (max-width:767px)" in repaired
+    assert _cell_padding(repaired, 1280) == _cell_padding(html, 1280)
+
+
+def test_a_table_with_wide_padding_is_repaired_by_compact_cells():
+    html = _wrapped(_SHORT_TABLE, "hidden").replace(".wrap {", "td, th { padding-inline: 60px; } .wrap {")
+    assert _table_overflow(html, 390) > 1
+
+    repaired, repairs = repair_wide_tables(html)
+
+    assert len(repairs) == 1 and "(compact)" in repairs[0]
+    assert _table_overflow(repaired, 390) <= 1
+    assert _cell_padding(repaired, 1280) == _cell_padding(html, 1280)
+
+
+def test_content_that_cannot_fit_is_unchanged():
+    table = "<table><tr>" + "<td style=\"min-width:200px\"><div style=\"width:200px\">a</div></td>" * 4 + "</tr></table>"
+    html = _wrapped(table, "auto")
+
+    assert repair_wide_tables(html) == (html, [])
+
+
+def test_a_repair_that_spills_text_out_of_its_cell_is_rejected():
+    cells = f"<td>{'many short words in one line ' * 2}</td>" * 2
+    style = ".wrap { overflow-x: auto; } table { table-layout: fixed; width: 100%; min-width: 1000px; } td { white-space: nowrap; }"
+    html = _page(f'<div class="wrap"><table><tr>{cells}</tr></table></div>', style)
+
+    assert repair_wide_tables(html) == (html, [])
+
+
+def test_a_sizing_repair_that_splits_a_word_falls_through_to_compact_cells():
+    table = "<table><tr><th>Name</th><th>Role</th><th>Team</th></tr><tr><td>Seoyeon Lee</td><td>Postdoctoral Researcher</td><td>Robotics Laboratory</td></tr></table>"
+    style = ".wrap { overflow-x: auto; } table { min-width: 600px; } td, th { padding-inline: 40px; overflow-wrap: anywhere; }"
+
+    repaired, repairs = repair_wide_tables(_page(f'<div class="wrap">{table}</div>', style))
+
+    assert len(repairs) == 1 and "(compact)" in repairs[0]
+
+
 def test_second_run_is_idempotent():
     repaired, _ = repair_wide_tables(_wrapped(_EMAIL_TABLE, "auto"))
 

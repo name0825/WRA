@@ -7,6 +7,7 @@ from wra.browser.models import ClippedTable, ClippedTextElement
 from wra.core.models import FeatureModel, Image, Media
 from wra.browser.models import MobileMenuProbe
 from wra.validator.visual import find_menu_floor_defects
+from wra.validator.visual import find_hidden_column_floor_defects
 from wra.validator.visual import STUCK_REVEAL_PREFIX, find_clipped_table_defects, find_clipped_text_defects, find_refinable_browser_defects, find_stuck_reveal_defects
 from wra.validator.visual import EDGE_HUGGING_TEXT_PREFIX, HEADER_OVERLAP_PREFIX, IMAGES_DROPPED_PREFIX, IMAGES_MISSING_PREFIX, OCCLUDED_TEXT_PREFIX, OVERSIZED_HEADER_LOGO_PREFIX, OVERWIDE_CONTENT_PREFIX, RENDER_COLLAPSE_PREFIX, SPLIT_WORD_PREFIX, VERTICAL_GAP_PREFIX, WIDE_TEXT_WIDTH_PREFIX, find_split_word_defects, find_broken_image_markup, find_edge_hugging_text_defects, find_exposed_markup, find_header_overlap_defects, find_missing_content_images, find_occluded_text_defects, find_oversized_header_logo_defects, find_overflow_defects, find_overwide_content_defects, find_render_collapse_defects, find_vertical_gap_defects, find_visual_defects, find_wide_text_width_defects, _is_unstyled
 
@@ -773,6 +774,45 @@ def test_a_clipped_table_flows_through_find_visual_defects() -> None:
     findings = find_visual_defects("<style>body{color:red}</style>", _features([]), _table_result("hidden"))
 
     assert sum(finding.startswith("Clipped table:") for finding in findings) == 1
+
+
+def _hidden_column_result(columns: int, overflow_x: str = "auto") -> BrowserEvaluationResult:
+    table = ClippedTable(selector="table.x", container="div.y", overflow_x=overflow_x, table_width=600, container_width=342, columns=columns, hidden_columns=["Role", "Email"])
+    return BrowserEvaluationResult(enabled=True, viewports=[BrowserViewportResult(name="mobile", width=390, height=844, viewport_width=390, scroll_width=390, clipped_tables=[table])])
+
+
+def test_a_hidden_column_floor_finding_names_the_table_and_columns() -> None:
+    findings = find_hidden_column_floor_defects(_hidden_column_result(3))
+
+    assert len(findings) == 1
+    assert findings[0].startswith("Hidden table column: mobile 390px: table.x (3 columns, 600px wide) shows only 342px inside div.y, so 'Role', 'Email' are cut off. ")
+    assert "data-label" in findings[0]
+
+
+def test_a_wide_table_of_five_columns_is_only_an_advisory() -> None:
+    result = _hidden_column_result(5)
+
+    assert find_hidden_column_floor_defects(result) == []
+    assert [finding.split(":")[0] for finding in find_refinable_browser_defects(result)] == ["Scrollable table"]
+
+
+def test_no_tables_or_no_browser_is_no_hidden_column_finding() -> None:
+    assert find_hidden_column_floor_defects(_table_result(None)) == []
+    assert find_hidden_column_floor_defects(BrowserEvaluationResult(enabled=False)) == []
+    assert find_hidden_column_floor_defects(None) == []
+
+
+@pytest.mark.parametrize("overflow_x", ["auto", "hidden"])
+def test_a_small_table_with_hidden_columns_is_reported_once_to_the_refiner(overflow_x: str) -> None:
+    findings = find_refinable_browser_defects(_hidden_column_result(3, overflow_x))
+
+    assert [finding.split(":")[0] for finding in findings] == ["Hidden table column"]
+
+
+def test_old_saved_tables_without_column_fields_still_load() -> None:
+    table = ClippedTable.model_validate({"selector": "table", "container": "div", "overflow_x": "auto", "table_width": 424, "container_width": 366})
+
+    assert (table.columns, table.hidden_columns) == (0, [])
 
 
 def _clipped_text_result(*elements: ClippedTextElement) -> BrowserEvaluationResult:

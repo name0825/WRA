@@ -3,7 +3,7 @@ import re
 from html.parser import HTMLParser
 from urllib.parse import unquote
 
-from wra.browser.models import BrowserEvaluationResult, MobileMenuProbe
+from wra.browser.models import BrowserEvaluationResult, ClippedTable, MobileMenuProbe
 from wra.core.models import FeatureModel
 from wra.validator.syntax import find_css_truncation
 
@@ -19,6 +19,9 @@ OVERFLOW_PREFIX = "Horizontal overflow:"
 CLIPPED_TABLE_PREFIX = "Clipped table:"
 CLIPPED_TEXT_PREFIX = "Clipped text:"
 SCROLLABLE_TABLE_PREFIX = "Scrollable table:"
+HIDDEN_COLUMN_PREFIX = "Hidden table column:"
+_SMALL_TABLE_MAX_COLUMNS = 4
+_HIDDEN_COLUMN_FIX = "A table this small must show every column without sideways scrolling: on narrow screens remove the table's fixed `min-width` and any `white-space:nowrap`, and reduce the cell padding. If it still does not fit, stack each row into a block (`thead` visually hidden, `tr` and `td` as `display:block`) and label each value with its column name, e.g. `td::before{content:attr(data-label)}`."
 STUCK_REVEAL_PREFIX = "Invisible content:"
 RENDER_COLLAPSE_PREFIX = "Render collapse:"
 SPLIT_WORD_PREFIX = "Split word:"
@@ -275,7 +278,24 @@ def find_clipped_table_defects(browser_result: BrowserEvaluationResult | None) -
             lines.append(f"{viewport.name} {viewport.width}px: {table.selector} is {table.table_width}px wide but {table.container} (overflow-x: {table.overflow_x}) shows {table.container_width}px, so columns past the edge are unreachable")
     if not lines:
         return []
-    return [f"{CLIPPED_TABLE_PREFIX} " + "; ".join(lines) + "; let long unbreakable tokens (emails/URLs) in table cells break with `overflow-wrap:anywhere` (and `min-width:0`), or make the wrapper `overflow-x:auto`"]
+    return [f"{CLIPPED_TABLE_PREFIX} " + "; ".join(lines) + "; let long unbreakable tokens (emails/URLs) in table cells break with `overflow-wrap:anywhere` (and `min-width:0`), or, only for a table of five or more columns, make the wrapper `overflow-x:auto`"]
+
+
+def _has_hidden_small_table_column(table: ClippedTable) -> bool:
+    return bool(table.hidden_columns) and 0 < table.columns <= _SMALL_TABLE_MAX_COLUMNS
+
+
+def find_hidden_column_floor_defects(browser_result: BrowserEvaluationResult | None) -> list[str]:
+    if browser_result is None or not browser_result.enabled:
+        return []
+    lines = []
+    for viewport in browser_result.viewports:
+        for table in [entry for entry in viewport.clipped_tables if _has_hidden_small_table_column(entry)][:3]:
+            names = ", ".join(f"'{name}'" for name in table.hidden_columns)
+            lines.append(f"{viewport.name} {viewport.width}px: {table.selector} ({table.columns} columns, {table.table_width}px wide) shows only {table.container_width}px inside {table.container}, so {names} are cut off")
+    if not lines:
+        return []
+    return [f"{HIDDEN_COLUMN_PREFIX} " + "; ".join(lines) + f". {_HIDDEN_COLUMN_FIX}"]
 
 
 def find_clipped_text_defects(browser_result: BrowserEvaluationResult | None) -> list[str]:
@@ -554,9 +574,10 @@ def find_refinable_browser_defects(browser_result: BrowserEvaluationResult | Non
         if hidden >= _JS_OFF_HIDDEN_MIN_CHARS and hidden / max(total, 1) >= _JS_OFF_HIDDEN_MIN_RATIO:
             examples = ", ".join(craft.js_off_hidden_selectors)
             findings.append(f"{JS_DISABLED_CONTENT_PREFIX} with JavaScript disabled {hidden} of {total} visible-text characters stay at opacity 0/hidden (e.g. {examples}); make content visible by default, reveal with a `.js` class or `@media (scripting:enabled)`/`<noscript>` fallback")
+    findings.extend(find_hidden_column_floor_defects(browser_result))
     lines = []
     for viewport in browser_result.viewports:
-        for table in [entry for entry in viewport.clipped_tables if entry.overflow_x in ("auto", "scroll")][:3]:
+        for table in [entry for entry in viewport.clipped_tables if entry.overflow_x in ("auto", "scroll") and not _has_hidden_small_table_column(entry)][:3]:
             lines.append(f"{viewport.name} {viewport.width}px: {table.selector} ({table.table_width}px) scrolls sideways inside {table.container} ({table.container_width}px)")
     if lines:
         findings.append(f"{SCROLLABLE_TABLE_PREFIX} " + "; ".join(lines) + "; if the cells hold long emails/URLs add `overflow-wrap:anywhere` so the table fits without scrolling")

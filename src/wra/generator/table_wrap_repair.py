@@ -62,10 +62,30 @@ _MEASURE_SCRIPT = r"""(selector) => {
   const hasContainer = node && node !== document.body && node !== document.documentElement;
   const tableWidth = Math.round(table.getBoundingClientRect().width);
   let squeezed = 0;
+  let splitWords = 0;
+  const spilled = new Set();
+  const LONG_TOKEN = /\S{16,}|@|:\/\//;
   const walker = document.createTreeWalker(table, NodeFilter.SHOW_TEXT);
   let text;
   while ((text = walker.nextNode())) {
     const content = text.textContent.trim();
+    const cell = content && text.parentElement.closest('td, th');
+    if (cell) {
+      const textRange = document.createRange();
+      textRange.selectNodeContents(text);
+      const right = cell.getBoundingClientRect().right + 1;
+      if (Array.from(textRange.getClientRects()).some(r => r.width > 0 && r.right > right)) spilled.add(cell);
+      for (const token of text.textContent.matchAll(/\S+/g)) {
+        if (LONG_TOKEN.test(token[0])) continue;
+        for (const word of token[0].matchAll(/[A-Za-z]{3,}/g)) {
+          const start = token.index + word.index;
+          textRange.setStart(text, start);
+          textRange.setEnd(text, start + word[0].length);
+          const tops = Array.from(textRange.getClientRects()).filter(r => r.width > 0).map(r => Math.round(r.top));
+          if (new Set(tops).size > 1) splitWords++;
+        }
+      }
+    }
     if (content.length < 3) continue;
     const parent = text.parentElement;
     if (!parent || ['script', 'style'].includes(parent.tagName.toLowerCase())) continue;
@@ -80,6 +100,8 @@ _MEASURE_SCRIPT = r"""(selector) => {
     tableWidth,
     overflow: hasContainer ? tableWidth - node.clientWidth : 0,
     squeezed,
+    spilled: spilled.size,
+    splitWords,
     scrollWidth: document.documentElement.scrollWidth,
   };
 }"""
@@ -191,37 +213,48 @@ def _verified(before: dict[int, dict], after: dict[int, dict] | None) -> bool:
                 return False
         elif trial["overflow"] > base["overflow"]:
             return False
-        if trial["scrollWidth"] > base["scrollWidth"] or trial["squeezed"] > base["squeezed"]:
+        if trial["scrollWidth"] > base["scrollWidth"] or trial["squeezed"] > base["squeezed"] or trial["spilled"] > base["spilled"]:
             return False
     return any(base["overflow"] > 1 for base in before.values())
 
 
-def _options(selector: str, cells: list[str]) -> list[tuple[str, str | None, bool]]:
+def _options(selector: str, cells: list[str]) -> list[tuple[str, str | None, bool, bool]]:
+    min_width = f"{selector}{{min-width:0!important}}"
+    compact = f"{min_width}{selector} :is(td,th){{padding-inline:.5rem!important}}"
     options = []
     if cells:
+        options.append(("wbr breaks", None, True, False))
+    options.append(("min-width", min_width, False, True))
+    options.append(("compact", compact, False, True))
+    if cells:
         cell_css = f"{','.join(cells)}{{overflow-wrap:anywhere;word-break:normal}}"
-        options.append(("wbr breaks", None, True))
-        options.append(("wbr + long-token cells", cell_css, True))
-        options.append(("long-token cells", cell_css, False))
-    options.append(("whole table", f"{selector} :is(td,th){{overflow-wrap:anywhere}}", False))
+        options.append(("compact + wbr", compact, True, True))
+        options.append(("wbr + long-token cells", cell_css, True, False))
+        options.append(("long-token cells", cell_css, False, False))
+    options.append(("whole table", f"{selector} :is(td,th){{overflow-wrap:anywhere}}", False, False))
     return options
 
 
 def repair_wide_tables(html: str, asset_root: str | Path | None = None) -> tuple[str, list[str]]:
-    """Let long unbroken text wrap in tables wider than their clipping container on mobile.
+    """Fit tables wider than their clipping container on mobile, by wrapping or tighter sizing.
 
     Finds, at each mobile viewport width, tables wider than their nearest
     ancestor with a non-visible overflow-x (the clipped or scrollable tables
-    the evaluator flags), and tries scoped `overflow-wrap:anywhere` CSS inside
-    a max-width media query. Options, in order: `<wbr>` inserted after `@`, `.`,
+    the evaluator flags), and tries scoped CSS inside a max-width media query.
+    Options, in order: `<wbr>` inserted after `@`, `.`,
     `/` and `://` in the long unbroken tokens (email, URL, 16+ characters) of
-    the cells holding them, so breaks fall at natural boundaries (kept only if
-    the overflow is gone at every mobile width); the same
+    the cells holding them, so breaks fall at natural boundaries; `min-width:0`
+    on the table; that plus .5rem inline cell padding; that plus the `<wbr>`
+    breaks (these four are kept only if the overflow is gone at every mobile
+    width, and the sizing ones apply only up to the next viewport above the
+    widest overflowing one); the same
     `<wbr>` plus `overflow-wrap:anywhere` on those cells; `overflow-wrap:anywhere`
     alone on those cells; then on every cell of the table. An option is kept
     only if re-rendering shows the table's overflow strictly smaller where it
-    overflowed and no larger anywhere, the page scroll width no larger, and no
-    more cells squeezed to a few characters per line. Returns the input
+    overflowed and no larger anywhere, the page scroll width no larger, no
+    more cells squeezed to a few characters per line and no more cells whose
+    text spills past them. The sizing options also need no spill where the
+    table overflowed and no more Latin words split across lines. Returns the input
     unchanged if nothing verified or Playwright is unavailable.
     """
     try:
@@ -242,14 +275,21 @@ def repair_wide_tables(html: str, asset_root: str | Path | None = None) -> tuple
                     before = _measure(page, current, selector, load)
                     if before is None:
                         continue
-                    for label, css, breaks in _options(selector, found["cells"]):
+                    widest = max((width for width in before if before[width]["overflow"] > 1), default=0)
+                    sizing_max = next(width for width in _VIEWPORTS if width > widest) - 1
+                    for label, css, breaks, sizing in _options(selector, found["cells"]):
                         trial = _insert_breaks(current, found["table"], found["indexes"]) if breaks else current
                         if breaks and trial == current:
                             continue
                         if css:
-                            trial = _inject_style(trial, f"@media (max-width:{_MOBILE_MAX}px){{{css}}}", "table-wrap")
+                            trial = _inject_style(trial, f"@media (max-width:{sizing_max if sizing else _MOBILE_MAX}px){{{css}}}", "table-wrap")
                         after = _measure(page, trial, selector, load)
-                        if _verified(before, after) and (css or all(snapshot["overflow"] <= 1 for snapshot in after.values())):
+                        if (
+                            _verified(before, after)
+                            and ((css and not sizing) or all(snapshot["overflow"] <= 1 for snapshot in after.values()))
+                            and not (sizing and any(after[width]["spilled"] for width in before if before[width]["overflow"] > 1))
+                            and not (sizing and any(after[width]["splitWords"] > before[width]["splitWords"] for width in before))
+                        ):
                             widths = ", ".join(
                                 f"{before[width]['tableWidth']}->{after[width]['tableWidth']} @{width}"
                                 for width in before

@@ -51,6 +51,8 @@ class ClippedTable(BaseModel):
     overflow_x: str
     table_width: int
     container_width: int
+    columns: int = 0
+    hidden_columns: list[str] = Field(default_factory=list)
 
 
 class ClippedTextElement(BaseModel):

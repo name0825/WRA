@@ -1186,6 +1186,18 @@ def test_a_source_page_fails_the_floor_on_defects_the_redesign_introduced() -> N
     assert collect_floor_violations(page, page.html, "low", clipped)
 
 
+@pytest.mark.parametrize("created", [True, False])
+def test_a_small_table_with_a_hidden_column_fails_the_floor(created: bool) -> None:
+    from wra.browser.models import ClippedTable
+    from wra.core.iteration import collect_floor_violations
+
+    page = replace(_state().page, html="<html><body><p>Body</p></body></html>", created=created)
+    table = ClippedTable(selector="table.x", container="div.y", overflow_x="auto", table_width=600, container_width=342, columns=3, hidden_columns=["Email"])
+    hidden = BrowserEvaluationResult(enabled=True, viewports=[BrowserViewportResult(name="mobile", width=390, height=844, clipped_tables=[table])])
+
+    assert any(item.startswith("Hidden table column:") for item in collect_floor_violations(page, page.html, "low", hidden))
+
+
 def test_a_source_page_does_not_fail_the_floor_on_what_it_inherited_or_cannot_judge() -> None:
     from wra.core.iteration import collect_floor_violations
 

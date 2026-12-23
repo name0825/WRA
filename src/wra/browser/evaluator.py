@@ -209,24 +209,80 @@ CLIPPED_TABLES_SCRIPT = """() => {
     if (el.classList.length) return `${tag}.${Array.from(el.classList).slice(0, 2).join('.')}`;
     return tag;
   }
+  function visibleRight(table, cell) {
+    const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+    let furthest = -Infinity;
+    for (let item = walker.nextNode(); item; item = walker.nextNode()) {
+      const isText = item.nodeType === Node.TEXT_NODE;
+      const el = isText ? item.parentElement : item;
+      if (isText ? !item.nodeValue.trim() : !item.matches('img, svg, input, button, select')) continue;
+      if (el.closest('table') !== table || getComputedStyle(el).visibility === 'hidden') continue;
+      let limit = Infinity;
+      for (let box = el; box && box !== cell.parentElement; box = box.parentElement) {
+        const style = getComputedStyle(box);
+        if (style.overflowX === 'visible' || style.display === 'inline') continue;
+        const rect = box.getBoundingClientRect();
+        if ((rect.width <= 1 || rect.height <= 1) && (style.overflowX === 'hidden' || style.overflowX === 'clip')) limit = -Infinity;
+        else if (box !== item) limit = Math.min(limit, rect.left + box.clientLeft + box.clientWidth);
+      }
+      let rects = [el.getBoundingClientRect()];
+      if (isText) {
+        const range = document.createRange();
+        range.selectNodeContents(item);
+        rects = Array.from(range.getClientRects());
+      }
+      for (const rect of rects) {
+        if (rect.width > 0 && rect.height > 0) furthest = Math.max(furthest, Math.min(rect.right, limit));
+      }
+    }
+    return furthest;
+  }
   const out = [];
   for (const table of document.querySelectorAll('table')) {
     if (table.getClientRects().length === 0) continue;
     const tableStyle = getComputedStyle(table);
     if (tableStyle.visibility === 'hidden' || tableStyle.display === 'none') continue;
-    if (tableStyle.overflowX !== 'visible') continue;
+    const selfScrolling = tableStyle.overflowX === 'auto' || tableStyle.overflowX === 'scroll';
+    if (tableStyle.overflowX !== 'visible' && !selfScrolling) continue;
     if (table.closest('details:not([open])')) continue;
     if (table.checkVisibility && !table.checkVisibility({ contentVisibilityAuto: true, visibilityProperty: true })) continue;
-    let node = table.parentElement;
+    let node = selfScrolling ? table : table.parentElement;
     while (node && node !== document.body && node !== document.documentElement) {
       if (getComputedStyle(node).overflowX !== 'visible') break;
       node = node.parentElement;
     }
     if (!node || node === document.body || node === document.documentElement) continue;
     if (node.clientHeight === 0) continue;
-    const tableWidth = Math.round(table.getBoundingClientRect().width);
+    const tableWidth = selfScrolling ? table.scrollWidth : Math.round(table.getBoundingClientRect().width);
     if (tableWidth > node.clientWidth + 1) {
-      out.push({ selector: selectorFor(table), container: selectorFor(node), overflow_x: getComputedStyle(node).overflowX, table_width: tableWidth, container_width: node.clientWidth });
+      const rows = Array.from(table.rows);
+      const occupied = new Set();
+      const placed = [];
+      rows.forEach((row, r) => {
+        let index = 0;
+        for (const cell of row.cells) {
+          while (occupied.has(`${r},${index}`)) index++;
+          const left = row.parentElement.rows.length - row.sectionRowIndex;
+          const height = Math.min(cell.rowSpan || left, left);
+          for (let down = 0; down < height; down++) {
+            for (let across = 0; across < cell.colSpan; across++) occupied.add(`${r + down},${index + across}`);
+          }
+          placed.push({ cell, index });
+          index += cell.colSpan;
+        }
+      });
+      const columns = placed.reduce((most, { cell, index }) => Math.max(most, index + cell.colSpan), 0);
+      const edge = node.getBoundingClientRect().left + node.clientLeft + node.clientWidth;
+      const hidden = new Set();
+      for (const { cell, index } of placed) {
+        if (visibleRight(table, cell) > edge + 8) hidden.add(index);
+      }
+      const hiddenColumns = Array.from(hidden).sort((a, b) => a - b).map((column) => {
+        const header = placed.find(({ cell, index }) => index === column && cell.colSpan === 1);
+        const name = header ? header.cell.textContent.replace(/\\s+/g, ' ').trim().slice(0, 30) : '';
+        return name || `column ${column + 1}`;
+      });
+      out.push({ selector: selectorFor(table), container: selectorFor(node), overflow_x: getComputedStyle(node).overflowX, table_width: tableWidth, container_width: node.clientWidth, columns, hidden_columns: hiddenColumns });
     }
   }
   return out.slice(0, 10);

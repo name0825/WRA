@@ -1117,11 +1117,69 @@ def test_a_clipped_table_is_not_checked_at_desktop_width(run_dir: Path) -> None:
     assert result.viewports[0].clipped_tables == []
 
 
-def test_a_table_that_is_its_own_scroller_under_a_hidden_wrapper_is_not_reported(run_dir: Path) -> None:
+def test_a_table_that_is_its_own_scroller_is_reported_with_itself_as_container(run_dir: Path) -> None:
     page = _table_page("overflow-x:hidden", cell="x" * 300, table_style="display:block;overflow-x:auto;max-width:100%")
     result = _evaluate_mobile(page, run_dir, run_dir / ".browser_tmp", asset_root=run_dir)
+    tables = result.viewports[0].clipped_tables
 
-    assert result.viewports[0].clipped_tables == []
+    assert [(table.selector, table.container, table.overflow_x) for table in tables] == [("table.plan", "table.plan", "auto")]
+    assert tables[0].table_width > tables[0].container_width
+
+
+def _columns_page(widths: list[int], table_style: str = "min-width:600px", padding: str = "0") -> str:
+    head = "".join(f'<th style="width:{width}px;padding:{padding};text-align:left">H{index}</th>' for index, width in enumerate(widths, 1))
+    body = "".join(f'<td style="padding:{padding}">v{index}</td>' for index in range(1, len(widths) + 1))
+    return f'<html><body style="margin:0"><div class="wrap" style="overflow-x:auto"><table class="plan" style="border-collapse:collapse;table-layout:fixed;{table_style}"><tr>{head}</tr><tr>{body}</tr></table></div></body></html>'
+
+
+def _reported_tables(page: str, run_dir: Path):
+    return _evaluate_mobile(page, run_dir, run_dir / ".browser_tmp", asset_root=run_dir).viewports[0].clipped_tables
+
+
+def test_a_hidden_column_is_named(run_dir: Path) -> None:
+    tables = _reported_tables(_columns_page([200, 200, 200], table_style="width:600px;min-width:600px"), run_dir)
+
+    assert (tables[0].columns, tables[0].hidden_columns) == (3, ["H3"])
+
+
+def test_a_small_table_that_fits_has_no_hidden_column(run_dir: Path) -> None:
+    assert _reported_tables(_columns_page([100, 100, 100], table_style="width:300px"), run_dir) == []
+
+
+def test_padding_past_the_edge_hides_no_column(run_dir: Path) -> None:
+    page = '<html><body style="margin:0"><div style="overflow-x:auto"><table style="border-collapse:collapse"><tr><td style="padding:0">a</td><td style="padding:0 500px 0 0">b</td></tr></table></div></body></html>'
+    tables = _reported_tables(page, run_dir)
+
+    assert (len(tables), tables[0].columns, tables[0].hidden_columns) == (1, 2, [])
+
+
+@pytest.mark.parametrize("last", [
+    "Yr",
+    "<div>Yr</div>",
+    'Yr<span style="position:absolute;width:1px;height:1px;overflow:hidden;white-space:nowrap">a long label for screen readers only</span>',
+    '<div style="width:40px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis">Yr and a very long trailing remark that is cut</div>',
+])
+def test_only_visible_cell_content_makes_a_column_hidden(last: str, run_dir: Path) -> None:
+    page = _columns_page([140, 140, 140], table_style="width:420px;min-width:420px").replace("v3</td>", f"{last}</td>").replace(">H3</th>", ">Y</th>")
+    tables = _reported_tables(page, run_dir)
+
+    assert (len(tables), tables[0].hidden_columns) == (1, [])
+
+
+def test_hidden_column_names_follow_rowspan_and_skip_a_spanning_title_row(run_dir: Path) -> None:
+    cols = '<col style="width:200px">' * 3
+    rows = '<tr><th colspan="3">Title</th></tr><tr><th rowspan="2">Name</th><th>Role</th><th>Email</th></tr><tr><td>Lead</td><td>a@b.co</td></tr>'
+    page = f'<html><body style="margin:0"><div style="overflow-x:auto"><table style="table-layout:fixed;width:600px;border-collapse:collapse"><colgroup>{cols}</colgroup>{rows}</table></div></body></html>'
+    tables = _reported_tables(page, run_dir)
+
+    assert (tables[0].columns, tables[0].hidden_columns) == (3, ["Email"])
+
+
+def test_a_six_column_table_reports_its_column_count_and_hidden_columns(run_dir: Path) -> None:
+    tables = _reported_tables(_columns_page([100] * 6, table_style="width:600px"), run_dir)
+
+    assert tables[0].columns == 6
+    assert tables[0].hidden_columns == ["H5", "H6"]
 
 
 def test_a_table_inside_a_closed_details_is_not_reported(run_dir: Path) -> None:
