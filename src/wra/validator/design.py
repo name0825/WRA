@@ -4,8 +4,11 @@ import re
 
 from pydantic import BaseModel
 
+from wra.browser.contrast import contrast_ratio, parse_css_color
 from wra.core.models import ContentFreedom, FeatureModel, FrameworkConfig, coverage_is_enforced
 from wra.designer.schema import DesignSpec
+from wra.generator.theme_tokens import _color_value, _spec_value
+from wra.validator.craft import _colors_in
 
 logger = logging.getLogger(__name__)
 
@@ -287,8 +290,36 @@ def _validate_content_coverage(spec: DesignSpec, features: FeatureModel, errors:
         if not any(_source_covers_collection(source, path) for source in sources):
             errors.append(f"missing content coverage: {path}")
 
+_MIN_TEXT_CONTRAST = 3.0
+UNREADABLE_TEXT_PREFIX = "unreadable color_system: "
 
-def validate_design_spec(spec: DesignSpec, features: FeatureModel, frameworks: FrameworkConfig, content_freedom: ContentFreedom = "low", allow_forms: bool = True) -> DesignValidationResult:
+
+def _opaque_rgb(value: str) -> tuple[float, float, float] | None:
+    literal = _color_value(value).lower()
+    if literal.startswith("#"):
+        digits = literal[1:]
+        if (len(digits) == 4 and digits[3] != "f") or (len(digits) == 8 and digits[6:] != "ff"):
+            return None
+    else:
+        arguments = [part for part in re.split(r"[\s,/]+", literal.partition("(")[2].rstrip(")")) if part]
+        if len(arguments) == 4 and arguments[3] not in ("1", "1.0", "100%"):
+            return None
+    parsed = parse_css_color(literal)
+    if parsed is None:
+        converted = _colors_in(literal)
+        if not converted:
+            return None
+        parsed = parse_css_color("rgb({},{},{})".format(*bytes.fromhex(converted[0][1:])))
+    return parsed[:3] if parsed else None
+
+
+def color_contrast(spec: DesignSpec, foreground: str, background: str) -> float | None:
+    """Contrast between two `color_system` roles; None when either colour is unknown or translucent."""
+    colors = [_opaque_rgb(_spec_value(spec, "color_system", role)) for role in (foreground, background)]
+    return None if None in colors else contrast_ratio(*colors)
+
+
+def validate_design_spec(spec: DesignSpec, features: FeatureModel, frameworks: FrameworkConfig, content_freedom: ContentFreedom = "low", allow_forms: bool = True, check_contrast: bool = True) -> DesignValidationResult:
     logger.debug("DesignSpec validation started: sections=%d", len(spec.sections))
     errors: list[str] = []
 
@@ -325,6 +356,14 @@ def validate_design_spec(spec: DesignSpec, features: FeatureModel, frameworks: F
     for breakpoint in spec.responsive.breakpoints:
         if not breakpoint.width.strip():
             errors.append(f"empty breakpoint width: {breakpoint.name}")
+
+    ratio = color_contrast(spec, "text", "background") if check_contrast else None
+    if ratio is not None and ratio < _MIN_TEXT_CONTRAST:
+        errors.append(
+            f"{UNREADABLE_TEXT_PREFIX}color_system.text {spec.design.color_system.text} on color_system.background "
+            f"{spec.design.color_system.background} has a contrast ratio of {ratio:.2f} (minimum {_MIN_TEXT_CONTRAST}); "
+            "make text readable on background"
+        )
 
     _validate_frameworks(spec, frameworks, errors)
     if coverage_is_enforced(content_freedom):

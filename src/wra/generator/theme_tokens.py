@@ -50,6 +50,9 @@ _HEAD_CLOSE_RE = re.compile(r"</head\s*>", re.IGNORECASE)
 _HEAD_OPEN_RE = re.compile(r"<head\b[^>]*>", re.IGNORECASE)
 _BLANKED_RE = re.compile(r"<script\b.*?</script\s*>|<!--.*?-->", re.IGNORECASE | re.DOTALL)
 _AUTHOR_STYLE_RE = re.compile(r"""<style\b|<link\b(?=[^>]*\brel\s*=\s*["']?stylesheet)(?![^>]*\bhref\s*=\s*["']?(?:https?:)?//)""", re.IGNORECASE)
+_STYLE_ELEMENT_RE = re.compile(r"<!--.*?-->|<script\b.*?</script\s*>|(?P<open><style\b[^>]*>)(?P<css>.*?)</style\s*>", re.IGNORECASE | re.DOTALL)
+_CSS_OPAQUE_RE = re.compile(r"""/\*.*?(?:\*/|$)|"(?:\\.|[^"\\\n])*"?|'(?:\\.|[^'\\\n])*'?|\\.|(?<=url\()(?!\s*["'])[^)]*""", re.IGNORECASE | re.DOTALL)
+_SELF_REFERENCE_RE = re.compile(r"\s*(--[^\s:]+)\s*:\s*(?i:var)\(\s*\1\s*(?=[,)])(.*?)\)\s*(?:!\s*(?i:important)\s*)?", re.DOTALL)
 
 
 def _spec_value(design_spec: DesignSpec, group: str, field: str) -> str:
@@ -190,6 +193,59 @@ def _skeleton_css(design_spec: DesignSpec) -> str:
         "h1,h2,h3,h4,h5,h6{font-family:var(--font-heading)}\n"
         "a{color:var(--color-primary)}"
     )
+
+
+def _closes_at_end(fallback: str) -> bool:
+    depth = 0
+    for char in fallback:
+        depth += {"(": 1, ")": -1}.get(char, 0)
+        if depth < 0:
+            return False
+    return depth == 0
+
+
+def _self_references(css: str) -> list[tuple[int, int, str]]:
+    """Spans of `--x: var(--x)` declarations outside `@theme`, with the property name."""
+    masked = _CSS_OPAQUE_RE.sub(lambda match: (" " if match.group(0).startswith("/*") else "_") * len(match.group(0)), css)
+    spans = []
+    theme_blocks: list[bool] = []
+    start = parens = 0
+    for index, char in enumerate(masked + "}"):
+        if char == "(":
+            parens += 1
+        elif char == ")":
+            parens = max(parens - 1, 0)
+        if char not in "{};" or (char == ";" and parens):
+            continue
+        segment = masked[start:index]
+        if char == "{":
+            theme_blocks.append(segment.strip().lower().startswith("@theme") or any(theme_blocks[-1:]))
+        else:
+            match = _SELF_REFERENCE_RE.fullmatch(segment)
+            if match and theme_blocks and not theme_blocks[-1] and _closes_at_end(match.group(2)):
+                end = index + 1 if char == ";" and index < len(css) else start + len(segment.rstrip())
+                spans.append((start + match.start(1), end, match.group(1)))
+            if char == "}" and theme_blocks:
+                theme_blocks.pop()
+        start, parens = index + 1, 0
+    return spans
+
+
+def drop_self_referencing_tokens(html: str) -> tuple[str, list[str]]:
+    """Delete author declarations such as `--x: var(--x)`, which are cycles.
+
+    A cycle makes the property invalid, hiding the injected token. `@theme`
+    blocks are left alone: Tailwind builds utilities from them.
+    """
+    removals = []
+    for element in _STYLE_ELEMENT_RE.finditer(html):
+        if element.group("css") is None or "data-wra-repair" in element.group("open").lower():
+            continue
+        offset = element.start("css")
+        removals += [(offset + start, offset + end, name) for start, end, name in _self_references(element.group("css"))]
+    for start, end, _ in reversed(removals):
+        html = html[:start] + html[end:]
+    return html, [f"removed self-referencing {name}" for _, _, name in removals]
 
 
 def ensure_theme_skeleton(html: str, design_spec: DesignSpec) -> tuple[str, list[str]]:

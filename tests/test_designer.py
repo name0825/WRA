@@ -868,3 +868,58 @@ def test_records_group_lines_stop_at_the_total_path_cap():
     assert sum(line.count(".fields.") for line in lines) == 300
     assert lines[-1] == "…"
     assert len(lines) == 26
+
+
+def _colored_spec(background, text, surface="#ffffff", source="content.text") -> str:
+    data = make_design_spec()
+    data["design"]["color_system"].update(background=background, text=text, surface=surface)
+    data["sections"][0]["components"][0]["content_source"] = source
+    return json.dumps(data)
+
+
+@pytest.mark.parametrize(("background", "text", "valid"), [
+    ("#0f172a", "#0f172a", False),
+    ("#0f172a (deep navy)", "rgb(15, 23, 42)", False),
+    ("#ffffff (paper)", "hsl(0, 0%, 10%)", True),
+    ("warm paper", "warm paper", True),
+    ("#0f172a", "rgba(15, 23, 42, 0.5)", True),
+    ("#0f172a", "#0f172a80", True),
+])
+def test_text_must_be_readable_on_background(background, text, valid):
+    spec = DesignPlanner._parse_response(_colored_spec(background, text))
+
+    result = validate_design_spec(spec, FeatureModel(content={"text": ["x"]}), FrameworkConfig())
+
+    assert result.valid is valid, result.errors
+
+
+@pytest.mark.parametrize(("surface", "expected"), [("#ffffff", ("#ffffff", "#0f172a")), ("#111827", ("#0f172a", "#ffffff"))])
+@pytest.mark.parametrize("source", ["content.paragraphs", "content.paragraphs[25]"])
+def test_unreadable_colors_are_coerced_when_retries_run_out(surface, expected, source):
+    response = _colored_spec("#0f172a", "#0f172a", surface, source)
+    client = FakeLLMClient([response, response])
+    planner = DesignPlanner(client, "designer-model", recovery_policy=RecoveryPolicy(max_retries=1))
+
+    spec = planner.plan(FeatureModel(content={"paragraphs": ["p"]}))
+
+    assert (spec.design.color_system.background, spec.design.color_system.text) == expected
+    assert len(client.calls) == 2
+
+
+def test_unreadable_colors_are_coerced_when_the_last_attempt_fails_to_parse():
+    client = FakeLLMClient([_colored_spec("#000", "#000"), "not json"])
+    planner = DesignPlanner(client, "designer-model", recovery_policy=RecoveryPolicy(max_retries=1))
+
+    spec = planner.plan(FeatureModel(content={"text": ["x"]}))
+
+    assert spec.design.color_system.background == "#ffffff"
+
+
+def test_a_palette_fixed_by_the_brief_is_not_rejected():
+    client = FakeLLMClient([_colored_spec("#000", "#000")])
+    planner = DesignPlanner(client, "designer-model", recovery_policy=RecoveryPolicy(max_retries=1))
+
+    spec = planner.plan(FeatureModel(content={"text": ["x"]}), {"user_design": {"palette": {"background": "#000", "text": "#000"}}})
+
+    assert spec.design.color_system.text == "#000"
+    assert len(client.calls) == 1

@@ -6,7 +6,7 @@ from test_generator import FakeLLMClient, make_spec
 
 from wra.core.models import FeatureModel, Framework, FrameworkConfig
 from wra.generator.generator import HTMLGenerator
-from wra.generator.theme_tokens import DEFAULT_TOKENS, ensure_theme_skeleton, resolved_tokens
+from wra.generator.theme_tokens import DEFAULT_TOKENS, drop_self_referencing_tokens, ensure_theme_skeleton, resolved_tokens
 
 BARE = '<!DOCTYPE html><html lang="ko"><head><meta charset="UTF-8"><title>t</title><style>h1{margin:0}</style></head><body><main><h1>x</h1></main></body></html>'
 BOOTSTRAP = Framework(name="Bootstrap", cdn="https://cdn.example/bootstrap.min.css", tag="link")
@@ -168,3 +168,21 @@ def test_a_generated_bare_bootstrap_page_comes_out_themed(tmp_path: Path) -> Non
     assert html.count('id="wra-theme"') == 1
     assert "--bs-body-bg:var(--color-bg)" in html
     assert html.index("bootstrap.min.css") < html.index("wra-theme")
+
+
+def test_self_referencing_tokens_are_dropped():
+    page = "<style>/* --a: var(--a) */\n:root{--color-bg: var(--color-bg);--b:var( --b , var(--c)) !important;\n --d: var(--e); content: '--f: var(--f)'}</style><style>@media print{.x{--g:var(--g)}}.y{--h:var(--h)}</style>"
+    cleaned, repairs = drop_self_referencing_tokens(page)
+    assert cleaned == "<style>/* --a: var(--a) */\n:root{\n --d: var(--e); content: '--f: var(--f)'}</style><style>@media print{.x{}}.y{}</style>"
+    assert [repair.split()[-1] for repair in repairs] == ["--color-bg", "--b", "--g", "--h"]
+
+
+@pytest.mark.parametrize("page", [
+    "<style>@theme inline{--color-bg: var(--color-bg);}</style>",
+    "<style type=\"text/tailwindcss\">@theme{@keyframes k{to{--a:var(--a)}}}</style>",
+    "<style data-wra-repair=\"theme\">:root{--a: var(--a)}</style>",
+    "<style>:root{--a: var(--b);--b: var(--a);--c: var(--c) var(--d);--e: var(--e-x)}</style>",
+    "<!-- <style>:root{--a: var(--a)}</style> --><p>--a: var(--a)</p>",
+])
+def test_other_declarations_are_left_alone(page):
+    assert drop_self_referencing_tokens(page) == (page, [])

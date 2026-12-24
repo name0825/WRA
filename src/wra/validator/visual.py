@@ -560,13 +560,14 @@ def find_refinable_browser_defects(browser_result: BrowserEvaluationResult | Non
         elif not menu.opened:
             problem = f"tapping `{menu.toggle}` does not show the navigation links at {menu.width}px ({menu.reason})"
         elif menu.closed is False:
-            problem = f"tapping `{menu.toggle}` again does not hide the navigation links at {menu.width}px ({menu.reason})"
+            findings.append(_stuck_menu_finding(menu))
+            problem = None
         elif menu.keyboard_opened is False:
             problem = f"`{menu.toggle}` does not open the navigation with the Enter key ({menu.reason})"
         else:
             problem = None
         if problem is not None:
-            findings.append(f"{MOBILE_MENU_PREFIX} {problem}. Make the toggle show/hide the nav (position the menu relative to the header, toggle display/visibility, keep aria-expanded in sync), and make it work with Enter.")
+            findings.append(_toggle_finding(problem))
         findings.extend(_menu_use_defects(menu))
     craft = browser_result.craft
     if craft is not None:
@@ -584,8 +585,20 @@ def find_refinable_browser_defects(browser_result: BrowserEvaluationResult | Non
     return findings
 
 
+def _toggle_finding(problem: str) -> str:
+    return f"{MOBILE_MENU_PREFIX} {problem}. Make the toggle show/hide the nav (position the menu relative to the header, toggle display/visibility, keep aria-expanded in sync), and make it work with Enter."
+
+
+def _stuck_menu_finding(menu: MobileMenuProbe) -> str:
+    return _toggle_finding(f"tapping `{menu.toggle}` again does not hide the navigation links at {menu.width}px ({menu.reason})")
+
+
 def _menu_use_defects(menu: MobileMenuProbe) -> list[str]:
     findings = []
+    if menu.open_on_load:
+        findings.append(f"{MOBILE_MENU_PREFIX} the menu is already open when the page loads at {menu.width}px. Start it closed (hidden class/display:none below the breakpoint of `{menu.toggle}`) with aria-expanded=\"false\", and let the first tap open it.")
+    if menu.toggle_invisible:
+        findings.append(f"{MOBILE_MENU_PREFIX} the menu button `{menu.toggle}` cannot be seen at {menu.width}px, its icon has the same colour as its background. Give the icon a colour that contrasts with the header.")
     if menu.closed_focus_links:
         findings.append(f"{MOBILE_MENU_PREFIX} with the menu closed at {menu.width}px, {menu.closed_focus_links} of its links still take keyboard (Tab) focus while off-screen or invisible. Hide the closed menu with `visibility:hidden`, `display:none` or `inert`, not only with an offset, transform or opacity, and undo that when it opens.")
     if menu.tab_skips_menu:
@@ -606,7 +619,9 @@ def find_menu_floor_defects(browser_result: BrowserEvaluationResult | None, *, r
         return []
     if browser_result.mobile_menu.nav_missing and not report_missing_nav:
         return []
-    return find_unopenable_menu(browser_result) + _menu_use_defects(browser_result.mobile_menu)
+    menu = browser_result.mobile_menu
+    stuck = [_stuck_menu_finding(menu)] if menu.opened and menu.closed is False else []
+    return find_unopenable_menu(browser_result) + stuck + _menu_use_defects(menu)
 
 
 def find_unopenable_menu(browser_result: BrowserEvaluationResult | None) -> list[str]:

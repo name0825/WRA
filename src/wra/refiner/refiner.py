@@ -28,7 +28,7 @@ from wra.generator.script_repair import repair_script_mixing
 from .script_fallback import repair_stubborn_script_mixing
 from wra.generator.skiplink_repair import repair_protruding_skip_link
 from wra.generator.theme_repair import repair_overridden_root_theme
-from wra.generator.theme_tokens import ensure_theme_skeleton
+from wra.generator.theme_tokens import drop_self_referencing_tokens, ensure_theme_skeleton
 from wra.llm.client import LLMClient
 from wra.llm.context import COMPACT_JSON, estimate_num_ctx
 from wra.llm.recovery import MAX_CONSECUTIVE_TIMEOUTS, is_timeout_error
@@ -176,6 +176,9 @@ class HTMLRefiner:
                     refined, theme_skeleton = _guarded(ensure_theme_skeleton, refined, design_spec)
                     if theme_skeleton:
                         logger.info("Ensured theme skeleton: %s", theme_skeleton)
+                refined, self_references = _guarded(drop_self_referencing_tokens, refined)
+                if self_references:
+                    logger.info("Dropped self-referencing tokens: %s", self_references)
                 refined, js_repairs = _guarded(repair_js_syntax, refined, self._llm_client, selected_model, think=selected_think, timeout=selected_timeout)
                 if js_repairs:
                     logger.info("Repaired JS syntax errors: %s", js_repairs)

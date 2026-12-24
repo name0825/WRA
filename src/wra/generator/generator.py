@@ -38,7 +38,7 @@ from .style_check import find_missing_stylesheet, find_undefined_classes
 from .hangul_wrap import repair_hangul_wrap
 from .squeeze_repair import repair_squeezed_text
 from .theme_repair import repair_overridden_root_theme
-from .theme_tokens import ensure_theme_skeleton, injected_root_block
+from .theme_tokens import drop_self_referencing_tokens, ensure_theme_skeleton, injected_root_block
 from .record_sync import sync_brief_records
 from .recovery import HTMLRecoveryError, RecoveryPolicy, RecoveryStrategy, build_recovery_prompt, classify_exception, classify_validation_errors, strategy_for
 
@@ -139,6 +139,9 @@ class HTMLGenerator:
                 html, theme_skeleton = _guarded(ensure_theme_skeleton, html, design_spec)
                 if theme_skeleton:
                     logger.info("Ensured theme skeleton: %s", theme_skeleton)
+                html, self_references = _guarded(drop_self_referencing_tokens, html)
+                if self_references:
+                    logger.info("Dropped self-referencing tokens: %s", self_references)
                 html, _ = restore(html, placeholder_map)
                 html, anchor_rewrites = _guarded(repair_broken_anchors, html)
                 if anchor_rewrites:

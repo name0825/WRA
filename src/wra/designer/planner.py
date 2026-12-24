@@ -21,7 +21,7 @@ from wra.llm.client import LLMClient
 from wra.llm.context import COMPACT_JSON, estimate_num_ctx
 from wra.llm.recovery import MAX_CONSECUTIVE_TIMEOUTS, is_timeout_error
 from wra.llm.response import json_root_text, normalize_json_response
-from wra.validator.design import _resolve_path, is_form_type, required_coverage_paths, validate_design_spec
+from wra.validator.design import UNREADABLE_TEXT_PREFIX, _resolve_path, color_contrast, is_form_type, required_coverage_paths, validate_design_spec
 from wra.llm.schema import bound_strings
 
 logger = logging.getLogger(__name__)
@@ -102,6 +102,7 @@ class DesignPlanner:
             think=selected_think,
             timeout=selected_timeout,
             allow_forms=allow_forms,
+            check_contrast=not self._brief_fixes_colors(design_constraints),
         )
 
     def revise(self, features: FeatureModel, previous_design_spec: DesignSpec, previous_html: str, evaluation: EvaluationResult, design_constraints: dict[str, Any] | None = None, model: str | None = None, think: bool | None = None, timeout: float | None = None, allow_forms: bool = True) -> DesignSpec:
@@ -131,11 +132,17 @@ class DesignPlanner:
             think=selected_think,
             timeout=selected_timeout,
             allow_forms=allow_forms,
+            check_contrast=not self._brief_fixes_colors(design_constraints),
         )
+
+    @staticmethod
+    def _brief_fixes_colors(design_constraints: dict[str, Any] | None) -> bool:
+        palette = (design_constraints or {}).get("user_design", {}).get("palette") or {}
+        return any(role in palette for role in ("background", "bg", "text"))
 
     last_prompt: str | None = None
 
-    def _generate_and_validate(self, original_prompt, features, recovery_context, model, think=None, timeout=None, allow_forms=True):
+    def _generate_and_validate(self, original_prompt, features, recovery_context, model, think=None, timeout=None, allow_forms=True, check_contrast=True):
         self.last_prompt = original_prompt
         base_num_ctx = estimate_num_ctx(original_prompt, self._recovery_policy.initial_num_ctx, self._recovery_policy.max_num_ctx, ceiling=self._recovery_policy.ceiling_num_ctx, headroom_tokens=self._recovery_policy.output_headroom_tokens)
         current_num_ctx = base_num_ctx
@@ -145,6 +152,7 @@ class DesignPlanner:
         last_details: list[str] = []
         last_spec: DesignSpec | None = None
         timeouts = 0
+        unreadable_only: DesignSpec | None = None
 
         for retry in range(self._recovery_policy.max_retries + 1):
             attempt = retry + 1
@@ -159,22 +167,24 @@ class DesignPlanner:
                 spec = self._parse_response(response)
                 logger.debug("DesignSpec JSON parsed successfully")
                 last_spec = spec
-                validation = validate_design_spec(spec, features, self._frameworks, self._content_freedom, allow_forms=allow_forms)
+                validation = validate_design_spec(spec, features, self._frameworks, self._content_freedom, allow_forms=allow_forms, check_contrast=check_contrast)
                 if not validation.valid:
+                    if all(error.startswith(UNREADABLE_TEXT_PREFIX) for error in validation.errors):
+                        unreadable_only = spec
                     last_error = DesignRecoveryError.INVALID_DESIGN
                     last_details = validation.errors
                     logger.warning("DesignSpec validation failed: errors=%s", validation.errors)
                     if all(self._is_table_source_error(error) for error in validation.errors):
                         coerced_spec = self._coerce_table_sources(copy.deepcopy(spec), features)
                         if coerced_spec is not None:
-                            revalidation = validate_design_spec(coerced_spec, features, self._frameworks, self._content_freedom, allow_forms=allow_forms)
+                            revalidation = validate_design_spec(coerced_spec, features, self._frameworks, self._content_freedom, allow_forms=allow_forms, check_contrast=check_contrast)
                             if revalidation.valid:
                                 logger.info("DesignSpec validation passed after coercing content.tables indexes on the same attempt")
                                 return coerced_spec
                     if all(error.startswith("invalid content_source: ") for error in validation.errors):
                         cleaned_spec = self._strip_source_junk(copy.deepcopy(spec), features)
                         if cleaned_spec is not None:
-                            revalidation = validate_design_spec(cleaned_spec, features, self._frameworks, self._content_freedom, allow_forms=allow_forms)
+                            revalidation = validate_design_spec(cleaned_spec, features, self._frameworks, self._content_freedom, allow_forms=allow_forms, check_contrast=check_contrast)
                             if revalidation.valid:
                                 logger.info("DesignSpec validation passed after stripping JSON punctuation from content_source on the same attempt")
                                 return cleaned_spec
@@ -207,14 +217,23 @@ class DesignPlanner:
                     if not allow_forms and not features.structure.forms:
                         candidate = self._neutralize_form_components(copy.deepcopy(last_spec)) or last_spec
                     coerced_spec = self._coerce_unresolvable_sources(candidate, features) or (candidate if candidate is not last_spec else None)
+                    if check_contrast and self._coerce_unreadable_text(candidate):
+                        self._coerce_table_sources(candidate, features)
+                        self._strip_source_junk(candidate, features)
+                        coerced_spec = candidate
                     if coerced_spec is not None:
-                        revalidation = validate_design_spec(coerced_spec, features, self._frameworks, self._content_freedom, allow_forms=allow_forms)
+                        revalidation = validate_design_spec(coerced_spec, features, self._frameworks, self._content_freedom, allow_forms=allow_forms, check_contrast=check_contrast)
                         if revalidation.valid:
                             if candidate is not last_spec:
                                 logger.info("DesignSpec validation passed after neutralizing form components")
                             else:
                                 logger.info("DesignSpec validation passed after coercing out-of-range content_source indexes")
                             return coerced_spec
+                # A later attempt failing some other way must not discard a
+                # spec whose only fault was its colours.
+                if unreadable_only is not None:
+                    self._coerce_unreadable_text(unreadable_only)
+                    return unreadable_only
                 break
             if strategy is RecoveryStrategy.INCREASE_CONTEXT:
                 next_num_ctx = max(current_num_ctx, self._recovery_policy.num_ctx_for_attempt(attempt + 1, base_num_ctx))
@@ -282,6 +301,26 @@ class DesignPlanner:
                         component.content_source = prefixed
                         coerced = True
         return spec if coerced else None
+
+    @staticmethod
+    def _coerce_unreadable_text(spec: DesignSpec) -> bool:
+        """Last resort: use the surface as background, else near-black or white text."""
+        ratio = color_contrast(spec, "text", "background")
+        if ratio is None or ratio >= 3.0:
+            return False
+        colors = spec.design.color_system
+        if (color_contrast(spec, "text", "surface") or 0) >= 4.5:
+            logger.warning("Coercing unreadable background: %s -> %s", colors.background, colors.surface)
+            colors.background = colors.surface
+        else:
+            original = colors.text
+            colors.text = "#111111"
+            dark = color_contrast(spec, "text", "background")
+            colors.text = "#ffffff"
+            if dark > color_contrast(spec, "text", "background"):
+                colors.text = "#111111"
+            logger.warning("Coercing unreadable text: %s -> %s", original, colors.text)
+        return True
 
     @staticmethod
     def _strip_source_junk(spec: DesignSpec, features: FeatureModel) -> DesignSpec | None:

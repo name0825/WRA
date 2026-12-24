@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+import io
 import logging
 import time
 from pathlib import Path
 from typing import Any
 
+from PIL import Image
+
+from wra.browser.contrast import contrast_ratio
 from wra.browser.guard import guard_context
 from wra.browser.models import MobileMenuProbe
 
@@ -22,6 +26,8 @@ DESKTOP_WIDTH = 1280
 MIN_NAV_SECTIONS = 3
 MIN_NAV_SCREENS = 3
 MIN_SECTION_LINKS = 3
+MIN_ICON_RATIO = 1.5
+TOGGLE_MARGIN_PX = 4
 
 _VISIBILITY_HELPERS = r"""
   const VW = innerWidth, VH = innerHeight;
@@ -499,24 +505,83 @@ def _missing_nav_probe(page, viewport: dict[str, int]) -> MobileMenuProbe | None
     return MobileMenuProbe(toggle=None, width=viewport["width"], opened=False, keyboard_opened=False, nav_missing=True, sections=found["sections"], reason="the page has no navigation links and no menu button")
 
 
-def _visible_links_probe(page, toggle_selector: str, viewport: dict[str, int]) -> MobileMenuProbe | None:
+TOGGLE_BOX_SCRIPT = """() => {
+  const mark = document.querySelector('[data-wra-toggle]');
+  const el = mark.tagName === 'INPUT' ? (mark.labels || [])[0] || mark : mark.closest('button,[role=button],label,summary,a') || mark;
+  const r = el.getBoundingClientRect();
+  return {x: r.x, y: r.y, width: r.width, height: r.height};
+}"""
+
+
+def _toggle_invisible(page) -> bool:
+    try:
+        box = page.evaluate(TOGGLE_BOX_SCRIPT)
+        size = page.viewport_size
+        if not box or box["width"] < 1 or box["height"] < 1 or box["x"] < 0 or box["y"] < 0 or box["x"] + box["width"] > size["width"] or box["y"] + box["height"] > size["height"]:
+            return False
+        # The mark can be a lone icon bar, one solid colour, so its surroundings count too.
+        left, top = max(box["x"] - TOGGLE_MARGIN_PX, 0), max(box["y"] - TOGGLE_MARGIN_PX, 0)
+        right, bottom = min(box["x"] + box["width"] + TOGGLE_MARGIN_PX, size["width"]), min(box["y"] + box["height"] + TOGGLE_MARGIN_PX, size["height"])
+        image = Image.open(io.BytesIO(page.screenshot(clip={"x": left, "y": top, "width": right - left, "height": bottom - top}))).convert("RGB")
+        colors = image.getcolors(image.width * image.height)
+        dominant = max(colors)[1]
+        return max(contrast_ratio(color, dominant) for _, color in colors) < MIN_ICON_RATIO
+    except Exception as exc:
+        logger.debug("Menu probe toggle visibility check failed: error=%s", exc)
+        return False
+
+
+MENU_BUTTON_SCRIPT = r"""() => {
+  const mark = document.querySelector('[data-wra-toggle]');
+  const el = mark.tagName === 'INPUT' ? (mark.labels || [])[0] || mark : mark.closest('button,[role=button],label,summary,a') || mark;
+  const ctrl = mark.getAttribute('aria-controls') || el.getAttribute('aria-controls');
+  const target = ctrl ? document.getElementById(ctrl) : null;
+  if (target) return target.matches('[data-wra-link]') || !!target.querySelector('[data-wra-link]');
+  const name = [el.textContent, el.getAttribute('aria-label'), el.getAttribute('title')].join(' ').replace(/\s+/g, ' ').trim();
+  const ids = [el, mark].map(e => (e.getAttribute('class') || '') + ' ' + e.id).join(' ');
+  const OTHER = /search|theme|dark|light-?mode|lang|locale|cart|notice|notif|alert|login|account|share|검색|찾기|테마|다크|라이트|언어|장바구니|공지|알림|로그인|계정|공유/i;
+  const MENU = /menu|nav|burger|메뉴|내비|네비|목차|[☰≡]/i;
+  if (OTHER.test(name + ' ' + ids)) return false;
+  if (MENU.test(name)) return true;
+  const words = name.replace(/open|close|toggle|expand|button|열기|닫기|펼치기|접기|토글|버튼/gi, '');
+  return !/\p{L}{2,}/u.test(words) && MENU.test(ids);
+}"""
+
+
+def _links_hidden(page, links: int, scroll: list[float]) -> bool:
+    # A re-rendered list or a scrolled page also drops the in-view count without any menu closing.
+    return page.evaluate(STATE_SCRIPT)["visible"] * 2 < links and page.locator("[data-wra-link]").count() >= links and page.evaluate("() => [scrollX, scrollY]") == scroll
+
+
+def _visible_links_probe(page, toggle_selector: str, links: int, viewport: dict[str, int]) -> MobileMenuProbe | None:
+    invisible = _toggle_invisible(page)
     unnamed = page.evaluate(UNNAMED_SCRIPT)
     duplicates = 0
     reveals = False
+    open_on_load = False
     try:
         start_url = page.url.split("#")[0]
+        scroll = page.evaluate("() => [scrollX, scrollY]")
         page.evaluate(SNAPSHOT_SCRIPT)
-        page.locator("[data-wra-toggle]").first.click()
+        is_menu = page.evaluate(MENU_BUTTON_SCRIPT)
+        toggle = page.locator("[data-wra-toggle]").first
+        toggle.click()
         _settle(page)
         if page.url.split("#")[0] == start_url:
             duplicates = page.evaluate(DUPLICATE_SCRIPT)
             reveals = page.evaluate(REVEALS_NAV_SCRIPT)
+            open_on_load = is_menu and _links_hidden(page, links, scroll)
+            if is_menu and not open_on_load:
+                toggle.click()
+                _settle(page)
+                open_on_load = page.url.split("#")[0] == start_url and _links_hidden(page, links, scroll)
     except Exception as exc:
-        logger.debug("Menu probe duplicate link check failed: error=%s", exc)
-    unnamed = unnamed and reveals
-    if not unnamed and not duplicates:
+        logger.debug("Menu probe visible links check failed: error=%s", exc)
+    unnamed = unnamed and (reveals or open_on_load)
+    invisible = invisible and (reveals or open_on_load)
+    if not unnamed and not duplicates and not open_on_load and not invisible:
         return None
-    return MobileMenuProbe(toggle=toggle_selector, width=viewport["width"], opened=True, toggle_unnamed=unnamed, duplicate_links=duplicates)
+    return MobileMenuProbe(toggle=toggle_selector, width=viewport["width"], opened=True, toggle_unnamed=unnamed, duplicate_links=duplicates, open_on_load=open_on_load, toggle_invisible=invisible)
 
 
 def _tab_skips_menu(page) -> tuple[bool, bool]:
@@ -573,13 +638,14 @@ def probe_mobile_menu(browser, page_url: str, allowed_root: Path, timeout_ms: in
         if not links:
             return None
         if found["visible"] * 2 >= links:
-            return _visible_links_probe(page, found["toggle"], viewport)
+            return _visible_links_probe(page, found["toggle"], links, viewport)
         is_open = lambda state: state["visible"] * 2 >= links
         aria: list[tuple[str | None, bool]] = [(found["aria"], False)]
         reason = None
         toggle = page.locator("[data-wra-toggle]").first
         start_url = page.url.split("#")[0]
         closed_focus_links = 0
+        invisible = _toggle_invisible(page)
         unnamed = page.evaluate(UNNAMED_SCRIPT)
         duplicates = 0
 
@@ -690,6 +756,7 @@ def probe_mobile_menu(browser, page_url: str, allowed_root: Path, timeout_ms: in
             duplicate_links=duplicates,
             header_covered_heading=header_covered_heading,
             tab_skips_menu=tab_skips_menu,
+            toggle_invisible=invisible,
         )
     except Exception as exc:
         logger.debug("Mobile menu probe failed: error=%s", exc)

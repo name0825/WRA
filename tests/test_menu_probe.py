@@ -802,3 +802,109 @@ def test_a_menu_that_tab_closes_is_reopened_for_the_covered_heading_tap(tmp_path
 
     assert probe is not None
     assert (probe.tab_skips_menu, probe.header_covered_heading) == (True, "Target a")
+
+
+def test_a_menu_that_covers_its_toggle_without_a_close_control_is_a_floor_finding() -> None:
+    stuck = MobileMenuProbe(toggle="button.nav-toggle", width=390, opened=True, closed=False, reason="the toggle is covered by the open menu and the menu has no close control")
+
+    findings = find_menu_floor_defects(_result(stuck))
+
+    assert len(findings) == 1 and "again does not hide" in findings[0]
+    assert findings == find_refinable_browser_defects(_result(stuck))
+    assert find_menu_floor_defects(_result(stuck.model_copy(update={"closed": None}))) == []
+
+
+OPEN_ON_LOAD_SCRIPT = "const b=document.querySelector('.nav-toggle'),m=document.querySelector('nav');let n=0;b.addEventListener('click',()=>{n++;b.setAttribute('aria-expanded',String(n%2===1));m.style.display=n%2===0?'none':'block'});"
+
+
+@pytest.mark.parametrize("script", [OPEN_ON_LOAD_SCRIPT, OPEN_ON_LOAD_SCRIPT.replace("n%2===0?", "n%2===1?")], ids=["second-tap-hides", "first-tap-hides"])
+def test_a_menu_already_open_on_load_is_reported(tmp_path: Path, script: str) -> None:
+    probe = _probe(_page("", HEADER, script), tmp_path)
+
+    assert probe is not None and probe.open_on_load is True
+    assert any("already open" in finding for finding in find_menu_floor_defects(_result(probe)))
+
+
+def test_visible_links_beside_a_theme_button_are_not_an_open_menu(tmp_path: Path) -> None:
+    page = _page("", HEADER, "document.querySelector('.nav-toggle').addEventListener('click',()=>document.body.classList.toggle('dark'));")
+
+    assert _probe(page, tmp_path) is None
+
+
+HIDDEN_ICON_CSS = ".toggle{color:#fff;background:#fff;border:0}"
+
+
+def test_a_toggle_in_the_colour_of_its_background_is_reported(tmp_path: Path) -> None:
+    probe = _probe(WORKING_PAGE.replace("</style>", HIDDEN_ICON_CSS + "</style>"), tmp_path)
+
+    assert probe is not None and probe.toggle_invisible is True
+    assert any("cannot be seen" in finding for finding in find_menu_floor_defects(_result(probe)))
+
+
+@pytest.mark.parametrize("css", [".toggle{background:none;border:0}", ".toggle{color:#000;background:#fff;border:1px solid #000}", ".toggle{color:#fff;background:#036;border:0}"], ids=["plain", "bordered", "filled"])
+def test_a_visible_toggle_icon_is_not_reported(tmp_path: Path, css: str) -> None:
+    probe = _probe(WORKING_PAGE.replace("</style>", css + "</style>"), tmp_path)
+
+    assert probe is not None and probe.toggle_invisible is False and probe.open_on_load is False
+
+
+BAR = '<span class="{name}" style="display:block;width:24px;height:2px;margin:5px 0;background:{color}"></span>'
+ICON_TOGGLES = {
+    "button": '<button class="icon-btn" aria-label="Menu" onclick="document.getElementById(\'m\').classList.toggle(\'open\')">{bars}</button>',
+    "bare": '<div class="hamburger" onclick="document.getElementById(\'m\').classList.toggle(\'open\')">{bars}</div>',
+}
+
+
+@pytest.mark.parametrize("shell", ICON_TOGGLES)
+@pytest.mark.parametrize("name", ["hamburger", "hamburger-line"])
+@pytest.mark.parametrize(("color", "invisible"), [("#111", False), ("#fff", True)])
+def test_an_icon_made_of_bars_is_judged_with_its_surroundings(tmp_path: Path, shell: str, name: str, color: str, invisible: bool) -> None:
+    bars = BAR.format(name=name, color=color) * (1 if name == "hamburger" else 3)
+    toggle = ICON_TOGGLES[shell].format(bars=bars)
+    css = "header{background:#fff;padding:16px}.icon-btn{background:none;border:0}.hamburger{cursor:pointer;width:24px}#m{display:none}#m.open{display:block}"
+    probe = _probe(_page(css, f'<header>{toggle}<nav id="m"><ul>{LINKS}</ul></nav></header><main><h1>Brand</h1></main>'), tmp_path)
+
+    assert probe is not None and probe.opened is True
+    assert probe.toggle_invisible is invisible
+
+
+HIDE_NAV = "const n=document.getElementById('n');n.hidden=!n.hidden"
+SEARCH = "const q=document.getElementById('q');q.hidden=!q.hidden;" + HIDE_NAV
+NOTICE = "const p=document.getElementById('p');p.hidden=!p.hidden"
+
+
+def _button_page(attributes: str, action: str, label: str = "", before: str = "", css: str = "") -> str:
+    return _page(css, f'<header><button {attributes} onclick="{action}">{label}</button>{before}<nav id="n"><ul>{LINKS}</ul></nav></header><main><h1>Brand</h1></main>')
+
+
+@pytest.mark.parametrize("html", [
+    _button_page('class="icon-btn" aria-label="검색"', SEARCH, "Q", '<input id="q" hidden>'),
+    _button_page('class="icon-btn" aria-label="검색" aria-expanded="false" aria-controls="q"', SEARCH, "Q", '<input id="q" hidden>'),
+    _button_page('class="nav-btn" aria-label="문의하기"', HIDE_NAV, "?"),
+    _button_page('class="navbar-icon" aria-label="Filter"', HIDE_NAV, "?"),
+    _button_page('aria-expanded="false"', NOTICE, "공지", '<div id="p" hidden style="height:900px">notice</div>'),
+    _button_page('aria-expanded="false"', NOTICE, "", '<div id="p" hidden style="height:900px">notice</div>'),
+], ids=["search", "search-controls-input", "contact", "filter", "notice", "nameless-panel"])
+def test_a_button_that_is_not_the_menu_is_not_an_open_menu(tmp_path: Path, html: str) -> None:
+    probe = _probe(html, tmp_path)
+
+    assert probe is None or probe.open_on_load is False
+    assert find_menu_floor_defects(_result(probe)) == [] or probe.toggle_unnamed
+
+
+SLIDE = "document.getElementById('n').classList.toggle('away')"
+
+
+@pytest.mark.parametrize("html", [
+    _button_page('class="icon-btn" aria-label="메뉴"', HIDE_NAV, "="),
+    _button_page('class="nav-btn" aria-label="열기"', HIDE_NAV, "="),
+    _button_page('class="nav-btn"', HIDE_NAV, "="),
+    _button_page('class="btn" aria-label="열기" aria-controls="n"', HIDE_NAV, "="),
+    _button_page('class="hamburger" aria-label="메뉴"', SLIDE, "", css=".away{transform:translateX(-400px)}"),
+    _button_page('class="hamburger" aria-label="메뉴"', SLIDE, "", css=".away{transform:translateY(-300%)}"),
+    _button_page('class="hamburger" aria-label="메뉴"', SLIDE, "", css=".away{position:absolute;top:860px}"),
+], ids=["named", "generic-name", "class-only", "controls-nav", "slides-left", "slides-up", "drops-below-the-screen"])
+def test_a_menu_button_that_hides_the_open_nav_is_reported(tmp_path: Path, html: str) -> None:
+    probe = _probe(html, tmp_path)
+
+    assert probe is not None and probe.open_on_load is True
