@@ -77,6 +77,7 @@ Produce semantic, accessible HTML with:
 - a visible `:focus-visible` style on every link, button, and form control; never set `outline: none` or `outline: 0` on `:focus` or `:focus-visible` unless the same rule draws a replacement (outline, box-shadow ring, or border)
 - immediate pressed/active and keyboard-focus feedback; commit actions on click or release, never pointer-down, so users can cancel
 - WCAG AA contrast on buttons, links, and form fields against their background (4.5:1 body text, 3:1 large text)
+- When a hover, focus, or active rule changes a control's background, set its text color in the same rule and keep WCAG AA contrast. Scope link hover colors to text links so `a:hover` never recolors a button.
 - primary navigation on a single line at desktop width; below that, collapse to a menu only under the next rule, otherwise let it wrap
 - a collapsed mobile menu needs a visible toggle button, a `<script>` that opens and closes it, and a closed default state; without that script keep the links visible in normal flow (wrapping or a scrollable row) in a header with no fixed height, so they never overlay content. In one media query, never declare the same property twice for one selector with contradictory values (e.g. `display: none` then `display: flex`)
 - readable text
