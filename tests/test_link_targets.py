@@ -1,3 +1,5 @@
+import pytest
+
 from wra.validator.link_targets import find_dead_links, find_mislabeled_links, find_nested_links
 
 BRIEF = """# Portfolio
@@ -319,3 +321,22 @@ def test_flat_cards_under_one_section_keep_the_preceding_heading_when_a_heading_
         )
 
         assert find_mislabeled_links(html, BRIEF) == []
+
+
+@pytest.mark.parametrize("href", ["mailto:#admin@morirt.xyz", "tel:#010-4353-7498", "MAILTO: #admin@morirt.xyz ", " tel:# +82 (10) 4353-7498", "mailto:#admin@morirt.xyz?subject=hi", "mailto:", "mailto:#", "tel:", "tel:#"])
+def test_a_contact_href_that_cannot_work_is_reported(href: str) -> None:
+    assert find_dead_links(f'<a href="{href}"><svg></svg></a>') == [f'dead link: "data-wra-field" has href="{href.strip()}" and goes nowhere']
+
+
+@pytest.mark.parametrize("href", ["mailto:admin@morirt.xyz", "tel:010-4353-7498", "tel:#31#01012345678", "tel:*123#", "tel:#123", "mailto:?subject=hello", "mailto:#team", "tel:#01012345678;ext=2", "mailto:{{email}}"])
+def test_a_working_contact_href_is_not_reported(href: str) -> None:
+    assert find_dead_links(f'<a href="{href}">Phone</a>') == []
+
+
+def test_a_broken_contact_address_is_reported_on_a_copy_link_and_an_interactive_link() -> None:
+    html = '<a href="mailto:#a@b.co">복사</a><a href="tel:#010-4353-7498" onclick="go()">call</a>'
+    assert len(find_dead_links(html)) == 2
+
+
+def test_an_empty_contact_href_filled_by_a_script_is_left_alone() -> None:
+    assert find_dead_links('<a href="mailto:" onclick="go()">mail</a>') == []

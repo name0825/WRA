@@ -603,3 +603,23 @@ def test_a_hyphenated_longer_name_is_not_taken_as_the_known_project(html) -> Non
 ])
 def test_a_label_naming_the_project_with_generic_words_still_resolves(html) -> None:
     assert _hrefs(repair_dead_links(html, _one_project())[0]) == [DMW]
+
+
+@pytest.mark.parametrize("href,fixed_href", [("mailto:#admin@morirt.xyz", "mailto:admin@morirt.xyz"), ("tel:#010-4353-7498", "tel:010-4353-7498"), ("mailto: # admin@morirt.xyz?subject=a&amp;body=b", "mailto:admin@morirt.xyz?subject=a&amp;body=b")])
+def test_a_hash_before_a_contact_address_is_dropped(href: str, fixed_href: str) -> None:
+    html = f'<a href="{href}" data-track="x"><span>연락</span></a>'
+    fixed, notes = repair_dead_links(html, _features())
+    assert fixed == f'<a href="{fixed_href}" data-track="x"><span>연락</span></a>'
+    assert len(notes) == 1
+    assert find_dead_links(fixed) == []
+
+
+@pytest.mark.parametrize("href", ["mailto:", "mailto:#", "MailTo:# "])
+def test_an_empty_mailto_takes_the_one_known_email(href: str) -> None:
+    fixed, _ = repair_dead_links(f'<a href="{href}">이메일</a>', _features())
+    assert fixed == '<a href="mailto:admin@morirt.xyz">이메일</a>'
+
+
+@pytest.mark.parametrize("html", ['<a href="tel:">이메일</a>', '<a href="tel:#31#01012345678">전화</a>', '<a href="mailto:?subject=x">이메일</a>'])
+def test_other_contact_hrefs_are_left_alone(html: str) -> None:
+    assert repair_dead_links(html, _features()) == (html, [])

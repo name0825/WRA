@@ -7,7 +7,7 @@ from urllib.parse import urlparse
 from wra.core.models import FeatureModel, RecordSection
 from wra.generator.fixed_trap_repair import mask_raw_text
 from wra.validator.brief_facts import _EMAIL_RE, _URL_RE, _URL_TRAILING, _squash, _url_key
-from wra.validator.link_targets import _CODE_HOSTS, _COPY_WORDS_RE, _INTERACTIVE_ATTRIBUTES, _REPOSITORY_WORDS_RE, _destination_kind, _is_dead_href, _label_kind, _shows_destination, swap_repository_words
+from wra.validator.link_targets import _CODE_HOSTS, _COPY_WORDS_RE, _INTERACTIVE_ATTRIBUTES, _REPOSITORY_WORDS_RE, _broken_contact, _destination_kind, _is_dead_href, _label_kind, _shows_destination, swap_repository_words
 
 _ANCHOR_OPEN_RE = re.compile(r"""<a(?=[\s>/])(?:[^>"']|"[^"]*"|'[^']*')*>""", re.IGNORECASE)
 _ANCHOR_CLOSE_RE = re.compile(r"</a\s*>", re.IGNORECASE)
@@ -429,14 +429,20 @@ def repair_dead_links(html: str, features: FeatureModel) -> tuple[str, list[str]
     notes: list[str] = []
     for anchor in _anchors(html, _mask(html)):
         href = anchor.attributes.get("href")
-        if href is None or href[0] is None or not _is_dead_href(unescape(href[0])) or _INTERACTIVE_ATTRIBUTES.intersection(anchor.attributes) or not _plain(anchor):
+        if href is None or href[0] is None:
             continue
         label = f"{anchor.text} {anchor.labels}"
-        if _COPY_WORDS_RE.search(label.lower()) or not ("data-wra-field" in anchor.attributes or _shows_destination(label)):
-            continue
-        target = known.resolve(anchor)
-        if target is None:
-            continue
+        broken = _broken_contact(unescape(href[0]))
+        if broken and broken[1]:
+            target = f"{broken[0]}:{broken[1]}{broken[2]}"
+        else:
+            if not (broken or _is_dead_href(unescape(href[0]))) or _INTERACTIVE_ATTRIBUTES.intersection(anchor.attributes) or not _plain(anchor):
+                continue
+            if _COPY_WORDS_RE.search(label.lower()) or not ("data-wra-field" in anchor.attributes or _shows_destination(label)):
+                continue
+            target = known.resolve(anchor)
+            if target is None or (broken and not target.lower().startswith(f"{broken[0].lower()}:")):
+                continue
         edits.append((href[1], href[2], escape(target) if href[3] else f'"{escape(target)}"'))
         notes.append(f'"{" ".join(label.split())}" -> {target}')
     return _apply(html, edits), notes

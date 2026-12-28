@@ -19,6 +19,8 @@ _KOREAN_REPOSITORY_LABEL_RE = re.compile(rf"\s*(?:(?P<host>{_HOST_PATTERN})\s*)?
 _ENGLISH_REPOSITORY_LABEL_RE = re.compile(rf"\s*(?:view|visit|see|browse|open)\s+(?:(?:my|the)\s+)?(?:(?P<host>{_HOST_PATTERN})\s+)?(?P<word>repository|repo){_ARROW_PATTERN}\s*", re.IGNORECASE)
 _DESTINATION_WORDS_RE =re.compile(r"github|gitlab|linkedin|이메일|메일|(?:웹)?사이트(?!\s*(?:메뉴|맵))|블로그|데모|(?<![a-z])(?:e-?mail|mail|blog|demo)(?![a-z])|(?<![a-z])website(?![a-z])(?!\s*(?:menu|map))")
 _COPY_WORDS_RE = re.compile(r"복사|(?<![a-z])copy(?![a-z])")
+_CONTACT_HREF_RE = re.compile(r"\s*(?P<scheme>mailto|tel):\s*(?P<target>[^?]*?)\s*(?P<query>\?.*?)?\s*", re.IGNORECASE | re.DOTALL)
+_PHONE_HREF_RE = re.compile(r"[0-9\s().+-]+")
 _INTERACTIVE_ATTRIBUTES = frozenset({"onclick", "aria-controls", "aria-expanded", "data-bs-toggle", "data-toggle"})
 _POLICY_LABEL_RE = re.compile(r"개인\s*정보\s*(?:(?:처리|취급|보호)\s*)?(?:방침|정책)?|(?:(?:서비스\s*)?이용\s*)?약관|privacy(?: policy| notice)?|terms(?: (?:of|and|&) (?:service|use|conditions))?|legal(?: notice)?|cookie policy")
 _PROJECT_LABEL_RE = re.compile(rf"(?:.+?\s*)?프로젝트 (?:보기|바로가기){_ARROW_PATTERN}|(?:view|see) (?:(?:the|my|all) )?projects?{_ARROW_PATTERN}")
@@ -141,6 +143,24 @@ def _is_dead_href(href: str | None) -> bool:
     return target in ("", "#") or target.startswith("javascript:")
 
 
+def _broken_contact(href: str | None) -> tuple[str, str, str] | None:
+    """Scheme, address and query of a mailto: or tel: href that cannot work; the address is empty when there is none to keep."""
+    match = _CONTACT_HREF_RE.fullmatch(href or "")
+    if match is None:
+        return None
+    scheme, target, query = match["scheme"], match["target"], match["query"] or ""
+    if target == "#" or (not target and not query):
+        return scheme, "", query
+    if not target.startswith("#"):
+        return None
+    address = target[1:].strip()
+    if scheme.lower() == "mailto":
+        valid = _EMAIL_RE.fullmatch(address) is not None
+    else:
+        valid = _PHONE_HREF_RE.fullmatch(address) is not None and sum(char.isdigit() for char in address) >= 7
+    return (scheme, address, query) if valid else None
+
+
 def _shows_destination(label: str) -> bool:
     text = unicodedata.normalize("NFKC", label).lower()
     return bool(_URL_RE.search(text) or _EMAIL_RE.search(text) or _DESTINATION_WORDS_RE.search(text) or _REPOSITORY_WORDS_RE.search(text) or _PROFILE_WORDS_RE.search(text))
@@ -251,10 +271,15 @@ def find_dead_links(html: str) -> list[str]:
 
     findings: list[str] = []
     for href, field, text, labels, interactive, attributes, ancestors in parser.anchors:
-        if interactive or not _is_dead_href(href) or _COPY_WORDS_RE.search(unicodedata.normalize("NFKC", f"{text} {labels}").lower()):
+        broken = _broken_contact(href)
+        exempt = interactive or _COPY_WORDS_RE.search(unicodedata.normalize("NFKC", f"{text} {labels}").lower())
+        if not (broken and broken[1]) and (exempt or not (broken or _is_dead_href(href))):
             continue
         shown = " ".join(text.split()) or " ".join(labels.split()) or "data-wra-field"
         message = f'dead link: "{shown}" has href="{(href or "").strip()}" and goes nowhere'
+        if broken:
+            findings.append(message)
+            continue
         label = unicodedata.normalize("NFKC", shown).lower()
         if field or _shows_destination(f"{text} {labels}"):
             findings.append(message)
