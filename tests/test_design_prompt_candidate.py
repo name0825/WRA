@@ -163,7 +163,7 @@ def test_candidate_revision_recovery_preserves_inherited_system_and_source():
 
 def test_generator_candidate_retry_preserves_source_placeholder_and_framework(monkeypatch):
     monkeypatch.setattr("wra.generator.js_repair.default_syntax_checker", lambda html: {})
-    for name in ("repair_unknown_apply_utilities", "repair_oversized_header_logo", "repair_trapped_fixed", "repair_js_off_hidden", "repair_squeezed_text", "repair_horizontal_overflow", "repair_wide_tables", "repair_edge_hugging_text", "repair_protruding_skip_link", "repair_overridden_root_theme", "repair_low_contrast"):
+    for name in ("repair_unknown_apply_utilities", "repair_oversized_header_logo", "repair_trapped_fixed", "repair_js_off_hidden", "repair_squeezed_text", "repair_horizontal_overflow", "repair_wide_tables", "repair_edge_hugging_text", "repair_protruding_skip_link", "repair_overridden_root_theme", "repair_low_contrast", "repair_invisible_focus"):
         monkeypatch.setattr(f"wra.generator.generator.{name}", lambda html, asset_root=None: (html, []))
     complete = '<!DOCTYPE html><html lang="ko"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"></head><body><main>기존 내용 WRAREF1</main></body></html>'
     client = Client("<div>broken</div>", complete)

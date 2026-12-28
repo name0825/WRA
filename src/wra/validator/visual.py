@@ -587,6 +587,8 @@ def find_refinable_browser_defects(browser_result: BrowserEvaluationResult | Non
         if hidden >= _JS_OFF_HIDDEN_MIN_CHARS and hidden / max(total, 1) >= _JS_OFF_HIDDEN_MIN_RATIO:
             examples = ", ".join(craft.js_off_hidden_selectors)
             findings.append(f"{JS_DISABLED_CONTENT_PREFIX} with JavaScript disabled {hidden} of {total} visible-text characters stay at opacity 0/hidden (e.g. {examples}); make content visible by default, reveal with a `.js` class or `@media (scripting:enabled)`/`<noscript>` fallback")
+        if craft.focus_invisible_selectors:
+            findings.append(f"keyboard focus is invisible on {', '.join(craft.focus_invisible_selectors)}; add a `:focus-visible` outline (e.g. `outline: 2px solid` in the accent color, `outline-offset: 2px`)")
     findings.extend(find_hidden_column_floor_defects(browser_result))
     findings.extend(find_hover_contrast_defects(browser_result))
     lines = []

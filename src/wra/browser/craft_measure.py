@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from pathlib import Path
 from typing import Any
 
@@ -186,6 +187,76 @@ BUTTON_WRAP_SCRIPT = (
 )
 
 
+_FINISH_SCRIPT = "() => { " + _FINISH_ANIMATIONS + " }"
+
+_SELECTOR_OF_SCRIPT = "(el) => {" + _SELECTOR_HELPER + "  return selectorFor(el);\n}"
+
+_NEXT_FOCUSED_SCRIPT = """(seen) => {
+  const el = document.activeElement;
+  if (!el || el === document.body || el === document.documentElement || seen.has(el)) return null;
+  seen.add(el);
+  return el;
+}"""
+
+_FOCUS_LOOK_SCRIPT = r"""(el) => {
+  const clear = color => color === 'transparent' || /^rgba\(.*, 0\)$/.test(color);
+  function look(node, pseudo) {
+    if (!node) return null;
+    const s = getComputedStyle(node, pseudo);
+    const outline = s.outlineStyle !== 'none' && (s.outlineStyle === 'auto' || parseFloat(s.outlineWidth) > 0) && !clear(s.outlineColor);
+    const borders = ['Top', 'Right', 'Bottom', 'Left'].map(side => {
+      const width = parseFloat(s[`border${side}Width`]);
+      const style = s[`border${side}Style`];
+      return width > 0 && style !== 'none' ? `${width} ${style} ${s[`border${side}Color`]}` : '';
+    });
+    return [outline ? `${s.outlineWidth} ${s.outlineStyle} ${s.outlineColor} ${s.outlineOffset}` : '', s.boxShadow, borders,
+      s.backgroundColor, s.backgroundImage, s.textDecorationLine, s.transform, s.opacity, pseudo ? [s.content, s.width] : null];
+  }
+  const rect = el.getBoundingClientRect();
+  return JSON.stringify([[rect.x, rect.y, rect.width, rect.height].map(Math.round), look(el), look(el, '::before'),
+    look(el, '::after'), look(el.parentElement), look(el.nextElementSibling)]);
+}"""
+
+
+def focus_invisible_elements(page, limit: int = 20, deadline: float | None = None) -> list[tuple[Any, str]]:
+    """Tab through the page and return the controls that look the same focused as at rest.
+
+    A text colour change alone does not count; a background, underline, size or
+    position change does. Focus is dropped and the scroll position restored.
+    """
+    invisible: list[tuple[Any, str]] = []
+    scroll = page.evaluate("() => [scrollX, scrollY]")
+    page.evaluate("() => document.activeElement && document.activeElement.blur()")
+    seen = page.evaluate_handle("() => new WeakSet()")
+    instant_scroll = page.add_style_tag(content="*{scroll-behavior:auto!important}")
+    try:
+        for _ in range(limit):
+            if deadline is not None and time.monotonic() > deadline:
+                logger.warning("Focus measurement stopped at its deadline")
+                break
+            page.keyboard.press("Tab")
+            element = page.evaluate_handle(_NEXT_FOCUSED_SCRIPT, seen).as_element()
+            if element is None:
+                break
+            page.wait_for_timeout(100)
+            looks = []
+            for action in ("(el) => el.blur()", "(el) => el.focus({preventScroll: true})"):
+                element.evaluate(action)
+                page.evaluate(_FINISH_SCRIPT)
+                looks.append(element.evaluate(_FOCUS_LOOK_SCRIPT))
+            element.evaluate("(el) => el.blur()")
+            if looks[0] == looks[1] and element.evaluate("(el) => el.tagName !== 'IFRAME'"):
+                invisible.append((element, element.evaluate(_SELECTOR_OF_SCRIPT)))
+    finally:
+        page.evaluate("([left, top]) => window.scrollTo({left, top, behavior: 'instant'})", scroll)
+        instant_scroll.evaluate("(el) => el.remove()")
+    return invisible
+
+
+def measure_focus_invisible(page, limit: int = 20) -> list[str]:
+    return list(dict.fromkeys(selector for _, selector in focus_invisible_elements(page, limit)))
+
+
 def measure_reduced_motion_hidden(page) -> tuple[int, int]:
     """Return (hidden, total) body text characters while reduced motion is emulated."""
     reduced = page.evaluate("matchMedia('(prefers-reduced-motion: reduce)').matches")
@@ -213,7 +284,7 @@ def _run_scripts(browser, page_url: str, allowed_root: Path, timeout_ms: int, ja
                 logger.debug("Craft measurement networkidle timeout")
         for name, script in scripts.items():
             try:
-                results[name] = page.evaluate(script)
+                results[name] = script(page) if callable(script) else page.evaluate(script)
             except Exception as exc:
                 logger.warning("Craft measurement failed: name=%s error=%s", name, exc)
     except Exception as exc:
@@ -226,7 +297,7 @@ def _run_scripts(browser, page_url: str, allowed_root: Path, timeout_ms: int, ja
 
 def measure_craft(browser, page_url: str, allowed_root: Path, timeout_ms: int) -> BrowserCraftMeasurements | None:
     js_off = _run_scripts(browser, page_url, allowed_root, timeout_ms, False, {"text": JS_OFF_SCRIPT}, False).get("text")
-    live = _run_scripts(browser, page_url, allowed_root, timeout_ms, True, {"hero": FIRST_SCREEN_HERO_SCRIPT, "wrap": BUTTON_WRAP_SCRIPT}, True)
+    live = _run_scripts(browser, page_url, allowed_root, timeout_ms, True, {"hero": FIRST_SCREEN_HERO_SCRIPT, "wrap": BUTTON_WRAP_SCRIPT, "focus": measure_focus_invisible}, True)
     hero = live.get("hero")
     if js_off is None and hero is None:
         return None
@@ -237,4 +308,5 @@ def measure_craft(browser, page_url: str, allowed_root: Path, timeout_ms: int) -
         first_screen_h1=bool(hero and hero["h1"]),
         first_screen_cta=bool(hero and hero["cta"]),
         wrapped_button_labels=[WrappedTextElement(**item) for item in (live.get("wrap") or [])[:MAX_WRAPPED_LABELS]],
+        focus_invisible_selectors=(live.get("focus") or [])[:MAX_SELECTORS],
     )

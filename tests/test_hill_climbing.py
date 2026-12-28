@@ -1172,12 +1172,12 @@ def test_the_menu_repair_is_redone_only_after_the_header_was_really_swapped(tmp_
     state = _PageRun(page=page)
     state.chrome = replace(extract_site_chrome(lead), file="index.html", fixed_header=fixed_header)
     reapplied = []
-    for name in ("reapply_menu_position", "reapply_menu_toggle", "reapply_anchor_offset"):
+    for name in ("reapply_menu_position", "reapply_menu_toggle", "reapply_anchor_offset", "repair_invisible_focus"):
         monkeypatch.setattr(f"wra.core.iteration.{name}", lambda html, asset_root=None, name=name: reapplied.append(name) or (html, []))
 
     engine._run_one_iteration(state, 1, None, output_manager, tmp_path / ".browser_tmp")
 
-    assert reapplied == ["reapply_menu_position", "reapply_menu_toggle", "reapply_anchor_offset"] * calls
+    assert reapplied == ["reapply_menu_position", "reapply_menu_toggle", "reapply_anchor_offset"] * calls + ["repair_invisible_focus"]
 
 
 def test_a_source_page_fails_the_floor_on_defects_the_redesign_introduced() -> None:

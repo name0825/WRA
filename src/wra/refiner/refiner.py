@@ -8,6 +8,7 @@ from wra.designer.schema import DesignSpec
 from wra.generator.anchor_offset_repair import reapply_anchor_offset
 from wra.generator.contrast_repair import repair_low_contrast
 from wra.generator.fixed_trap_repair import mask_raw_text, repair_trapped_fixed
+from wra.generator.focus_repair import repair_invisible_focus
 from wra.generator.font_link_repair import repair_google_pretendard
 from wra.generator.generator import _guarded
 from wra.generator.js_repair import repair_js_syntax
@@ -237,6 +238,9 @@ class HTMLRefiner:
                 refined, contrast_repairs = _guarded(repair_low_contrast, refined, asset_root=asset_root)
                 if contrast_repairs:
                     logger.info("Repaired low contrast: %s", contrast_repairs)
+                refined, focus_repairs = _guarded(repair_invisible_focus, refined, asset_root=asset_root)
+                if focus_repairs:
+                    logger.info("Repaired invisible focus: %s", focus_repairs)
                 validation = validate_html(refined, features, content_freedom=self._content_freedom)
                 if validation.valid:
                     logger.info("Refinement validated: chars=%d -> %d", len(html), len(refined))

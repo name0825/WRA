@@ -1,3 +1,5 @@
+import pytest
+
 from wra.core.models import Content, FeatureModel, SourceAssets, StyleDigest
 from wra.validator.craft import find_craft_issues, find_refinable_craft_defects
 
@@ -13,8 +15,8 @@ def _features(paragraphs: list[str] | None = None, palette: list[str] | None = N
     )
 
 
-def _style(css: str) -> str:
-    return f"<html><head><style>{css}</style></head><body></body></html>"
+def _style(css: str, body: str = "") -> str:
+    return f"<html><head><style>{css}</style></head><body>{body}</body></html>"
 
 
 def test_transition_all_positive_and_negative() -> None:
@@ -27,6 +29,17 @@ def test_outline_removed_positive_and_negative() -> None:
     assert "outline-removed" in _rules(_style("button { outline: 0; }"))
     assert "outline-removed" not in _rules(_style("button { outline: none; } button:focus-visible { outline: 2px solid red; }"))
     assert "outline-removed" not in _rules(_style("button { outline: 0.5px solid red; }"))
+    assert "outline-removed" in _rules(_style("a:focus-visible { outline: 2px solid red; } input { outline: none; }"))
+    assert "outline-removed" in _rules(_style("input { outline: none; border: 1px solid #ccc; }"))
+    assert "outline-removed" in _rules(_style("input { outline-style: none; } input:focus { color: red; }"))
+    assert "outline-removed" not in _rules(_style("input:focus { outline: none; box-shadow: 0 0 0 3px blue; }"))
+    assert "outline-removed" not in _rules(_style(".f input { outline: 0; } .f input:focus { border-color: blue; }"))
+    assert "outline-removed" not in _rules(_style("a, .btn { outline: none; } :focus-visible { outline: 2px solid; }"))
+    assert "outline-removed" not in _rules(_style("button.x { outline: none; } :where(a, button):focus-visible { box-shadow: 0 0 0 2px red; }"))
+    assert "outline-removed" not in _rules(_style(".search input { outline: none; } .search:focus-within { box-shadow: 0 0 0 2px red; }"))
+    assert "outline-removed" not in _rules(_style("a:focus:not(:focus-visible) { outline: none; }"))
+    assert "outline-removed" in _rules(_style(":focus-visible { outline: 2px solid; } .nav a:focus-visible { outline: none; color: red; }"))
+    assert "outline-removed" in _rules(_style(":focus-visible { outline: 2px solid; } .btn { outline: none; }"))
 
 
 def test_zoom_disabled_positive_and_negative() -> None:
@@ -178,5 +191,28 @@ def test_refinable_craft_defects_return_fixable_rules_only() -> None:
     defects = find_refinable_craft_defects(html)
     assert len(defects) == 2
     assert any(defect.startswith("transition: all .2s: list only the properties") for defect in defects)
-    assert any(defect.startswith("outline: none: the page removes the focus outline") for defect in defects)
+    assert any(defect.startswith("a:hover { outline: none }: this rule removes the focus outline") for defect in defects)
     assert not any("blur" in defect for defect in defects)
+
+
+def test_outline_removed_lets_tag_focus_rules_cover_the_classes_used_on_those_tags() -> None:
+    shadow = "button:focus-visible { box-shadow: 0 0 0 2px red; }"
+    assert "outline-removed" not in _rules(_style(f".btn {{ outline: none; }} {shadow}", '<button class="btn">a</button>'))
+    assert "outline-removed" in _rules(_style(f".btn {{ outline: none; }} {shadow}", '<a class="btn">a</a>'))
+    both = ".x { outline: 0; } :where(a, button):focus-visible { outline: 2px solid; }"
+    assert "outline-removed" not in _rules(_style(both, '<a class="x">a</a><button class="x">b</button>'))
+    assert "outline-removed" in _rules(_style(both, '<a class="x">a</a><input class="x">'))
+
+
+@pytest.mark.parametrize("selector", ["main:focus", "section:focus", "h2:focus", "[role=main]:focus", 'div[role="main"]'])
+def test_outline_removed_ignores_skip_link_targets(selector: str) -> None:
+    assert "outline-removed" not in _rules(_style(f"{selector} {{ outline: none; }}"))
+
+
+@pytest.mark.parametrize("replacement", [
+    "a:focus { box-shadow: 0 0 0 0 red; }",
+    "a:focus { box-shadow: 0 0 rgb(0, 0, 0), inset 0px 0px 0px #000; }",
+    "@media print { a:focus { box-shadow: 0 0 0 2px red; } }",
+])
+def test_outline_removed_rejects_invisible_replacements(replacement: str) -> None:
+    assert "outline-removed" in _rules(_style("a { outline: none; } " + replacement))

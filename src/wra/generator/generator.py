@@ -20,6 +20,7 @@ from wra.validator.structure import repair_structure
 from .anchor_offset_repair import reapply_anchor_offset
 from .contrast_repair import repair_low_contrast
 from .fixed_trap_repair import find_head_close, mask_raw_text, repair_trapped_fixed
+from .focus_repair import repair_invisible_focus
 from .font_link_repair import repair_google_pretendard
 from .js_repair import repair_js_syntax
 from .link_repair import repair_dead_links, repair_profile_labels
@@ -243,6 +244,9 @@ class HTMLGenerator:
                 html, contrast_repairs = _guarded(repair_low_contrast, html, asset_root=asset_root)
                 if contrast_repairs:
                     logger.info("Repaired low contrast: %s", contrast_repairs)
+                html, focus_repairs = _guarded(repair_invisible_focus, html, asset_root=asset_root)
+                if focus_repairs:
+                    logger.info("Repaired invisible focus: %s", focus_repairs)
                 validation = validate_html(html, features, content_freedom=self._content_freedom)
                 style_errors = (find_missing_stylesheet(html) or find_undefined_classes(html)) if validation.valid and attempt < self._recovery_policy.max_retries else []
                 if validation.valid and not style_errors:

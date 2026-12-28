@@ -15,7 +15,23 @@ _HEX_RE = re.compile(r"#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{4}|[0-9a-fA
 _RGB_RE = re.compile(r"rgba?\(\s*(\d{1,3})\s*[, ]\s*(\d{1,3})\s*[, ]\s*(\d{1,3})")
 _BLUR_RE = re.compile(r"blur\(\s*(\d+(?:\.\d+)?|\.\d+)(px|rem)\s*\)", re.IGNORECASE)
 _GRADIENT_START_RE = re.compile(r"(?:linear|radial)-gradient\(", re.IGNORECASE)
-_OUTLINE_OFF_RE = re.compile(r"^(?:none|0)(?:\s|!|$)")
+_OUTLINE_OFF_RE = re.compile(r"^(?:none|0(?:px)?)(?:\s|!|$)")
+_NONE_RE = re.compile(r"^none(?:\s|!|$)")
+_PARENS_RE = re.compile(r"\([^()]*\)")
+_SHADOW_LENGTH_RE = re.compile(r"(?<![\w#.-])(-?(?:\d*\.)?\d+)(?:px|rem|em)?(?![\w%.])")
+_PRINT_BLOCK_RE = re.compile(r"@media\s+(?:only\s+)?print\s*(?:and[^{,]*)?\{", re.IGNORECASE)
+_SCROLL_TARGET_TAGS = frozenset({"main", "section", "h1", "h2", "h3", "h4", "h5", "h6"})
+_MAIN_ROLE_RE = re.compile(r"""\[role\s*=\s*["']?main["']?\]""")
+_SELECTOR_GROUP_RE = re.compile(r":(?:is|where)\(((?:[^()]|\([^()]*\))*)\)")
+_SIMPLE_SELECTOR_RE = re.compile(r"\[[^\]]*\]|::?[\w-]+(?:\([^)]*\))?|[.#]?(?:\\.|[\w-])+")
+_STATE_PSEUDO_RE = re.compile(r":(?:focus-visible|focus-within|focus|hover|active)(?![\w-])")
+_FOCUS_PSEUDO_RE = re.compile(r":focus(?:-visible|-within)?(?![\w-])")
+_COMBINATOR_RE = re.compile(r"\s*[>+~]\s*(?![^\[]*\])|\s+(?![^\[]*\])")
+_UNFOCUSABLE_RE = re.compile(r"""\[tabindex\s*=\s*["']?-1""")
+_INDICATOR_PROP_RE = re.compile(
+    r"box-shadow|outline(?:-style|-width)?|border(?:-(?:top|right|bottom|left|inline|block)(?:-(?:start|end))?)?(?:-(?:color|width|style))?"
+    r"|background(?:-color|-image)?|text-decoration(?:-line)?|transform|opacity|top|left|clip|clip-path"
+)
 _HSL_RE = re.compile(
     r"hsla?\(\s*(\d+(?:\.\d+)?|\.\d+)(?:deg)?\s*[, ]\s*(\d+(?:\.\d+)?|\.\d+)%\s*[, ]\s*(\d+(?:\.\d+)?|\.\d+)%"
 )
@@ -58,6 +74,7 @@ class _CraftParser(HTMLParser):
         self.imgs: list[dict[str, str | None]] = []
         self.viewports: list[str] = []
         self.clickables: list[str] = []
+        self.name_tags: dict[str, set[str]] = {}
         self._skip: str | None = None
         self._stack: list[tuple[str, list[str]]] = []
 
@@ -66,6 +83,8 @@ class _CraftParser(HTMLParser):
         style = attr.get("style")
         if style:
             self.inline_styles.append(style)
+        for name in [f".{name}" for name in (attr.get("class") or "").split()] + ([f"#{attr['id']}"] if attr.get("id") else []):
+            self.name_tags.setdefault(name, set()).add(tag)
         if tag in ("script", "style"):
             self._skip = tag
         elif tag == "img":
@@ -240,6 +259,133 @@ def _to_float(text: str) -> float:
         return float("inf")
 
 
+def _selector_parts(selector: str) -> list[str]:
+    """Split a selector list, expanding `:is()` and `:where()` groups."""
+    parts: list[str] = []
+    depth = 0
+    start = 0
+    for index, char in enumerate(selector + ","):
+        if char in "([":
+            depth += 1
+        elif char in ")]":
+            depth -= 1
+        elif char == "," and depth == 0:
+            parts.append(selector[start:index].strip())
+            start = index + 1
+    expanded: list[str] = []
+    for part in parts:
+        group = _SELECTOR_GROUP_RE.search(part)
+        if group is None:
+            expanded.append(part)
+            continue
+        for option in group[1].split(","):
+            expanded += _selector_parts(part[:group.start()] + option.strip() + part[group.end():])
+    return expanded
+
+
+def _compounds(part: str) -> list[set[str]]:
+    return [
+        set(_SIMPLE_SELECTOR_RE.findall(_STATE_PSEUDO_RE.sub("", compound))) - {"html", "body", ":root"}
+        for compound in _COMBINATOR_RE.split(part.strip())
+    ]
+
+
+def _covers(focus: list[set[str]], within: bool, removed: list[set[str]]) -> bool:
+    if within:
+        return any(focus[-1] <= compound for compound in removed)
+    ancestors = iter(removed[:-1])
+    return focus[-1] <= removed[-1] and all(any(needed <= compound for compound in ancestors) for needed in focus[:-1])
+
+
+def _is_zero_shadow(value: str) -> bool:
+    while _PARENS_RE.search(value):
+        value = _PARENS_RE.sub("", value)
+    lengths = [_SHADOW_LENGTH_RE.findall(layer) for layer in value.split(",")]
+    return all(found and not any(float(number) for number in found) for found in lengths)
+
+
+def _without_print_rules(css: str) -> str:
+    while match := _PRINT_BLOCK_RE.search(css):
+        depth = 1
+        end = match.end()
+        while end < len(css) and depth:
+            depth += {"{": 1, "}": -1}.get(css[end], 0)
+            end += 1
+        css = css[:match.start()] + css[end:]
+    return css
+
+
+def _indicators(declarations: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    shown: list[tuple[str, str]] = []
+    for prop, value in declarations:
+        lowered = value.lower()
+        if _INDICATOR_PROP_RE.fullmatch(prop) and "transparent" not in lowered:
+            off = _NONE_RE if prop == "box-shadow" else _OUTLINE_OFF_RE
+            if not off.match(lowered) and not (prop == "box-shadow" and _is_zero_shadow(lowered)):
+                shown.append((prop, lowered))
+    return shown
+
+
+def _specificity(part: str) -> tuple[int, int, int]:
+    tokens = [token for compound in _COMBINATOR_RE.split(part) for token in _SIMPLE_SELECTOR_RE.findall(compound)]
+    ids = sum(token.startswith("#") for token in tokens)
+    classes = sum(token.startswith((".", "[")) or (token.startswith(":") and not token.startswith("::")) for token in tokens)
+    return ids, classes, len(tokens) - ids - classes
+
+
+def _unreplaced_outlines(rules: list[tuple[str, str]], name_tags: dict[str, set[str]]) -> list[str]:
+    """Outline removals that no focus rule covering the same control makes up for.
+
+    A replacement drawn only with `outline` has to win the cascade against the
+    removal; other indicators are not undone by `outline: none`.
+    """
+    replacements: list[tuple[list[set[str]], bool, tuple | None]] = []
+    removals: list[tuple[str, str, tuple]] = []
+    for order, (selector, body) in enumerate(rules):
+        declarations = _split_declarations(body)
+        removed = [
+            (prop, value)
+            for prop, value in declarations
+            if prop in ("outline", "outline-width", "outline-style") and _OUTLINE_OFF_RE.match(value.lower())
+        ]
+        shown = _indicators(declarations)
+        for part in _selector_parts(selector):
+            if ":not(:focus" in part or "::-" in part or _UNFOCUSABLE_RE.search(part):
+                continue
+            compounds = _COMBINATOR_RE.split(part)
+            focused = next((index for index, compound in enumerate(compounds) if _FOCUS_PSEUDO_RE.search(compound)), None)
+            if shown and focused is not None:
+                outline_rank = None
+                if all(prop.startswith("outline") for prop, _ in shown):
+                    outline_rank = (any("!important" in value for _, value in shown), _specificity(part), order)
+                replacements.append((_compounds(" ".join(compounds[:focused + 1])), ":focus-within" in compounds[focused], outline_rank))
+            if removed and not _is_scroll_target(_compounds(part)[-1]):
+                prop, value = removed[0]
+                rank = ("!important" in value.lower(), _specificity(part) if part else (1, 0, 0), order)
+                removals.append((part, f"{prop}: {value}", rank))
+    def replaced(removed: list[set[str]], rank: tuple) -> bool:
+        return any(
+            (outline_rank is None or within or outline_rank > rank) and _covers(focus, within, removed)
+            for focus, within, outline_rank in replacements
+        )
+
+    unreplaced = []
+    for part, declaration, rank in removals:
+        compounds = _compounds(part)
+        if replaced(compounds, rank):
+            continue
+        used_on = [name_tags[name] for name in compounds[-1] if name in name_tags]
+        tags = set.intersection(*used_on) if used_on else set()
+        if tags and all(replaced([*compounds[:-1], compounds[-1] | {tag}], rank) for tag in tags):
+            continue
+        unreplaced.append(f"{part or 'style attribute'} {{ {declaration} }}")
+    return unreplaced
+
+
+def _is_scroll_target(compound: set[str]) -> bool:
+    return bool(compound & _SCROLL_TARGET_TAGS) or any(_MAIN_ROLE_RE.fullmatch(token) for token in compound)
+
+
 def find_craft_issues(html: str, features: FeatureModel | None = None) -> list[CraftIssue]:
     parser = _CraftParser()
     parser.feed(html)
@@ -252,9 +398,6 @@ def find_craft_issues(html: str, features: FeatureModel | None = None) -> list[C
     css_text = _CSS_COMMENT_RE.sub("", "\n".join(parser.css_chunks))
     rules = _innermost_rules(css_text) + [("", style) for style in parser.inline_styles]
     declarations = [(selector, prop, value) for selector, body in rules for prop, value in _split_declarations(body)]
-    has_focus_visible = ":focus-visible" in css_text.lower() or any(
-        ":focus-visible" in style.lower() for style in parser.inline_styles
-    )
     has_aspect_ratio = any(prop == "aspect-ratio" for _, prop, _ in declarations)
 
     issues: list[CraftIssue] = []
@@ -273,8 +416,6 @@ def find_craft_issues(html: str, features: FeatureModel | None = None) -> list[C
         lowered = value.lower()
         if prop in ("transition", "transition-property") and lowered.startswith("all"):
             add("transition-all", "quality", f"{prop}: {value}")
-        if prop == "outline" and not has_focus_visible and _OUTLINE_OFF_RE.match(lowered):
-            add("outline-removed", "quality", f"outline: {value}")
         if prop in ("filter", "backdrop-filter", "-webkit-backdrop-filter"):
             for number, unit in _BLUR_RE.findall(value):
                 if float(number) * (16 if unit.lower() == "rem" else 1) > _BLUR_LIMIT_PX:
@@ -289,6 +430,10 @@ def find_craft_issues(html: str, features: FeatureModel | None = None) -> list[C
             blues = [c for c, hue, sat in colors if 190 <= hue <= 250 and sat >= 0.3]
             if purples and blues and not all(c in palette for c in purples):
                 add("purple-blue-gradient", "ai_tell", gradient)
+
+    screen_rules = _innermost_rules(_without_print_rules(css_text)) + [("", style) for style in parser.inline_styles]
+    for detail in _unreplaced_outlines(screen_rules, parser.name_tags):
+        add("outline-removed", "quality", detail)
 
     for content in parser.viewports:
         lowered = content.lower()
@@ -343,7 +488,7 @@ def find_craft_issues(html: str, features: FeatureModel | None = None) -> list[C
 REFINABLE_CRAFT_RULES = ("transition-all", "outline-removed", "zoom-disabled")
 _REFINABLE_CRAFT_FIXES = {
     "transition-all": "list only the properties that change instead of `all` (e.g. `transition: color .2s, background-color .2s, transform .2s`)",
-    "outline-removed": "the page removes the focus outline and has no `:focus-visible` style; add a visible `:focus-visible` outline (e.g. `outline: 2px solid` in the accent color, `outline-offset: 2px`) for links, buttons, and form fields",
+    "outline-removed": "this rule removes the focus outline and no focus style for the same control replaces it; add a visible `:focus-visible` outline (e.g. `outline: 2px solid` in the accent color, `outline-offset: 2px`) for links, buttons, and form fields",
     "zoom-disabled": "remove `user-scalable=no` and any `maximum-scale` from the viewport meta so readers can zoom",
 }
 
