@@ -1,5 +1,6 @@
 import re
 
+from wra.browser.contrast import contrast_ratio
 from wra.designer.schema import DesignSpec
 from wra.validator.craft import _colors_in
 
@@ -52,6 +53,18 @@ _THEME_STYLE_RE = re.compile(rf"<style\b[^>]*\bid\s*=\s*[\"']?{THEME_STYLE_ID}[\
 _HEAD_CLOSE_RE = re.compile(r"</head\s*>", re.IGNORECASE)
 _HEAD_OPEN_RE = re.compile(r"<head\b[^>]*>", re.IGNORECASE)
 _BLANKED_RE = re.compile(r"<script\b.*?</script\s*>|<!--.*?-->", re.IGNORECASE | re.DOTALL)
+_COLOR_SCHEME_RE = re.compile(r"(?<![\w-])color-scheme\s*:", re.IGNORECASE)
+_META_SCHEME_RE = re.compile(r"""<meta\b[^>]*\bname\s*=\s*["']?color-scheme\b""", re.IGNORECASE)
+_CSS_RULE_RE = re.compile(r"([^{}]+)\{([^{}]*)\}")
+_THEME_TOKEN_RE = re.compile(r"\[data-(?:[\w-]*-)?(?:theme|mode|color-scheme)\]|\.(?:(?:theme|mode)-)?(?:light|dark)(?:-(?:theme|mode))?(?![\w-])", re.IGNORECASE)
+_ROOT_COMPOUND_RE = re.compile(r"(?:html|body|:root)(?![\w-])", re.IGNORECASE)
+_PREFERS_SCHEME_RE = re.compile(r"@media[^{};]*prefers-color-scheme[^{};]*\{", re.IGNORECASE)
+_COLOR_BG_RE = re.compile(r"(?<![\w-])--color-bg\s*:")
+_BACKGROUND_RE = re.compile(r"(?<![\w-])background(?:-color)?\s*:", re.IGNORECASE)
+_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
+_SCRIPT_RE = re.compile(r"<script\b[^>]*>(.*?)</script\s*>", re.IGNORECASE | re.DOTALL)
+_SCRIPT_SCHEME_RE = re.compile(r"""\.style\.colorScheme\s*=(?!=)|setProperty\(\s*["']color-scheme["']""")
+_ROOT_INLINE_SCHEME_RE = re.compile(r"""<(?:html|body)\b[^>]*\bstyle\s*=\s*["'][^>]*?(?<![\w-])color-scheme\s*:""", re.IGNORECASE)
 _AUTHOR_STYLE_RE = re.compile(r"""<style\b|<link\b(?=[^>]*\brel\s*=\s*["']?stylesheet)(?![^>]*\bhref\s*=\s*["']?(?:https?:)?//)""", re.IGNORECASE)
 _STYLE_ELEMENT_RE = re.compile(r"<!--.*?-->|<script\b.*?</script\s*>|(?P<open><style\b[^>]*>)(?P<css>.*?)</style\s*>", re.IGNORECASE | re.DOTALL)
 _CSS_OPAQUE_RE = re.compile(r"""/\*.*?(?:\*/|$)|"(?:\\.|[^"\\\n])*"?|'(?:\\.|[^'\\\n])*'?|\\.|(?<=url\()(?!\s*["'])[^)]*""", re.IGNORECASE | re.DOTALL)
@@ -186,9 +199,61 @@ def _is_bootstrap(design_spec: DesignSpec) -> bool:
     return "bootstrap" in design_spec.design.framework.css.name.lower()
 
 
-def _skeleton_css(design_spec: DesignSpec) -> str:
+def _is_dark(color: str) -> bool:
+    literals = _colors_in(color)
+    if not literals:
+        return False
+    rgb = tuple(int(literals[0][index:index + 2], 16) for index in (1, 3, 5))
+    return contrast_ratio(rgb, (0, 0, 0)) * 0.05 - 0.05 < 0.179
+
+
+def _toggles_theme(selector: str, body: str) -> bool:
+    """A theme class or attribute on the root or scoping the page, changing its background."""
+    sets_token = _COLOR_BG_RE.search(body) is not None
+    if not sets_token and not _BACKGROUND_RE.search(body):
+        return False
+    for part in re.sub(r"\[\s*([\w-]+)[^\]]*\]", r"[\1]", selector).split(","):
+        compounds = [compound for compound in re.split(r"[\s>+~]+", part.strip()) if compound]
+        for index, compound in enumerate(compounds):
+            token = _THEME_TOKEN_RE.search(compound)
+            if token and (_ROOT_COMPOUND_RE.match(compound) or index < len(compounds) - 1 or (sets_token and token.group(0) == compound)):
+                return True
+    return False
+
+
+def _scheme_media_changes_background(sheet: str) -> bool:
+    for media in _PREFERS_SCHEME_RE.finditer(sheet):
+        depth, end = 1, media.end()
+        while end < len(sheet) and depth:
+            depth += {"{": 1, "}": -1}.get(sheet[end], 0)
+            end += 1
+        for selector, body in _CSS_RULE_RE.findall(sheet[media.end():end]):
+            on_root = any(_ROOT_COMPOUND_RE.match(part.strip()) for part in selector.split(","))
+            if _COLOR_BG_RE.search(body) or (on_root and _BACKGROUND_RE.search(body)):
+                return True
+    return False
+
+
+def _declares_color_scheme(html: str) -> bool:
+    page = _THEME_STYLE_RE.sub("", html)
+    css = [element.group("css") for element in _STYLE_ELEMENT_RE.finditer(page) if element.group("css") is not None]
+    for sheet in (_CSS_OPAQUE_RE.sub(" ", sheet) for sheet in css):
+        if _COLOR_SCHEME_RE.search(sheet):
+            return True
+        if _scheme_media_changes_background(sheet) or any(_toggles_theme(selector, body) for selector, body in _CSS_RULE_RE.findall(sheet)):
+            return True
+    scripts = _SCRIPT_RE.findall(_COMMENT_RE.sub(" ", page))
+    if any(_SCRIPT_SCHEME_RE.search(script) for script in scripts):
+        return True
+    markup = _BLANKED_RE.sub(" ", page)
+    return _ROOT_INLINE_SCHEME_RE.search(markup) is not None or _META_SCHEME_RE.search(markup) is not None
+
+
+def _skeleton_css(design_spec: DesignSpec, author_scheme: bool) -> str:
     tokens = resolved_tokens(design_spec)
     declarations = [f"{token}:{value}" for token, value in tokens.items()]
+    if not author_scheme and _is_dark(tokens["--color-bg"]):
+        declarations.append("color-scheme:dark")
     if _is_bootstrap(design_spec):
         declarations += [f"{bootstrap}:var({token})" for bootstrap, token in _BOOTSTRAP_BRIDGE]
     return (
@@ -259,7 +324,7 @@ def ensure_theme_skeleton(html: str, design_spec: DesignSpec) -> tuple[str, list
     framework sheet, so the framework defaults give way to the design while the
     author's own rules still win. An existing block is rewritten in place.
     """
-    block = f'<style id="{THEME_STYLE_ID}" data-wra-repair="skeleton">\n{_skeleton_css(design_spec)}\n</style>'
+    block = f'<style id="{THEME_STYLE_ID}" data-wra-repair="skeleton">\n{_skeleton_css(design_spec, _declares_color_scheme(html))}\n</style>'
     existing = list(_THEME_STYLE_RE.finditer(html))
     if existing:
         rebuilt = html

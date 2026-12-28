@@ -22,11 +22,14 @@ _SELECTOR_HELPER = r"""
   }
 """
 
+_FINISH_ANIMATIONS = "document.getAnimations().forEach(a => { try { a.finish(); } catch (e) {} });"
+
 JS_OFF_SCRIPT = (
     "() => {"
     + _SELECTOR_HELPER
+    + "\n  "
+    + _FINISH_ANIMATIONS
     + r"""
-  document.getAnimations().forEach(a => { try { a.finish(); } catch (e) {} });
   const root = document.querySelector('main, [role=main]') || document.body;
   const styles = new Map();
   function styleOf(el) {
@@ -181,6 +184,18 @@ BUTTON_WRAP_SCRIPT = (
   return out;
 }"""
 )
+
+
+def measure_reduced_motion_hidden(page) -> tuple[int, int]:
+    """Return (hidden, total) body text characters while reduced motion is emulated."""
+    reduced = page.evaluate("matchMedia('(prefers-reduced-motion: reduce)').matches")
+    page.emulate_media(reduced_motion="reduce")
+    try:
+        page.wait_for_timeout(300)
+        text = page.evaluate(JS_OFF_SCRIPT.replace(_FINISH_ANIMATIONS, ""))
+    finally:
+        page.emulate_media(reduced_motion="reduce" if reduced else "no-preference")
+    return text["hidden"], text["total"]
 
 
 def _run_scripts(browser, page_url: str, allowed_root: Path, timeout_ms: int, java_script_enabled: bool, scripts: dict[str, str], wait_idle: bool) -> dict[str, Any]:

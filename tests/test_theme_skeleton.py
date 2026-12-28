@@ -206,3 +206,85 @@ def test_a_font_value_is_kept_only_when_it_is_valid_css(value: str, expected: st
     spec = _spec()
     spec.design.typography.body = value
     assert resolved_tokens(spec)["--font-body"] == expected
+
+
+@pytest.mark.parametrize("background,dark", [("#000", True), ("#102030", True), ("rgb(20, 20, 20)", True), ("#ffffff", False), ("#808080", False)])
+def test_a_dark_background_declares_a_dark_colour_scheme(background: str, dark: bool) -> None:
+    page, _ = ensure_theme_skeleton(BARE, _spec(background=background))
+
+    assert ("color-scheme:dark;" in page) is dark
+
+
+@pytest.mark.parametrize("css", [":root{color-scheme:light dark}", "html{ color-scheme : light }"])
+def test_an_authored_colour_scheme_is_not_overridden(css: str) -> None:
+    page, _ = ensure_theme_skeleton(BARE.replace("h1{margin:0}", css), _spec(background="#000"))
+
+    assert "color-scheme:dark;" not in page
+
+
+def test_a_colour_scheme_media_query_or_comment_is_not_an_authored_colour_scheme() -> None:
+    css = "/* color-scheme: light */@media (prefers-color-scheme: dark){p{margin:0}}"
+
+    page, _ = ensure_theme_skeleton(BARE.replace("h1{margin:0}", css), _spec(background="#000"))
+
+    assert "color-scheme:dark;" in page
+
+
+def test_a_rerun_keeps_the_dark_scheme_and_drops_it_when_the_design_turns_light() -> None:
+    dark, _ = ensure_theme_skeleton(BARE, _spec(background="#000"))
+    assert ensure_theme_skeleton(dark, _spec(background="#000")) == (dark, [])
+
+    light, repairs = ensure_theme_skeleton(dark, _spec(background="#fff"))
+    assert repairs and "color-scheme" not in light
+
+
+@pytest.mark.parametrize("extra", [
+    '<meta name="color-scheme" content="light dark">',
+    '<style>[data-theme="light"]{--color-bg:#fff}</style>',
+    "<style>:root.light-mode{ --color-bg: #fff }</style>",
+    "<style>@media screen{body.light{--color-bg:#fff}}</style>",
+    "<script>document.documentElement.style.colorScheme = 'light';</script>",
+    "<script>root.style.setProperty('color-scheme', mode)</script>",
+])
+def test_an_author_controlled_scheme_is_not_overridden(extra: str) -> None:
+    page, _ = ensure_theme_skeleton(BARE.replace("</head>", f"{extra}</head>"), _spec(background="#000"))
+
+    assert "color-scheme:dark;" not in page
+
+
+@pytest.mark.parametrize("extra", [
+    "<style>:root{--color-bg:#000}</style>",
+    "<style>.card{--color-bg:#111}.highlight{--color-bg:#222}</style>",
+    "<style>.dark{color:#eee}</style>",
+    '<!-- <meta name="color-scheme" content="light"> -->',
+])
+def test_a_plain_token_declaration_is_not_a_theme_toggle(extra: str) -> None:
+    page, _ = ensure_theme_skeleton(BARE.replace("</head>", f"{extra}</head>"), _spec(background="#000"))
+
+    assert "color-scheme:dark;" in page
+
+
+@pytest.mark.parametrize("css", [
+    "@media (prefers-color-scheme:light){:root{--color-bg:#fff}}",
+    "@media (prefers-color-scheme: light){ body{background:#fff} }",
+    "html.light body{background:#fff}",
+    ':root[data-theme="light"]{background-color:#fff}',
+    ".light-mode .card{background:#fff}",
+])
+def test_a_rule_that_can_turn_the_page_light_is_author_controlled(css: str) -> None:
+    page, _ = ensure_theme_skeleton(BARE.replace("h1{margin:0}", css), _spec(background="#000"))
+
+    assert "color-scheme:dark;" not in page
+
+
+@pytest.mark.parametrize("css", [
+    ".light-card{background:#fff}",
+    ".theme-badge{background:#fff}",
+    ".light-card p{background:#fff}",
+    "body .dark{background:#111}",
+    "@media (prefers-color-scheme:light){.card{background:#fff}}",
+])
+def test_a_component_background_is_not_a_theme_toggle(css: str) -> None:
+    page, _ = ensure_theme_skeleton(BARE.replace("h1{margin:0}", css), _spec(background="#000"))
+
+    assert "color-scheme:dark;" in page
