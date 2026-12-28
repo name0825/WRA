@@ -100,7 +100,7 @@ def test_an_extracted_colour_function_needs_numeric_arguments_and_names_lose_ext
     ("'JetBrains Mono', Consolas, monospace", "'Noto Sans KR', sans-serif", "'JetBrains Mono', Consolas, Menlo, \"Noto Sans KR\", \"Apple SD Gothic Neo\", \"Malgun Gothic\", monospace"),
     ("'JetBrains Mono', monospace", "Pretendard 400", "'JetBrains Mono', Consolas, Menlo, \"Pretendard\", \"Apple SD Gothic Neo\", \"Malgun Gothic\", monospace"),
     ("'JetBrains Mono', monospace", "Noto Sans KR 400, 17px", "'JetBrains Mono', Consolas, Menlo, \"Noto Sans KR\", \"Apple SD Gothic Neo\", \"Malgun Gothic\", monospace"),
-    ("'JetBrains Mono', monospace", "Pretendard (400)", "'JetBrains Mono', monospace"),
+    ("'JetBrains Mono', monospace", "Pretendard (400)", "'JetBrains Mono', Consolas, Menlo, \"Pretendard\", \"Apple SD Gothic Neo\", \"Malgun Gothic\", monospace"),
     ("'Nanum Gothic Coding', monospace", "Pretendard", "'Nanum Gothic Coding', monospace"),
     ("'JetBrains Mono', monospace", "Inter, sans-serif", "'JetBrains Mono', monospace"),
     ("Inter, sans-serif", "Pretendard", "Inter, sans-serif"),
@@ -186,3 +186,23 @@ def test_self_referencing_tokens_are_dropped():
 ])
 def test_other_declarations_are_left_alone(page):
     assert drop_self_referencing_tokens(page) == (page, [])
+
+
+@pytest.mark.parametrize("value,expected", [
+    ("Pretendard Variable, 본문 17px, 행간 1.6", '"Pretendard Variable", sans-serif'),
+    ("Pretendard Variable, sans-serif, 본문 17px, 행간 1.6", '"Pretendard Variable", sans-serif'),
+    ("Exo 2", '"Exo 2", sans-serif'),
+    ("Source Sans 3, sans-serif", '"Source Sans 3", sans-serif'),
+    ("Source Serif 4", '"Source Serif 4", serif'),
+    ("Pretendard, 제목 굵게", '"Pretendard", sans-serif'),
+    ("본문 Pretendard 17px", DEFAULT_TOKENS["--font-body"]),
+    ("Pretendard Variable, sans-serif", "Pretendard Variable, sans-serif"),
+    ('"Exo 2", -apple-system, sans-serif', '"Exo 2", -apple-system, sans-serif'),
+    ("var(--font-sans), sans-serif", "var(--font-sans), sans-serif"),
+    ("나눔고딕", "나눔고딕, sans-serif"),
+    ("맑은 고딕, sans-serif", "맑은 고딕, sans-serif"),
+])
+def test_a_font_value_is_kept_only_when_it_is_valid_css(value: str, expected: str) -> None:
+    spec = _spec()
+    spec.design.typography.body = value
+    assert resolved_tokens(spec)["--font-body"] == expected

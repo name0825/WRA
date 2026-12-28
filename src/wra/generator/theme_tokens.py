@@ -37,6 +37,9 @@ _FONT_WEIGHT_RE = re.compile(r"\s+[1-9]00$")
 _HANGUL_RE = re.compile(r"[\uac00-\ud7a3\u3131-\u318e]")
 _LEADING_PROSE_WORDS = frozenset("a an the use using set keep pair choose primary heading headings headline headlines body title titles font fonts".split())
 _HANGUL_FAMILY_RE = re.compile(r"(?:pretendard|suit\b|spoqa han sans|nanum|malgun gothic|apple sd gothic neo|gothic a1|gowun)|.*(?: kr|kr variable)$", re.IGNORECASE)
+_CSS_IDENTIFIER = r"(?:--|-?(?:[A-Za-z_]|[^\x00-\x7f]))(?:[A-Za-z0-9_-]|[^\x00-\x7f])*"
+_CSS_FAMILY_RE = re.compile(rf"""\"[^"\\\n]*\"|'[^'\\\n]*'|var\(\s*--[\w-]+\s*\)|{_CSS_IDENTIFIER}(?:\s+{_CSS_IDENTIFIER})*""")
+_FONT_DETAIL_RE = re.compile(r"\d\s*(?:px|r?em|pt|%)|\d\.\d|^(?:본문|제목|행간|자간|줄\s*간격|굵기|두께|크기|글꼴|폰트)(?:은|는|용)?(?!\S)", re.IGNORECASE)
 _BOOTSTRAP_BRIDGE = (
     ("--bs-body-bg", "--color-bg"),
     ("--bs-body-color", "--color-text"),
@@ -66,7 +69,7 @@ def _usable_color(value: str) -> bool:
 def _usable_font(value: str) -> bool:
     if not value or len(value) > 120 or re.search(r"[;{}<>]", value):
         return False
-    return all(part.strip() and len(part.strip().split()) <= 4 and len(part.strip()) <= 40 for part in value.split(","))
+    return all(_CSS_FAMILY_RE.fullmatch(part.strip()) and len(part.strip().split()) <= 4 and len(part.strip()) <= 40 and not _FONT_DETAIL_RE.search(part.strip().strip("\"'")) for part in value.split(","))
 
 
 def _extractable_color(literal: str) -> bool:
@@ -90,6 +93,7 @@ def _is_font_name(name: str) -> bool:
         0 < len(words) <= 4
         and len(name) <= 40
         and not re.search(r"[;{}<>\"\\]", name)
+        and not _FONT_DETAIL_RE.search(name)
         and words[0].lower() not in _LEADING_PROSE_WORDS
         and all(word[0].isupper() or word[0].isdigit() or _HANGUL_RE.match(word[0]) for word in words)
     )
