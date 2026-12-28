@@ -17,6 +17,7 @@ from wra.core.publication import recover_publication
 from wra.generator.generator import GeneratorContextError, _guarded
 from wra.generator.anchor_offset_repair import reapply_anchor_offset
 from wra.generator.focus_repair import repair_invisible_focus
+from wra.generator.hangul_wrap import repair_small_hangul_tracking
 from wra.generator.logo_insert import insert_missing_logo
 from wra.generator.menu_position_repair import reapply_menu_position
 from wra.generator.menu_toggle_repair import reapply_menu_toggle
@@ -872,6 +873,9 @@ class IterationEngine:
                 if anchor_offset_repairs:
                     logger.info("Repaired anchor offset: %s", anchor_offset_repairs)
             if any(note.startswith("applied the site ") for note in chrome_repairs):
+                html, tracking_repairs = _guarded(repair_small_hangul_tracking, html, asset_root=output_manager.run_dir)
+                if tracking_repairs:
+                    logger.info("Repaired Hangul tracking: %s", tracking_repairs)
                 html, focus_repairs = _guarded(repair_invisible_focus, html, asset_root=output_manager.run_dir)
                 if focus_repairs:
                     logger.info("Repaired invisible focus: %s", focus_repairs)

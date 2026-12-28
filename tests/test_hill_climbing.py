@@ -1259,3 +1259,21 @@ def test_only_an_overflow_the_redesign_introduced_blocks_a_source_page(tmp_path:
     assert browser.source_calls == measured
     if violated:
         assert any("320px" in item for item in seen)
+
+
+def test_hangul_tracking_is_repaired_again_after_the_site_chrome_and_before_focus(tmp_path: Path, monkeypatch) -> None:
+    calls: list[str] = []
+
+    def spy(name):
+        def repair(html, asset_root=None):
+            calls.append(name)
+            return html, []
+
+        return repair
+
+    monkeypatch.setattr("wra.core.iteration.repair_small_hangul_tracking", spy("tracking"))
+    monkeypatch.setattr("wra.core.iteration.repair_invisible_focus", spy("focus"))
+
+    _run_site(tmp_path, monkeypatch, [WORKING_MENU, WORKING_MENU], iterations=2)
+
+    assert calls and calls == ["tracking", "focus"] * (len(calls) // 2)

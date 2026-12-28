@@ -1,7 +1,7 @@
 import pytest
 
 from wra.core.models import Content, FeatureModel, SourceAssets, StyleDigest
-from wra.validator.craft import find_craft_issues, find_refinable_craft_defects
+from wra.validator.craft import find_craft_issues, find_heading_level_skips, find_refinable_craft_defects
 
 
 def _rules(html: str, features: FeatureModel | None = None) -> set[str]:
@@ -195,6 +195,18 @@ def test_refinable_craft_defects_return_fixable_rules_only() -> None:
     assert not any("blur" in defect for defect in defects)
 
 
+def test_heading_level_skip_positive_and_negative() -> None:
+    assert find_heading_level_skips("<h1>소개</h1><h3>경력</h3>") == ["<h3> '경력' follows <h1> '소개': use sequential levels, keep the visual style"]
+    assert "heading-level-skip" in _rules("<h1>a</h1><h3>b</h3>")
+    assert find_heading_level_skips("<h1>a</h1><h2>b</h2><h3>c</h3><h2>d</h2>") == []
+    assert find_heading_level_skips("<h3>a</h3><h2>b</h2>") == []
+
+
+def test_heading_level_skip_ignores_hidden_headings() -> None:
+    for hidden in ('<h3 aria-hidden="true">b</h3>', '<div aria-hidden="true"><br><h3>b</h3></div>', "<h3 hidden>b</h3>", '<h3 style="display: none">b</h3>', "<template><h3>b</h3></template>"):
+        assert find_heading_level_skips(f"<h1>a</h1>{hidden}<h2>c</h2>") == []
+
+
 def test_outline_removed_lets_tag_focus_rules_cover_the_classes_used_on_those_tags() -> None:
     shadow = "button:focus-visible { box-shadow: 0 0 0 2px red; }"
     assert "outline-removed" not in _rules(_style(f".btn {{ outline: none; }} {shadow}", '<button class="btn">a</button>'))
@@ -216,3 +228,11 @@ def test_outline_removed_ignores_skip_link_targets(selector: str) -> None:
 ])
 def test_outline_removed_rejects_invisible_replacements(replacement: str) -> None:
     assert "outline-removed" in _rules(_style("a { outline: none; } " + replacement))
+
+
+def test_heading_level_skip_honours_roles_implied_closes_and_hidden_selectors() -> None:
+    assert find_heading_level_skips('<h1>a</h1><div role="heading" aria-level="3">b</div>') and not find_heading_level_skips('<h1>a</h1><div role="heading" aria-level="2">b</div><h3>c</h3>')
+    for skipped in ('<h3 role="presentation">b</h3>', '<h3 role="none">b</h3>', "<noscript><h3>b</h3></noscript>", '<style>.x,#y{display:none}</style><div class="x"><h3>b</h3></div><h3 id="y">b</h3>'):
+        assert find_heading_level_skips(f"<h1>a</h1>{skipped}<h2>c</h2>") == []
+    for shown in ("<div><p hidden>x</div><h3>b</h3>", "<p hidden>x<div></div><h3>b</h3>", "<ul><li hidden>x<li><h3>b</h3></ul>", "<style>@media print{.x{display:none}}</style><h3 class=x>b</h3>"):
+        assert find_heading_level_skips(f"<h1>a</h1>{shown}")

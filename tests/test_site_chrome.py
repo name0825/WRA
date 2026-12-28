@@ -90,11 +90,11 @@ def test_aria_current_and_the_active_class_follow_the_page() -> None:
 
 
 def test_contrast_markers_are_not_carried_over() -> None:
-    lead = LEAD.replace("Lead footer", '<p data-wra-contrast="3" data-wra-focus="1">Lead footer</p>')
+    lead = LEAD.replace("Lead footer", '<p data-wra-contrast="3" data-wra-tracking="1" data-wra-focus="1">Lead footer</p>')
 
     chrome = extract_site_chrome(lead)
 
-    assert "data-wra-contrast" not in chrome.footer and "data-wra-focus" not in chrome.footer
+    assert "data-wra-contrast" not in chrome.footer and "data-wra-tracking" not in chrome.footer and "data-wra-focus" not in chrome.footer
     assert "data-wra-contrast" not in apply_site_chrome(SIBLING, chrome, "about.html", _always)[0]
 
 

@@ -17,7 +17,7 @@ from wra.generator.logo_repair import repair_oversized_header_logo
 from wra.generator.main_repair import repair_missing_main
 from wra.generator.menu_position_repair import repair_menu_position
 from wra.generator.menu_toggle_repair import reapply_menu_toggle
-from wra.generator.hangul_wrap import repair_hangul_wrap
+from wra.generator.hangul_wrap import repair_hangul_wrap, repair_small_hangul_tracking
 from wra.generator.motion_repair import repair_reduced_motion
 from wra.generator.record_sync import sync_brief_records
 from wra.generator.reveal_repair import repair_js_off_hidden
@@ -205,6 +205,9 @@ class HTMLRefiner:
                 refined, hangul_wrap_repairs = _guarded(repair_hangul_wrap, refined)
                 if hangul_wrap_repairs:
                     logger.info("Repaired Hangul wrapping: %s", hangul_wrap_repairs)
+                refined, tracking_repairs = _guarded(repair_small_hangul_tracking, refined, asset_root=asset_root)
+                if tracking_repairs:
+                    logger.info("Repaired Hangul tracking: %s", tracking_repairs)
                 refined, motion_repairs = _guarded(repair_reduced_motion, refined)
                 if motion_repairs:
                     logger.info("Repaired reduced motion: %s", motion_repairs)

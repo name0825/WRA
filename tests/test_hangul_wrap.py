@@ -2,7 +2,7 @@ import importlib.util
 
 import pytest
 
-from wra.generator.hangul_wrap import repair_hangul_wrap
+from wra.generator.hangul_wrap import repair_hangul_wrap, repair_small_hangul_tracking
 
 
 def _page(body: str, style: str = "") -> str:
@@ -166,3 +166,75 @@ def test_body_text_keeps_words_and_a_long_word_does_not_overflow():
             browser.close()
     assert word_break == "keep-all"
     assert scroll <= client
+
+
+def _spacings(html: str, ids: list[str]) -> list[str]:
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        try:
+            page = browser.new_page()
+            page.set_content(html)
+            return page.evaluate("ids => ids.map(id => getComputedStyle(document.getElementById(id)).letterSpacing)", ids)
+        finally:
+            browser.close()
+
+
+@pytest.mark.skipif(importlib.util.find_spec("playwright") is None, reason="playwright not installed")
+def test_small_hangul_negative_tracking_is_removed_and_others_keep_theirs():
+    html = _page(
+        '<p id="small">작은 글씨</p><h2 id="large">큰 제목</h2><p id="latin">Latin only</p>'
+        '<div id="parent">부모 <span id="child_latin">Latin</span><b id="child_large">큰 자식</b><i id="child_small">자식</i></div>',
+        "body{letter-spacing:-1px}#small{font-size:23.9px}#large,#child_large{font-size:24px}",
+    )
+    out, repairs = repair_small_hangul_tracking(html)
+    assert len(repairs) == 6
+    assert _spacings(out, ["small", "large", "latin", "parent", "child_latin", "child_large", "child_small"]) == ["normal", "-1px", "-1px", "normal", "-1px", "-1px", "normal"]
+    assert repair_small_hangul_tracking(out) == (out, [])
+
+
+def test_tracking_repair_skips_pages_without_negative_tracking():
+    html = _page('<p style="letter-spacing:0.1em">작은 글씨</p>')
+    assert repair_small_hangul_tracking(html) == (html, [])
+
+
+def _spacings_at(html: str, width: int, ids: list[str]) -> list[str]:
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        try:
+            page = browser.new_page(viewport={"width": width, "height": 800})
+            page.set_content(html)
+            return page.evaluate("ids => ids.map(id => getComputedStyle(document.getElementById(id)).letterSpacing)", ids)
+        finally:
+            browser.close()
+
+
+@pytest.mark.skipif(importlib.util.find_spec("playwright") is None, reason="playwright not installed")
+def test_tracking_rules_are_rebuilt_after_a_redesign():
+    body = '<div id="parent">부모 <span id="child">자식</span></div>'
+    first, _ = repair_small_hangul_tracking(_page(body, "#parent{letter-spacing:-1px}#child{font-size:30px}"))
+    redesigned = first.replace("#child{font-size:30px}", "#parent{font-size:40px}#child{font-size:18px}")
+    out, repairs = repair_small_hangul_tracking(redesigned)
+    assert repairs
+    assert _spacings_at(out, 1280, ["parent", "child"]) == ["-1px", "normal"]
+    spaced = out.replace("#parent{letter-spacing:-1px}", "#parent{letter-spacing:2px}")
+    cleared, _ = repair_small_hangul_tracking(spaced)
+    assert "data-wra-tracking" not in cleared
+    assert _spacings_at(cleared, 1280, ["parent", "child"]) == ["2px", "2px"]
+
+
+@pytest.mark.skipif(importlib.util.find_spec("playwright") is None, reason="playwright not installed")
+def test_tracking_is_repaired_per_width():
+    html = _page(
+        '<p id="grows">모바일에서 큰 글</p><p id="shrinks">모바일에서 작은 글</p><div id="parent">부모 <span id="child">Latin</span></div>',
+        "p,#parent{letter-spacing:-1px}#grows{font-size:20px}#shrinks{font-size:clamp(20px,3vw,30px)}"
+        "@media (max-width:600px){#grows{font-size:28px}#parent{letter-spacing:0}}",
+    )
+    out, repairs = repair_small_hangul_tracking(html)
+    assert repairs
+    assert _spacings_at(out, 1280, ["grows", "shrinks", "parent", "child"]) == ["normal", "-1px", "normal", "-1px"]
+    assert _spacings_at(out, 390, ["grows", "shrinks", "parent", "child"]) == ["-1px", "normal", "normal", "normal"]
+    assert repair_small_hangul_tracking(out) == (out, [])

@@ -55,6 +55,13 @@ _TAILWIND_VIOLETS = frozenset({
 _TEXT_TAGS = frozenset({"a", "button", "h1", "h2", "h3", "h4", "h5", "h6"})
 _CLICKABLE_TAGS = frozenset({"div", "span", "li"})
 _NATIVE_CONTROLS = frozenset({"a", "button", "input", "summary"})
+_HEADING_TAGS = frozenset({"h1", "h2", "h3", "h4", "h5", "h6"})
+_VOID_TAGS = frozenset("area base br col embed hr img input link meta source track wbr".split())
+_HIDDEN_STYLE_RE = re.compile(r"(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)", re.IGNORECASE)
+_HIDDEN_DISPLAY_RE = re.compile(r"(?:^|;)\s*display\s*:\s*none", re.IGNORECASE)
+_SINGLE_SELECTOR_RE = re.compile(r"[.#][\w-]+")
+_STYLE_BLOCK_RE = re.compile(r"<style([^>]*)>(.*?)</style\s*>", re.IGNORECASE | re.DOTALL)
+_CLOSES_P = frozenset("address article aside blockquote dd details div dl dt fieldset figcaption figure footer form h1 h2 h3 h4 h5 h6 header hr li main menu nav ol p pre section table ul".split())
 
 
 @dataclass(frozen=True)
@@ -126,6 +133,106 @@ class _CraftParser(HTMLParser):
 
     def _finalize(self, tag: str, parts: list[str]) -> None:
         self.element_texts.append((tag, " ".join("".join(parts).split())))
+
+
+def _hidden_selectors(html: str) -> set[str]:
+    css = _CSS_COMMENT_RE.sub("", "\n".join(match[2] for match in _STYLE_BLOCK_RE.finditer(html) if "media=" not in match[1].lower()))
+    while media := re.search(r"@media[^{]*\{", css):
+        depth, end = 1, media.end()
+        while end < len(css) and depth:
+            depth += {"{": 1, "}": -1}.get(css[end], 0)
+            end += 1
+        css = css[:media.start()] + css[end:]
+    return {
+        part.strip()
+        for selector, body in _innermost_rules(css)
+        if _HIDDEN_DISPLAY_RE.search(body)
+        for part in selector.split(",")
+        if _SINGLE_SELECTOR_RE.fullmatch(part.strip())
+    }
+
+
+class _HeadingParser(HTMLParser):
+    def __init__(self, hidden_selectors: set[str]) -> None:
+        super().__init__(convert_charrefs=True)
+        self.headings: list[tuple[int, str]] = []
+        self._hidden_selectors = hidden_selectors
+        self._stack: list[tuple[str, bool]] = []
+        self._open: tuple[int, list[str], int] | None = None
+
+    def _close_implied(self, names: tuple[str, ...], boundaries: tuple[str, ...]) -> None:
+        for index in range(len(self._stack) - 1, -1, -1):
+            if self._stack[index][0] in boundaries:
+                return
+            if self._stack[index][0] in names:
+                self._truncate(index)
+                return
+
+    def _truncate(self, depth: int) -> None:
+        del self._stack[depth:]
+        if self._open and depth < self._open[2]:
+            self._finish()
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in _CLOSES_P:
+            self._close_implied(("p",), ("button", "table", "td", "th"))
+        if tag == "li":
+            self._close_implied(("li",), ("ul", "ol", "menu"))
+        if tag in _VOID_TAGS:
+            return
+        attr = dict(attrs)
+        selectors = {f".{name}" for name in (attr.get("class") or "").split()} | {f"#{attr.get('id')}"}
+        hidden = (
+            (bool(self._stack) and self._stack[-1][1])
+            or tag in ("script", "style", "template", "noscript")
+            or "hidden" in attr
+            or (attr.get("aria-hidden") or "").lower() == "true"
+            or bool(_HIDDEN_STYLE_RE.search(attr.get("style") or ""))
+            or not self._hidden_selectors.isdisjoint(selectors)
+        )
+        self._stack.append((tag, hidden))
+        role = (attr.get("role") or "").strip().lower()
+        if tag not in _HEADING_TAGS and role != "heading":
+            return
+        self._finish()
+        if hidden or role in ("presentation", "none"):
+            return
+        level = (attr.get("aria-level") or "").strip()
+        default = int(tag[1]) if tag in _HEADING_TAGS else 2
+        self._open = (int(level) if level.isdecimal() and int(level) else default, [], len(self._stack))
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in _HEADING_TAGS:
+            self._finish()
+        for index in range(len(self._stack) - 1, -1, -1):
+            if self._stack[index][0] == tag:
+                self._truncate(index)
+                return
+
+    def handle_data(self, data: str) -> None:
+        if self._open and not (self._stack and self._stack[-1][1]):
+            self._open[1].append(data)
+
+    def close(self) -> None:
+        super().close()
+        self._finish()
+
+    def _finish(self) -> None:
+        if self._open:
+            level, parts, _ = self._open
+            self.headings.append((level, " ".join("".join(parts).split())))
+            self._open = None
+
+
+def find_heading_level_skips(html: str) -> list[str]:
+    parser = _HeadingParser(_hidden_selectors(html))
+    parser.feed(html)
+    parser.close()
+    return [
+        f"<h{level}> '{text[:20]}' follows <h{previous}> '{previous_text[:20]}': use sequential levels, keep the visual style"
+        for (previous, previous_text), (level, text) in zip(parser.headings, parser.headings[1:])
+        if level - previous > 1
+    ]
 
 
 def _split_declarations(body: str) -> list[tuple[str, str]]:
@@ -455,6 +562,9 @@ def find_craft_issues(html: str, features: FeatureModel | None = None) -> list[C
     for detail in parser.clickables:
         add("clickable-non-control", "quality", detail)
 
+    for detail in find_heading_level_skips(html):
+        add("heading-level-skip", "quality", detail)
+
     for tag, text in parser.element_texts:
         for emoji in _EMOJI_RE.findall(text):
             if emoji not in source_text:
@@ -485,11 +595,12 @@ def find_craft_issues(html: str, features: FeatureModel | None = None) -> list[C
     return issues
 
 
-REFINABLE_CRAFT_RULES = ("transition-all", "outline-removed", "zoom-disabled")
+REFINABLE_CRAFT_RULES = ("transition-all", "outline-removed", "zoom-disabled", "heading-level-skip")
 _REFINABLE_CRAFT_FIXES = {
     "transition-all": "list only the properties that change instead of `all` (e.g. `transition: color .2s, background-color .2s, transform .2s`)",
     "outline-removed": "this rule removes the focus outline and no focus style for the same control replaces it; add a visible `:focus-visible` outline (e.g. `outline: 2px solid` in the accent color, `outline-offset: 2px`) for links, buttons, and form fields",
     "zoom-disabled": "remove `user-scalable=no` and any `maximum-scale` from the viewport meta so readers can zoom",
+    "heading-level-skip": "rename the heading tag and carry over any tag-selector styles",
 }
 
 

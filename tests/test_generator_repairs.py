@@ -1,6 +1,14 @@
+import importlib.util
+
+import pytest
+
 from wra.core.models import FeatureModel, FrameworkConfig
+from wra.generator.contrast_repair import repair_low_contrast
+from wra.generator.focus_repair import repair_invisible_focus
 from wra.generator.generator import HTMLGenerator
+from wra.generator.hangul_wrap import repair_hangul_wrap, repair_small_hangul_tracking
 from wra.generator.main_repair import repair_missing_main
+from wra.generator.motion_repair import repair_reduced_motion
 from wra.generator.theme_tokens import root_block
 from wra.validator.structure import validate_structure
 
@@ -87,3 +95,23 @@ def test_main_unchanged_when_footer_not_found_at_top_level():
     html = _PAGE.format(body="<section><div>a</section><footer>F</footer>")
 
     assert repair_missing_main(html) == (html, [])
+
+
+@pytest.mark.skipif(importlib.util.find_spec("playwright") is None, reason="playwright not installed")
+def test_browser_repair_chain_is_byte_identical_on_a_second_run() -> None:
+    html = (
+        "<!DOCTYPE html><html><head><style>body{background:#fff;color:#111;letter-spacing:-1px}"
+        "a{color:#111;transition:color .3s;animation:fade 1s}@keyframes fade{from{opacity:0}}"
+        "a:hover{color:#ddd}a:focus{outline:none}.low{color:#bbb}</style></head>"
+        '<body><h1>한글 제목</h1><p class="low">흐린 글씨</p><a href="#a" class="low">링크</a></body></html>'
+    )
+
+    def chain(page: str) -> str:
+        for repair in (repair_hangul_wrap, repair_small_hangul_tracking, repair_reduced_motion, repair_low_contrast, repair_invisible_focus):
+            page, _ = repair(page)
+        return page
+
+    first = chain(html)
+    for name in ("hangul-wrap", "hangul-tracking", "reduced-motion", "contrast", "focus"):
+        assert f'data-wra-repair="{name}"' in first
+    assert chain(first) == first

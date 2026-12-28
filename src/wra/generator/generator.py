@@ -36,7 +36,7 @@ from .table_wrap_repair import repair_wide_tables
 from .script_repair import repair_script_mixing
 from .skiplink_repair import repair_protruding_skip_link
 from .style_check import find_missing_stylesheet, find_undefined_classes
-from .hangul_wrap import repair_hangul_wrap
+from .hangul_wrap import repair_hangul_wrap, repair_small_hangul_tracking
 from .motion_repair import repair_reduced_motion
 from .squeeze_repair import repair_squeezed_text
 from .theme_repair import repair_overridden_root_theme
@@ -211,6 +211,9 @@ class HTMLGenerator:
                 html, hangul_wrap_repairs = _guarded(repair_hangul_wrap, html)
                 if hangul_wrap_repairs:
                     logger.info("Repaired Hangul wrapping: %s", hangul_wrap_repairs)
+                html, tracking_repairs = _guarded(repair_small_hangul_tracking, html, asset_root=asset_root)
+                if tracking_repairs:
+                    logger.info("Repaired Hangul tracking: %s", tracking_repairs)
                 html, motion_repairs = _guarded(repair_reduced_motion, html)
                 if motion_repairs:
                     logger.info("Repaired reduced motion: %s", motion_repairs)
