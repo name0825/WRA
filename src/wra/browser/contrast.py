@@ -11,6 +11,8 @@ z-index or stacking layer); anything not provable stays unknown.
 """
 
 import re
+import time
+from typing import NamedTuple
 
 from wra.browser.models import ContrastFailure
 
@@ -55,7 +57,7 @@ RGB_HELPER_JS = """  const rgbCache = new Map();
     return result;
   };"""
 
-CONTRAST_CANDIDATES_SCRIPT = """() => {
+CONTRAST_CANDIDATES_SCRIPT = """(root) => {
   const TRANSPARENT = /^rgba\\([^)]*,\\s*0\\)$/;
 """ + RGB_HELPER_JS + """
   const skipTags = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'OPTION', 'TITLE']);
@@ -121,7 +123,8 @@ CONTRAST_CANDIDATES_SCRIPT = """() => {
   };
   const seen = new Set();
   const out = [];
-  for (const el of all) {
+  let unknownBackgrounds = 0;
+  for (const el of root ? all.filter((e) => root.contains(e)) : all) {
     if (out.length >= 1000) break;
     if (skipTags.has(el.tagName) || el.closest('svg')) continue;
     let text = '';
@@ -147,7 +150,7 @@ CONTRAST_CANDIDATES_SCRIPT = """() => {
         if (background.startsWith('rgb(')) { base = node; break; }
       }
     }
-    if (unknown) continue;
+    if (unknown) { unknownBackgrounds++; continue; }
     let baseCovers = null;
     for (const [other, otherRect] of painted) {
       if (other === el || other.contains(el) || el.contains(other)) continue;
@@ -163,17 +166,142 @@ CONTRAST_CANDIDATES_SCRIPT = """() => {
         break;
       }
     }
-    if (unknown) continue;
-    const color = rgb(style.webkitTextFillColor || style.color);
+    if (unknown) { unknownBackgrounds++; continue; }
+    const color =rgb(style.webkitTextFillColor || style.color);
     const snippet = text.slice(0, 60);
     const idx = el.getAttribute('data-wra-i');
     const key = color + '|' + layers.join('|') + '|' + snippet + '|' + (idx || '');
     if (seen.has(key)) continue;
     seen.add(key);
-    out.push({text: snippet, color, layers, size: parseFloat(style.fontSize) || 0, weight: parseInt(style.fontWeight, 10) || 400, idx});
+    out.push({text: snippet, color, layers, size: parseFloat(style.fontSize) || 0, weight: parseInt(style.fontWeight, 10) || 400, idx,
+      ...(root ? {position: all.indexOf(el), owned: !TRANSPARENT.test(rgb(style.backgroundColor)), repairable: el.closest('a, button, [role="button"], [data-wra-contrast]') !== null} : {})});
   }
-  return out;
+  return root ? {candidates: out, unknown: unknownBackgrounds} : out;
 }"""
+
+HOVER_TIMEOUT_MS = 500
+HOVER_RETRY_TIMEOUT_MS = 200
+HOVER_SETTLE_MS = 1000
+HOVER_DEADLINE_SECONDS = 20.0
+
+HOVER_CONTRAST_TARGETS_SCRIPT = """(limit) => {
+  const interactive = 'a, button, [role="button"]';
+  const targets = Array.from(document.querySelectorAll(limit === null ? interactive + ', [data-wra-contrast]' : interactive)).filter((el) => {
+    const rect = el.getBoundingClientRect();
+    if (!el.textContent.trim() || rect.width < 2 || rect.height < 2 || rect.right + scrollX <= 0 || rect.bottom + scrollY <= 0) return false;
+    return el.checkVisibility({opacityProperty: true, visibilityProperty: true}) && getComputedStyle(el).pointerEvents !== 'none';
+  });
+  return limit === null ? targets : targets.slice(0, limit);
+}"""
+
+HOVER_SETTLED_SCRIPT = """(el, cap) => {
+  const related = document.getAnimations().filter((animation) => {
+    const target = animation.effect && animation.effect.target;
+    return target && Number.isFinite(animation.effect.getComputedTiming().endTime) && (target.contains(el) || el.contains(target));
+  });
+  return Promise.race([Promise.allSettled(related.map((animation) => animation.finished)), new Promise((resolve) => setTimeout(resolve, cap))]).then(() => null);
+}"""
+
+
+HOVER_STATE_SCRIPT = """() => ({
+  backgrounds: new Map(Array.from(document.querySelectorAll('body *'), (el) => [el, getComputedStyle(el).backgroundColor])),
+  scopes: new Set(),
+})"""
+
+HOVER_SCOPES_SCRIPT = """(el, state) => {
+  for (let node = el.parentElement; node; node = node.parentElement) {
+    if (state.backgrounds.has(node) && !node.matches('a, button, [role="button"]') && getComputedStyle(node).backgroundColor !== state.backgrounds.get(node)) state.scopes.add(node);
+  }
+}"""
+
+EXPOSED_POINT_SCRIPT = """(el) => {
+  el.scrollIntoView({block: 'center', behavior: 'instant'});
+  const rect = el.getBoundingClientRect();
+  const steps = (size) => [3, size / 4, size / 2, size * 3 / 4, size - 3];
+  for (const y of steps(rect.height)) for (const x of steps(rect.width)) {
+    if (document.elementFromPoint(rect.left + x, rect.top + y) === el) return {x: x - el.clientLeft, y: y - el.clientTop};
+  }
+  return null;
+}"""
+
+
+class HoverContrastResult(NamedTuple):
+    failures: list[ContrastFailure]
+    skipped_unknown_bg: int
+    unhoverable: int
+    unchecked: int
+
+
+def _hover_and_measure(page, target, position: dict | None = None) -> dict | None:
+    try:
+        try:
+            target.hover(timeout=HOVER_TIMEOUT_MS, position=position)
+        except Exception:
+            page.mouse.move(-1, -1)
+            target.hover(timeout=HOVER_RETRY_TIMEOUT_MS, position=position)
+        target.evaluate(HOVER_SETTLED_SCRIPT, HOVER_SETTLE_MS)
+        return target.evaluate(CONTRAST_CANDIDATES_SCRIPT)
+    except Exception:
+        return None
+
+
+def hover_contrast_candidates(page, limit: int | None = None) -> tuple[list[dict], int, int, int]:
+    """Hover each target for real and collect the text candidates inside it.
+
+    Targets are all links and buttons plus every contrast-repaired element,
+    then the ancestors whose background changed while one of them was hovered
+    (their candidates carry a `scope`, the ancestor's `data-wra-i`); a `limit`
+    measures only the first links and buttons. Also returns how many targets
+    hold text over an unknown background, how many could not be hovered and
+    how many were left unchecked at the deadline. The pointer and the scroll
+    position are restored afterwards.
+    """
+    candidates: list[dict] = []
+    skipped_unknown_bg = unhoverable = unchecked = 0
+    deadline = time.monotonic() + HOVER_DEADLINE_SECONDS
+    scroll = page.evaluate("() => [scrollX, scrollY]")
+    state = page.evaluate_handle(HOVER_STATE_SCRIPT)
+    listed = page.evaluate_handle(HOVER_CONTRAST_TARGETS_SCRIPT, limit)
+    try:
+        for target in [entry.as_element() for entry in listed.get_properties().values()]:
+            if time.monotonic() > deadline:
+                unchecked += 1
+                continue
+            measured = _hover_and_measure(page, target)
+            if measured is None:
+                unhoverable += 1
+                continue
+            candidates.extend(measured["candidates"])
+            skipped_unknown_bg += measured["unknown"] > 0
+            if limit is None:
+                target.evaluate(HOVER_SCOPES_SCRIPT, state)
+        for scope in [entry.as_element() for entry in state.evaluate_handle("(state) => Array.from(state.scopes)").get_properties().values()]:
+            if time.monotonic() > deadline:
+                unchecked += 1
+                continue
+            page.mouse.move(-1, -1)
+            measured = _hover_and_measure(page, scope, scope.evaluate(EXPOSED_POINT_SCRIPT))
+            if measured is None:
+                unhoverable += 1
+                continue
+            index = scope.get_attribute("data-wra-i")
+            candidates.extend({**candidate, "scope": index} for candidate in measured["candidates"] if candidate["repairable"])
+    finally:
+        page.mouse.move(-1, -1)
+        page.evaluate("([left, top]) => window.scrollTo({left, top, behavior: 'instant'})", scroll)
+    return candidates, skipped_unknown_bg, unhoverable, unchecked
+
+
+def measure_hover_contrast(page, limit: int | None = None) -> HoverContrastResult:
+    """Hover-state failures, worst first, one per text element (not truncated)."""
+    candidates, skipped_unknown_bg, unhoverable, unchecked = hover_contrast_candidates(page, limit)
+    worst: dict[int, ContrastFailure] = {}
+    for candidate in candidates:
+        for failure in contrast_failures([candidate]):
+            position = candidate["position"]
+            if position not in worst or failure.ratio < worst[position].ratio:
+                worst[position] = failure
+    return HoverContrastResult(sorted(worst.values(), key=lambda failure: failure.ratio), skipped_unknown_bg, unhoverable, unchecked)
 
 
 def parse_css_color(value: str) -> tuple[float, float, float, float] | None:

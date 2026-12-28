@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 from urllib.parse import urljoin
 import logging
 
-from wra.browser.contrast import CONTRAST_CANDIDATES_SCRIPT, RGB_HELPER_JS, contrast_failures
+from wra.browser.contrast import CONTRAST_CANDIDATES_SCRIPT, MAX_CONTRAST_FAILURES, RGB_HELPER_JS, contrast_failures, measure_hover_contrast
 from wra.browser.craft_measure import measure_craft
 from wra.browser.framework_cache import DEFAULT_CACHE_DIR, ensure_cached_path_for_url, iter_framework_urls, read_verified_framework_bytes
 from wra.browser.guard import guard_context, launch_guarded
@@ -26,6 +26,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 PREVIEW_NAME = ".browser_preview.html"
+MAX_HOVER_TARGETS = 30
 FRAMEWORK_CACHE_DIRNAME = "_frameworks_cache"
 HTTP_CACHE_DIRNAME = "_http_cache"
 GOOGLE_FONTS_CSS_PATTERN = re.compile(r"https://fonts\.googleapis\.com/css2?\?[^\s\"'<>)]+")
@@ -1885,6 +1886,14 @@ class BrowserEvaluator:
                                         wide_text_width_overwide_limiters = list(measured["overwide_limiters"])
                                     except Exception as exc:
                                         logger.warning("Browser wide text width check failed: error=%s", exc)
+                                if viewport.name.casefold() == "desktop":
+                                    try:
+                                        page.set_viewport_size({"width": viewport.width, "height": viewport.height})
+                                        hover = measure_hover_contrast(page, MAX_HOVER_TARGETS)
+                                        results[-1].hover_contrast_failures = hover.failures[:MAX_CONTRAST_FAILURES]
+                                        logger.info("Browser hover contrast check: failures=%d skipped_unknown_bg=%d unhoverable=%d unchecked=%d", len(hover.failures), hover.skipped_unknown_bg, hover.unhoverable, hover.unchecked)
+                                    except Exception as exc:
+                                        logger.warning("Browser hover contrast check failed: error=%s", exc)
                             except Exception as exc:
                                 last_error = exc
                                 failed_viewports.append(viewport.name)

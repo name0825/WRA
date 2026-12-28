@@ -19,7 +19,7 @@ _STYLE_RE = re.compile(r"<style(?P<attrs>[^>]*)>(?P<css>.*?)</style\s*>", re.IGN
 _SCRIPT_RE = re.compile(r"<script(?P<attrs>[^>]*)>(?P<body>.*?)</script\s*>", re.IGNORECASE | re.DOTALL)
 _CHROME_STYLE_RE = re.compile(r"""<style\b[^>]*\sdata-wra-repair\s*=\s*["']?chrome\b[^>]*>.*?</style\s*>""", re.IGNORECASE | re.DOTALL)
 _CHROME_SCRIPT_RE = re.compile(rf"<script\b[^>]*\s{MARK}\b[^>]*>.*?</script\s*>", re.IGNORECASE | re.DOTALL)
-_CONTRAST_RE = re.compile(r"""\sdata-wra-contrast\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)""", re.IGNORECASE)
+_CONTRAST_RE = re.compile(r"""\sdata-wra-contrast(?:-hover|-scope)?\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)""", re.IGNORECASE)
 _CURRENT_ATTR_RE = re.compile(r"""\saria-current\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)""", re.IGNORECASE)
 _CLASS_ATTR_RE = re.compile(r"""\sclass\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))""", re.IGNORECASE)
 _ID_ATTR_RE = re.compile(r"""\sid\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))""", re.IGNORECASE)

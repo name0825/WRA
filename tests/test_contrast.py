@@ -1,6 +1,8 @@
+import time
+
 import pytest
 
-from wra.browser.contrast import CONTRAST_CANDIDATES_SCRIPT, MAX_CONTRAST_FAILURES, contrast_failures, contrast_ratio, effective_background, parse_css_color
+from wra.browser.contrast import CONTRAST_CANDIDATES_SCRIPT, MAX_CONTRAST_FAILURES, contrast_failures, contrast_ratio, effective_background, measure_hover_contrast, parse_css_color
 from wra.browser.models import BrowserEvaluationResult, BrowserViewportResult, ContrastFailure
 from wra.core.models import FeatureModel
 from wra.validator.visual import LOW_CONTRAST_PREFIX, find_contrast_defects, find_visual_defects
@@ -201,3 +203,58 @@ def test_find_contrast_defects_counts_only_severe_failures() -> None:
     assert "1 rendered text element(s)" in findings[0]
     assert "Severe" in findings[0]
     assert "Mild" not in findings[0]
+
+
+def test_hover_measurement_clears_the_pointer_and_scroll_and_survives_an_unhoverable_target() -> None:
+    sync_api = pytest.importorskip("playwright.sync_api")
+    html = """<!DOCTYPE html><html><head><style>body{margin:0;background:#fff}a{display:block;color:#111;transition:color .2s}a:hover{color:#eee}</style></head><body>
+<a id="first" href="#">First</a><div style="position:relative"><a href="#">Covered</a><div style="position:absolute;inset:0"></div></div>
+<div style="height:2000px"></div><a href="#">Last</a></body></html>"""
+    with sync_api.sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        try:
+            page = browser.new_page(viewport={"width": 1280, "height": 800})
+            page.set_content(html)
+            result = measure_hover_contrast(page)
+            capped = measure_hover_contrast(page, limit=1)
+            hovered = page.evaluate("() => document.querySelectorAll('a:hover').length")
+            scroll = page.evaluate("() => scrollY")
+        finally:
+            browser.close()
+
+    assert {failure.text for failure in result.failures} == {"First", "Last"}
+    assert result.unhoverable == 1
+    assert [failure.text for failure in capped.failures] == ["First"]
+    assert (hovered, scroll) == (0, 0)
+
+
+def _hover_result(html: str):
+    sync_api = pytest.importorskip("playwright.sync_api")
+    with sync_api.sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        try:
+            page = browser.new_page(viewport={"width": 1280, "height": 800})
+            page.set_content(html)
+            started = time.monotonic()
+            return measure_hover_contrast(page), time.monotonic() - started
+        finally:
+            browser.close()
+
+
+def test_hover_measurement_stops_at_the_deadline_and_counts_the_unchecked_targets(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("wra.browser.contrast.HOVER_DEADLINE_SECONDS", 1.5)
+    links = "".join(f'<a href="#">Link {index}</a> ' for index in range(60))
+    result, elapsed = _hover_result(f'<!DOCTYPE html><body>{links}<div style="position:fixed;inset:0"></div></body>')
+
+    assert elapsed < 8
+    assert result.unhoverable > 0 and result.unchecked > 0
+    assert result.unhoverable + result.unchecked == 60
+
+
+def test_a_menu_opened_by_hover_does_not_hide_the_links_behind_it() -> None:
+    result, _ = _hover_result("""<!DOCTYPE html><html><head><style>body{margin:0;background:#fff}a{color:#111}a.behind:hover{color:#eee}
+.menu{position:relative}.panel{display:none;position:absolute;top:20px;left:0;width:400px;height:200px;background:#fff}.menu:hover .panel{display:block}</style></head><body>
+<div class="menu" style="height:20px;width:200px"><a href="#">Menu</a><div class="panel"></div></div><a class="behind" href="#">Behind</a></body></html>""")
+
+    assert result.unhoverable == 0
+    assert [failure.text for failure in result.failures] == ["Behind"]

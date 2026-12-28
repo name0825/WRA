@@ -452,3 +452,14 @@ def test_anchors_are_left_alone_when_the_chrome_does_not_know_its_lead_file() ->
     result, _ = apply_site_chrome(ANCHOR_SIBLING, extract_site_chrome(ANCHOR_LEAD), "about.html", _always)
 
     assert 'href="#skills"' in _part(result, "header")
+
+
+def test_hover_contrast_markers_of_the_lead_do_not_collide_with_the_siblings_own_rules() -> None:
+    rule = '<style data-wra-repair="contrast">\n[data-wra-contrast-hover="1"][data-wra-contrast-hover]:hover{color:#ffffff !important}\n</style>'
+    lead = LEAD.replace("Lead footer", '<div data-wra-contrast-scope="1"><a data-wra-contrast-hover="1" data-wra-contrast="2" href="about.html">Lead footer</a></div>')
+    sibling = SIBLING.replace("About body", '<a data-wra-contrast-hover="1" href="about.html">About body</a>').replace("</body>", f"{rule}</body>")
+
+    applied = apply_site_chrome(sibling, extract_site_chrome(lead), "about.html", _always)[0]
+
+    assert "Lead footer" in _part(applied, "footer") and "data-wra-contrast" not in _part(applied, "footer")
+    assert '<a data-wra-contrast-hover="1" href="about.html">About body</a>' in applied and rule in applied

@@ -3,11 +3,12 @@ import re
 import pytest
 
 from wra.browser.models import BrowserEvaluationResult,BrowserViewportResult, EdgeHuggingTextElement, HeaderLogoElement, HeaderOverlapPair, OccludedTextElement, OverflowElement, SplitWordElement, VerticalGapBand, WrappedTextElement
-from wra.browser.models import ClippedTable, ClippedTextElement
+from wra.browser.models import ClippedTable, ClippedTextElement, ContrastFailure
 from wra.core.models import FeatureModel, Image, Media
 from wra.browser.models import MobileMenuProbe
 from wra.validator.visual import find_menu_floor_defects
 from wra.validator.visual import find_hidden_column_floor_defects
+from wra.validator.visual import HOVER_CONTRAST_PREFIX, LOW_CONTRAST_PREFIX
 from wra.validator.visual import STUCK_REVEAL_PREFIX, find_clipped_table_defects, find_clipped_text_defects, find_refinable_browser_defects, find_stuck_reveal_defects
 from wra.validator.visual import EDGE_HUGGING_TEXT_PREFIX, HEADER_OVERLAP_PREFIX, IMAGES_DROPPED_PREFIX, IMAGES_MISSING_PREFIX, OCCLUDED_TEXT_PREFIX, OVERSIZED_HEADER_LOGO_PREFIX, OVERWIDE_CONTENT_PREFIX, RENDER_COLLAPSE_PREFIX, SPLIT_WORD_PREFIX, VERTICAL_GAP_PREFIX, WIDE_TEXT_WIDTH_PREFIX, find_split_word_defects, find_broken_image_markup, find_edge_hugging_text_defects, find_exposed_markup, find_header_overlap_defects, find_missing_content_images, find_occluded_text_defects, find_oversized_header_logo_defects, find_overflow_defects, find_overwide_content_defects, find_render_collapse_defects, find_vertical_gap_defects, find_visual_defects, find_wide_text_width_defects, _is_unstyled
 
@@ -944,3 +945,17 @@ def test_a_menu_that_tab_skips_is_a_floor_finding_and_a_missing_nav_can_be_left_
     missing = BrowserEvaluationResult(enabled=True, mobile_menu=MobileMenuProbe(width=390, opened=False, keyboard_opened=False, nav_missing=True, sections=4))
     assert find_menu_floor_defects(missing)
     assert find_menu_floor_defects(missing, report_missing_nav=False) == []
+
+
+def test_hover_contrast_reaches_the_refiner_but_not_the_scored_findings() -> None:
+    failure = ContrastFailure(text="Contact", ratio=1.2, foreground="#1f2937", background="#111827")
+    plain = BrowserEvaluationResult(enabled=True, viewports=[BrowserViewportResult(name="desktop", width=1440, height=900)])
+    hovered = BrowserEvaluationResult(enabled=True, viewports=[BrowserViewportResult(name="desktop", width=1440, height=900, hover_contrast_failures=[failure])])
+    html = "<style>body{color:red}</style>"
+
+    findings = find_refinable_browser_defects(hovered)
+
+    assert len(findings) == 1 and findings[0].startswith(HOVER_CONTRAST_PREFIX) and '"Contact" 1.20:1' in findings[0]
+    assert not findings[0].startswith(LOW_CONTRAST_PREFIX)
+    assert find_visual_defects(html, _features([]), hovered) == find_visual_defects(html, _features([]), plain)
+    assert hovered.model_dump() == plain.model_dump()

@@ -1,6 +1,7 @@
 import colorsys
 import logging
 import re
+import time
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -11,12 +12,14 @@ from wra.browser.contrast import (
     RGB_HELPER_JS,
     contrast_failures,
     contrast_ratio,
+    hover_contrast_candidates,
     is_large_text,
     parse_css_color,
 )
 from wra.browser.reveal import reveal_animated_content
 
 from wra.browser.guard import launch_guarded
+from .fixed_trap_repair import _inject_style
 from .page_render import new_guarded_page, page_loader
 
 logger = logging.getLogger(__name__)
@@ -28,7 +31,17 @@ _MARGIN = 0.1
 _STEP = 0.01
 _SKIP_TAGS = {"html", "head", "meta", "link", "title", "style", "script", "base"}
 _BLOCK_RE = re.compile(r'(<style data-wra-repair="contrast">\n)(.*?)(\n</style>)', re.DOTALL)
+_EMPTY_BLOCK_RE = re.compile(r'<style data-wra-repair="contrast">\n\n</style>\n?')
 _MARKER_RE = re.compile(r'data-wra-contrast="(\d+)"')
+_REST = "data-wra-contrast"
+_HOVER = "data-wra-contrast-hover"
+_SCOPE = "data-wra-contrast-scope"
+_HOVER_STAGE_SECONDS = 60.0
+_HOVER_MARKER_RE = re.compile(rf'\s(?:{_HOVER}|{_SCOPE})="\d+"')
+_HOVER_RULE_RE = re.compile(rf"[^{{}}]*\[{_HOVER}[^{{}}]*\{{[^{{}}]*\}}")
+_INTERACTIVE = ':where(a,button,[role="button"])'
+_OLD_RELEASE = f"[{_REST}]:not(:hover){{"
+_RELEASE = f"[{_REST}]:not({_INTERACTIVE}:hover){{"
 
 _CONTAINING_SCRIPT = """([newly, candidates]) => {
   const find = (i) => document.querySelector(`[data-wra-i="${i}"]`);
@@ -76,21 +89,75 @@ def _offsets(html: str) -> list[int]:
     return parser.offsets
 
 
-def _annotate(html: str, offsets: list[int], markers: dict[int, int], tag_all: bool) -> str:
+_SLOT = "<!--wra-slot-->"
+
+
+class _MarkerValues(HTMLParser):
+    def __init__(self, marker: str) -> None:
+        super().__init__()
+        self.marker, self.index, self.values = marker, 0, {}
+
+    def handle_starttag(self, tag, attrs):
+        if tag in _SKIP_TAGS:
+            return
+        values = dict(attrs)
+        if self.marker in values:
+            self.values[self.index] = values[self.marker]
+        self.index += 1
+
+
+def _markers(html: str, marker: str) -> dict[int, str]:
+    parser = _MarkerValues(marker)
+    parser.feed(html)
+    parser.close()
+    return parser.values
+
+
+def _take_blocks(html: str, block_re: re.Pattern) -> str:
+    match = block_re.search(html)
+    if match is None:
+        return html
+    rest = re.sub(rf"(?:{block_re.pattern})\n?", "", html[match.end():], flags=block_re.flags)
+    return f"{html[:match.start()]}{_SLOT}{rest}"
+
+
+def _put_blocks(html: str, contents: list[str], repair: str) -> str:
+    if _SLOT not in html:
+        for content in contents:
+            html = _inject_style(html, content, repair)
+        return html
+    if not contents:
+        return html.replace(f"{_SLOT}\n", "").replace(_SLOT, "")
+    return html.replace(_SLOT, "\n".join(f'<style data-wra-repair="{repair}">\n{content}\n</style>' for content in contents))
+
+
+def _unchanged(html: str, rebuilt: str, marker: str, block_re: re.Pattern) -> bool:
+    return block_re.findall(html) == block_re.findall(rebuilt) and _markers(html, marker) == _markers(rebuilt, marker)
+
+
+def _annotate(html: str, offsets: list[int], markers: dict[int, int], tag_all: bool, marker: str = _REST, scopes: set[int] = frozenset()) -> str:
     for index in range(len(offsets) - 1, -1, -1):
         attrs = f' data-wra-i="{index}"' if tag_all else ""
+        if index in scopes:
+            attrs += f' {_SCOPE}="1"'
         if index in markers:
-            attrs += f' data-wra-contrast="{markers[index]}"'
+            attrs += f' {marker}="{markers[index]}"'
         if attrs:
             html = html[: offsets[index]] + attrs + html[offsets[index]:]
     return html
+
+
+def _refresh_rules(html: str) -> str:
+    html = _HOVER_MARKER_RE.sub("", html)
+    return _BLOCK_RE.sub(lambda match: match[1] + _HOVER_RULE_RE.sub("", match[2]).replace(_OLD_RELEASE, _RELEASE) + match[3], html)
 
 
 def _inject_rules(html: str, rules: list[str]) -> str:
     content = "\n".join(rules)
     match = _BLOCK_RE.search(html)
     if match:
-        return f"{html[:match.end(2)]}\n{content}{html[match.end(2):]}"
+        separator = "\n" if match[2] else ""
+        return f"{html[:match.end(2)]}{separator}{content}{html[match.end(2):]}"
     block = f'<style data-wra-repair="contrast">\n{content}\n</style>'
     closing = list(re.finditer(r"</body>", html, flags=re.IGNORECASE))
     if closing:
@@ -172,10 +239,74 @@ def _find_failures(page, html: str, load) -> dict[int, dict]:
     return found
 
 
+def _find_hover_failures(page) -> tuple[dict[tuple[int, bool], dict], set[tuple[int, bool]]]:
+    page.set_viewport_size({"width": _WIDTHS[0], "height": 800})
+    candidates, skipped_unknown_bg, unhoverable, unchecked = hover_contrast_candidates(page)
+    logger.info("Contrast repair hover check: skipped_unknown_bg=%d unhoverable=%d unchecked=%d", skipped_unknown_bg, unhoverable, unchecked)
+    found: dict[tuple[int, bool], dict] = {}
+    measured: set[tuple[int, bool]] = set()
+    for candidate in candidates:
+        scoped = "scope" in candidate
+        if candidate.get("idx") is None or (scoped and candidate["scope"] is None):
+            continue
+        state = (int(candidate["idx"]), scoped)
+        measured.add(state)
+        failure = _failing(candidate)
+        if failure is None:
+            continue
+        scopes = found[state]["scopes"] if state in found else set()
+        if scoped:
+            scopes.add(int(candidate["scope"]))
+        if state not in found or failure["ratio"] < found[state]["ratio"]:
+            parsed = parse_css_color(failure["top_layer"] or "")
+            found[state] = {**failure, "owned": candidate["owned"] and parsed is not None and parsed[3] == 1.0, "inline_color": False, "inline_background": False, "scopes": scopes}
+    return found, measured
+
+
+def _unverified(page, groups: list[dict], failing: set[int], newly_failing: set[int]) -> set[int]:
+    every_index = [index for group in groups for index in group["indexes"]]
+    containing = set(page.evaluate(_CONTAINING_SCRIPT, [sorted(newly_failing), every_index])) if newly_failing else set()
+    for group in groups:
+        if failing.intersection(group["indexes"]):
+            logger.warning("Contrast repair did not verify for '%s', dropping it", group["text"])
+        elif containing.intersection(group["indexes"]):
+            logger.warning("Contrast repair for '%s' broke other text, dropping it", group["text"])
+    return (failing | containing).intersection(every_index)
+
+
+def _plan_hover_groups(page, html: str, offsets: list[int], rest: dict[int, dict], load) -> list[dict]:
+    deadline = time.monotonic() + _HOVER_STAGE_SECONDS
+    before, _ = _find_hover_failures(page)
+    chosen = {index: failure for (index, scoped), failure in before.items() if not scoped}
+    for (index, scoped), failure in before.items():
+        if scoped and (index not in chosen or chosen[index]["bg"] == failure["bg"]):
+            chosen[index] = failure
+    groups = _plan_groups(chosen, 1)
+    while groups:
+        if time.monotonic() > deadline:
+            raise TimeoutError("hover contrast repair ran out of time before it was verified")
+        for group in groups:
+            group["scopes"] = set().union(*(chosen[index]["scopes"] for index in group["indexes"]))
+        rest_after = _find_failures(page, _build(html, offsets, groups, True, _HOVER), load)
+        after, measured = _find_hover_failures(page)
+        failing = {
+            index for group in groups for index in group["indexes"]
+            for state in ([(index, False), (index, True)] if group["scopes"] else [(index, False)])
+            if state in after or state not in measured
+        }
+        newly_failing = (set(rest_after) - set(rest)) | {index for index, _ in set(after) - set(before)}
+        dropped = _unverified(page, groups, failing, newly_failing)
+        if not dropped:
+            break
+        remaining = [{**group, "indexes": [index for index in group["indexes"] if index not in dropped]} for group in groups]
+        groups = [{**group, "text": chosen[group["indexes"][0]]["text"]} for group in remaining if group["indexes"]]
+    return groups
+
+
 def _plan_groups(failures: dict[int, dict], first_number: int) -> list[dict]:
     groups: dict[tuple, dict] = {}
     for index, failure in failures.items():
-        key = (failure["fg"], failure["bg"], failure["minimum"], failure["owned"], failure["inline_color"], failure["inline_background"])
+        key = (failure["fg"], failure["bg"], failure["minimum"], failure["owned"], failure["inline_color"], failure["inline_background"], bool(failure.get("scopes")))
         group = groups.setdefault(key, {**failure, "indexes": []})
         group["indexes"].append(index)
     planned = []
@@ -195,12 +326,17 @@ def _plan_groups(failures: dict[int, dict], first_number: int) -> list[dict]:
     return planned
 
 
-def _rule(group: dict) -> str:
+def _rule(group: dict, marker: str) -> str:
     if group["new_fg"]:
         declaration = f"color:{_hex(group['new_fg'])} !important"
     else:
         declaration = f"background-color:{_hex(group['new_bg'])} !important"
-    return f'[data-wra-contrast="{group["number"]}"][data-wra-contrast]:not(:hover){{{declaration}}}'
+    selector = f'[{marker}="{group["number"]}"]'
+    if marker == _HOVER:
+        selector += f"[{_HOVER}]"
+        scope = f",[{_SCOPE}]:hover {selector}" if group["scopes"] else ""
+        return f"{selector}:hover,{_INTERACTIVE}:hover {selector}{scope}{{{declaration}}}"
+    return f"{selector}{_RELEASE}{declaration}}}"
 
 
 def _entry(group: dict) -> str:
@@ -213,9 +349,11 @@ def _entry(group: dict) -> str:
     return f"'{group['text']}' {_hex(fg)}/{_hex(bg)} {group['ratio']:.2f}->{after:.2f} ({change}){count}"
 
 
-def _build(html: str, offsets: list[int], groups: list[dict], tag_all: bool) -> str:
+def _build(html: str, offsets: list[int], groups: list[dict], tag_all: bool, marker: str = _REST) -> str:
     markers = {index: group["number"] for group in groups for index in group["indexes"]}
-    return _inject_rules(_annotate(html, offsets, markers, tag_all), [_rule(group) for group in groups])
+    scopes = set().union(*(group.get("scopes", ()) for group in groups))
+    annotated = _annotate(html, offsets, markers, tag_all, marker, scopes)
+    return _inject_rules(annotated, [_rule(group, marker) for group in groups]) if groups else annotated
 
 
 def repair_low_contrast(html: str, asset_root: str | Path | None = None) -> tuple[str, list[str]]:
@@ -229,10 +367,16 @@ def repair_low_contrast(html: str, asset_root: str | Path | None = None) -> tupl
     plus a margin is met, or, when the foreground runs out of range, the
     element's own opaque background moves instead. Elements are marked in the
     original source and one `<style data-wra-repair="contrast">` block at the
-    end of the body carries the rules (skipped while hovered, so hover styles
-    still apply). A re-render verifies the result; groups whose elements still
+    end of the body carries the rules (skipped on hovered links and buttons, so
+    their hover styles still apply). A re-render verifies the result; groups whose elements still
     fail are dropped, and so are groups whose element is, or contains, an
-    element that started failing (colour inherits into descendants). Elements that exist only after scripts run
+    element that started failing (colour inherits into descendants). Then every
+    link, button and repaired element is hovered at the desktop width, and text
+    that fails in that state gets a separate `:hover` rule (also while an
+    ancestor whose background changes is hovered), verified in both states;
+    elements that fail or go unchecked lose the rule. Hover rules of an earlier
+    repair are rebuilt from scratch. If the hover stage fails or runs out of
+    time, only the rest repairs are applied. Elements that exist only after scripts run
     cannot be mapped and are left alone. Skips gracefully (returns the input
     unchanged) if Playwright is unavailable or fails to launch.
     """
@@ -243,40 +387,39 @@ def repair_low_contrast(html: str, asset_root: str | Path | None = None) -> tupl
         return html, []
 
     try:
-        offsets = _offsets(html)
+        refreshed = _refresh_rules(html)
+        offsets = _offsets(refreshed)
         if not offsets:
             return html, []
         with sync_playwright() as playwright, page_loader(asset_root) as load:
             browser = launch_guarded(playwright)
             try:
                 page = new_guarded_page(browser, asset_root)
-                before = _find_failures(page, _annotate(html, offsets, {}, True), load)
-                if not before:
-                    return html, []
+                rest = _find_failures(page, _annotate(refreshed, offsets, {}, True), load)
                 first_number = max((int(number) for number in _MARKER_RE.findall(html)), default=0) + 1
-                groups = _plan_groups(before, first_number)
-                if not groups:
-                    return html, []
-                after = _find_failures(page, _build(html, offsets, groups, True), load)
-                newly_failing = set(after) - set(before)
-                containing = set()
-                if newly_failing:
-                    every_index = [index for group in groups for index in group["indexes"]]
-                    containing = set(page.evaluate(_CONTAINING_SCRIPT, [sorted(newly_failing), every_index]))
+                groups = _plan_groups(rest, first_number)
+                kept = groups
+                if groups:
+                    after = _find_failures(page, _build(refreshed, offsets, groups, True), load)
+                    dropped = _unverified(page, groups, set(after), set(after) - set(rest))
+                    kept = [group for group in groups if not dropped.intersection(group["indexes"])]
+                    rest = after if len(kept) == len(groups) else _find_failures(page, _build(refreshed, offsets, kept, True), load)
+                repaired = _build(refreshed, offsets, kept, False)
+                offsets = _offsets(repaired)
+                try:
+                    hover_groups = _plan_hover_groups(page, repaired, offsets, rest, load)
+                except Exception:
+                    logger.warning("Contrast hover repair failed, keeping the rest repairs only", exc_info=True)
+                    if not kept:
+                        return html, []
+                    return _build(html, _offsets(html), kept, False), [_entry(group) for group in kept]
             finally:
                 browser.close()
     except Exception:
         logger.warning("Playwright launch failed, skipping contrast repair", exc_info=True)
         return html, []
 
-    kept = []
-    for group in groups:
-        if any(index in after for index in group["indexes"]):
-            logger.warning("Contrast repair did not verify for '%s', dropping it", group["text"])
-        elif containing.intersection(group["indexes"]):
-            logger.warning("Contrast repair for '%s' broke other text, dropping it", group["text"])
-        else:
-            kept.append(group)
-    if not kept:
+    repaired = _EMPTY_BLOCK_RE.sub("", _build(repaired, offsets, hover_groups, False, _HOVER))
+    if all(_unchanged(html, repaired, marker, _BLOCK_RE) for marker in (_REST, _HOVER, _SCOPE)):
         return html, []
-    return _build(html, offsets, kept, False), [_entry(group) for group in kept]
+    return repaired, [_entry(group) for group in kept] + [f"hover {_entry(group)}" for group in hover_groups] or ["refreshed earlier hover rules"]

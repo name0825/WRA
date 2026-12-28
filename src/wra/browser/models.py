@@ -134,6 +134,7 @@ class BrowserViewportResult(BaseModel):
     screenshot_path: str | None = None
     stylesheet_rule_count: int | None = None
     contrast_failures: list[ContrastFailure] = Field(default_factory=list)
+    hover_contrast_failures: list[ContrastFailure] = Field(default_factory=list, exclude=True)
     broken_images: list[str] = Field(default_factory=list)
     overflow_elements: list[OverflowElement] = Field(default_factory=list)
     clipped_tables: list[ClippedTable] = Field(default_factory=list)

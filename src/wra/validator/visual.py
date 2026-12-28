@@ -13,6 +13,7 @@ UNSTYLED_PREFIX = "Unstyled:"
 IMAGES_DROPPED_PREFIX = "Images dropped:"
 IMAGES_MISSING_PREFIX = "Images missing:"
 LOW_CONTRAST_PREFIX = "Low contrast:"
+HOVER_CONTRAST_PREFIX = "Hover contrast:"
 BROKEN_IMAGE_PREFIX = "Broken image:"
 EXPOSED_MARKUP_PREFIX = "Exposed markup:"
 OVERFLOW_PREFIX = "Horizontal overflow:"
@@ -178,6 +179,17 @@ def find_contrast_defects(browser_result: BrowserEvaluationResult | None) -> lis
         return []
     examples = "; ".join(f'"{failure.text}" {failure.ratio:.2f}:1 ({failure.foreground} on {failure.background})' for failure in worst[:3])
     return [f"{LOW_CONTRAST_PREFIX} {len(worst)} rendered text element(s) fall below the WCAG contrast minimum, e.g. {examples}"]
+
+
+def find_hover_contrast_defects(browser_result: BrowserEvaluationResult | None) -> list[str]:
+    """Report link and button text below the WCAG AA minimum while hovered (refiner only, never scored)."""
+    if browser_result is None or not browser_result.enabled:
+        return []
+    worst = sorted((failure for viewport in browser_result.viewports for failure in viewport.hover_contrast_failures), key=lambda failure: failure.ratio)
+    if not worst:
+        return []
+    examples = "; ".join(f'"{failure.text}" {failure.ratio:.2f}:1 ({failure.foreground} on {failure.background})' for failure in worst[:3])
+    return [f"{HOVER_CONTRAST_PREFIX} {len(worst)} link/button text element(s) fall below the WCAG AA minimum (4.5:1, large text 3:1) while hovered, e.g. {examples}; set the `:hover` text and background colours together so they stay readable"]
 
 
 class _BrokenImgParser(HTMLParser):
@@ -576,6 +588,7 @@ def find_refinable_browser_defects(browser_result: BrowserEvaluationResult | Non
             examples = ", ".join(craft.js_off_hidden_selectors)
             findings.append(f"{JS_DISABLED_CONTENT_PREFIX} with JavaScript disabled {hidden} of {total} visible-text characters stay at opacity 0/hidden (e.g. {examples}); make content visible by default, reveal with a `.js` class or `@media (scripting:enabled)`/`<noscript>` fallback")
     findings.extend(find_hidden_column_floor_defects(browser_result))
+    findings.extend(find_hover_contrast_defects(browser_result))
     lines = []
     for viewport in browser_result.viewports:
         for table in [entry for entry in viewport.clipped_tables if entry.overflow_x in ("auto", "scroll") and not _has_hidden_small_table_column(entry)][:3]:

@@ -1650,3 +1650,30 @@ def test_the_narrow_width_of_a_page_is_measured_alone(run_dir: Path, width: int,
 
     assert (measured > 320) is expected
     assert sorted(path.name for path in run_dir.iterdir()) == ["assets"]
+
+
+HOVER_CONTRAST_PAGE = """<!DOCTYPE html><html><head><style>body{margin:0;background:#fff;color:#111}a{display:block;padding:12px;color:#1f2937}a:hover{background:#111827}</style></head><body>
+<main style="height:1500px"><h1>Readable heading</h1></main>%s</body></html>"""
+
+
+def test_hover_contrast_is_measured_on_desktop_only_and_stays_out_of_the_evaluator_input(run_dir: Path, tmp_path: Path) -> None:
+    config = BrowserConfig(enabled=True, viewports=[BrowserViewport(name="desktop", width=1440, height=900), BrowserViewport(name="mobile", width=390, height=844)])
+    html = HOVER_CONTRAST_PAGE % "".join(f'<a href="#">Link {index}</a>' for index in range(35))
+
+    result = BrowserEvaluator(config).evaluate(html=html, output_dir=tmp_path / "shots", iteration=1, asset_root=run_dir)
+
+    desktop, mobile = result.viewports
+    assert {failure.text for failure in desktop.hover_contrast_failures} <= {f"Link {index}" for index in range(30)}
+    assert desktop.hover_contrast_failures and mobile.hover_contrast_failures == []
+    assert desktop.contrast_failures == []
+    assert "hover_contrast_failures" not in result.model_dump_json()
+
+
+def test_a_failing_hover_check_does_not_fail_the_viewport(run_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def boom(page, limit):
+        raise RuntimeError("hover failed")
+
+    monkeypatch.setattr("wra.browser.evaluator.measure_hover_contrast", boom)
+    result = _evaluate(HOVER_CONTRAST_PAGE % '<a href="#">Link</a>', run_dir, tmp_path / "shots", run_dir)
+
+    assert result.failed_viewports == [] and result.viewports[0].hover_contrast_failures == []
