@@ -24,7 +24,7 @@ from wra.generator.menu_toggle_repair import reapply_menu_toggle
 from wra.generator.record_sync import sync_brief_records
 from wra.generator.style_check import find_undefined_classes
 from wra.designer.schema import DesignSpec
-from wra.validator.adherence import find_directive_deviations, find_token_role_deviations, find_unapplied_design_tokens
+from wra.validator.adherence import DIRECTIVE_PREFIX, FRAMEWORK_THEME_PREFIX, ROLE_PREFIX, find_directive_deviations, find_token_role_deviations, find_unapplied_design_tokens
 from wra.validator.anchors import find_broken_anchors
 from wra.validator.brief_facts import MISSING_BRIEF_FACT_PREFIX, brief_fact_sections, find_dropped_brief_facts, find_invented_emails, find_invented_expansions, find_overstated_role, find_unstated_goal, locate_brief_facts
 from wra.validator.browser_errors import find_browser_errors
@@ -42,7 +42,7 @@ from wra.validator.link_targets import find_dead_links, find_mislabeled_links, f
 from wra.validator.regression import find_regressions, source_link_defects, undecidable_source_links
 from wra.validator.syntax import find_syntax_defects
 from wra.validator.tokens import extract_visible_text, find_corrupted_tokens
-from wra.validator.visual import browser_craft_metrics, find_clipped_text_defects, find_hidden_column_floor_defects, find_menu_floor_defects, find_narrow_overflow_floor_defects, find_refinable_browser_defects,find_stuck_reveal_defects, find_visual_defects
+from wra.validator.visual import HOVER_CONTRAST_PREFIX, LOW_CONTRAST_PREFIX, MOBILE_MENU_PREFIX, browser_craft_metrics, find_clipped_text_defects, find_hidden_column_floor_defects, find_menu_floor_defects, find_narrow_overflow_floor_defects, find_refinable_browser_defects, find_stuck_reveal_defects, find_visual_defects
 from wra.llm.model_selector import ModelSelector
 
 logger = logging.getLogger(__name__)
@@ -96,6 +96,7 @@ class _PageRun:
     peak: float | None = None
     base: IterationResult | None = None
     stalled: int = 0
+    lock_turn: int = 0
     setback: dict | None = None
     hard_regression: str | None = None
     ledger: dict[str, dict] = field(default_factory=dict)
@@ -444,6 +445,50 @@ _MAX_MISSING_BRIEF_FACTS = 40
 _FLOOR_BRIEF_FACT_LIMIT = 1000
 _PALETTE_ROLES = {"background": "background", "bg": "background", "surface": "surface", "text": "text", "muted": "muted_text", "muted_text": "muted_text", "primary": "primary", "accent": "accent"}
 _FONT_ROLES = ("heading", "body")
+
+
+_STRUCTURAL_AXES = (
+    ("structure", "Explore structure: a different section composition and layout arrangement."),
+    ("density", "Explore density: a different spatial rhythm, content packing and section pacing."),
+    ("emphasis", "Explore emphasis: which content leads and how the focal hierarchy is built."),
+)
+_TOKEN_DEFECT_PREFIXES = (
+    LOW_CONTRAST_PREFIX, HOVER_CONTRAST_PREFIX, FRAMEWORK_THEME_PREFIX, ROLE_PREFIX,
+    f"{DIRECTIVE_PREFIX}: palette", f"{DIRECTIVE_PREFIX}: fonts", "malformed CSS colour",
+)
+_UNDECLARED_VAR_PREFIXES = ("[undeclared-css-var]", "undefined CSS custom")
+_TOKEN_VAR_RE = re.compile(r"[`\"]--+(?![\w-]*(?:radius|width|gap|space|spacing))(?:colou?r|font|text|bg|background|accent|primary|secondary|surface|muted|brand|link|heading|body|fg|foreground|border)(?![a-z])", re.IGNORECASE)
+_STRENGTH_CLAUSE_RE = re.compile(r"(?:Strong|강점):.*?(?=(?:Weak|약점):|$)", re.DOTALL | re.IGNORECASE)
+_PASSING_COLOUR_RE = re.compile(r"beyond (?:the )?colou?r \w+", re.IGNORECASE)
+_TOKEN_WORDS = r"colou?r|palette|font|typeface|illegib|unreadable|hard to read|difficult to read|색상|색감|색채|배색|글자색|배경색|강조색|컬러|팔레트|글꼴|서체|폰트|가독"
+_TOKEN_WORDING_RE = re.compile(_TOKEN_WORDS + r"|contrast|typograph|legib|대비|타이포", re.IGNORECASE)
+_HIERARCHY_WORDING_RE = re.compile(_TOKEN_WORDS + r"|(?:low|poor|insufficient|weak) (?:text )?contrast|contrast (?:is |are )?(?:too )?(?:low|poor|weak|insufficient)|contrast failures?|lacks? (?:\w+ )?contrast|contrast ratio|wcag|대비가? ?(?:낮|약|부족)|(?:generic|default|bland) typograph", re.IGNORECASE)
+
+
+def _token_complaint(name: str | None, text: str) -> bool:
+    """Whether the prose faults colour or type; praise is not searched, and in the composition dimensions bare `contrast` means hierarchy."""
+    wording = _HIERARCHY_WORDING_RE if name in ("visual_hierarchy", "originality") else _TOKEN_WORDING_RE
+    return bool(wording.search(_PASSING_COLOUR_RE.sub("", _STRENGTH_CLAUSE_RE.sub("", text))))
+
+
+def _colour_or_type_defect(base: IterationResult, threshold: float) -> str | None:
+    """Why the base's colours or type must stay open to change, or None when nothing on record faults them."""
+    for finding in [*(getattr(base, "findings", None) or []), *(getattr(base, "floor_violations", None) or [])]:
+        if (finding.startswith(_TOKEN_DEFECT_PREFIXES)
+                or (finding.startswith(_UNDECLARED_VAR_PREFIXES) and _TOKEN_VAR_RE.search(finding))
+                or (finding.startswith(MOBILE_MENU_PREFIX) and "same colour" in finding)):
+            return f"open defect: {finding[:120]}"
+    viewports = getattr(getattr(base, "browser", None), "viewports", None) or []
+    if any(viewport.contrast_failures or viewport.hover_contrast_failures for viewport in viewports):
+        return "the base page has contrast failures"
+    for finding in getattr(base, "visual_inspection_findings", None) or []:
+        if _token_complaint(None, finding):
+            return f"inspector wording: {finding[:120]}"
+    for name in EVALUATION_DIMENSIONS:
+        dimension = getattr(base.evaluation, name)
+        if dimension.score <= min(7.0, threshold) and _token_complaint(name, dimension.feedback):
+            return f"feedback on low-scoring '{name}' mentions colour or type"
+    return None
 
 
 def _apply_user_design(design_spec: DesignSpec, directives: BriefDirectives) -> DesignSpec:
@@ -799,7 +844,12 @@ class IterationEngine:
         focus = _focus_dimensions(reason, previous_result.evaluation) if route == "edit" else []
 
         def constraints_for(kind: str) -> dict:
-            constraints = self._build_design_constraints(iteration, site_context, state.page, design_system, state.setback, route=kind, defect_history=history)
+            lock = {}
+            if kind == "redesign" and self._config.pipeline.revision.lock_tokens and previous_result is not None:
+                lock = {"base_spec": previous_result.design_spec, "colour_defect": _colour_or_type_defect(previous_result, self._config.pipeline.evaluation_threshold), "lock_turn": state.lock_turn}
+            constraints = self._build_design_constraints(iteration, site_context, state.page, design_system, state.setback, route=kind, defect_history=history, **lock)
+            if constraints.get("variation_policy", {}).get("lock_tokens"):
+                state.lock_turn += 1
             if state.shared_findings:
                 constraints["missing_shared_facts"] = state.shared_findings
             if kind == "edit" and focus:
@@ -842,6 +892,10 @@ class IterationEngine:
                 else:
                     logger.info("Current task: design revision (%s) based on score=%.2f", route, previous_result.evaluation.overall_score)
                     design_spec = self._designer.revise(features=features, previous_design_spec=previous_result.design_spec, previous_html=previous_result.html, evaluation=previous_result.evaluation, design_constraints=design_constraints, model=designer_model.name, think=designer_model.think, timeout=designer_model.timeout, allow_forms=state.page.created)
+                    policy = design_constraints.get("variation_policy", {})
+                    if policy.get("lock_tokens"):
+                        changed = spec_diff({key: policy[key] for key in ("color_system", "typography")}, {key: getattr(design_spec.design, key).model_dump() for key in ("color_system", "typography")})
+                        logger.info("Locked tokens the designer changed anyway: %s", ", ".join(changed) or "none")
 
                 if state.page.directives is not None:
                     design_spec = _apply_user_design(design_spec, state.page.directives)
@@ -1081,7 +1135,7 @@ class IterationEngine:
             return None
         return f"content gate held {evaluation.pre_gate_score:.2f} down to {evaluation.overall_score:.2f} for {len(findings)} dropped/altered source fact(s): local fix"
 
-    def _build_design_constraints(self, iteration: int, site_context: dict | None = None, page: PreparedPage | None = None, design_system: dict | None = None, setback: dict | None = None, route: str = "initial", defect_history: list[dict] | None = None) -> dict:
+    def _build_design_constraints(self, iteration: int, site_context: dict | None = None, page: PreparedPage | None = None, design_system: dict | None = None, setback: dict | None = None, route: str = "initial", defect_history: list[dict] | None = None, base_spec: DesignSpec | None = None, colour_defect: str | None = None, lock_turn: int = 0) -> dict:
         mode = self._config.design.mode
         constraints = {"mode": mode}
         if setback:
@@ -1135,6 +1189,15 @@ class IterationEngine:
         )
         if route in ("initial", "redesign"):
             constraints["variation_policy"] = {"type": "soft_guidance", "instruction": exploration_axes[(iteration - 1) % len(exploration_axes)], "do_not_force": True}
+        if route == "redesign" and self._config.pipeline.revision.lock_tokens:
+            if not isinstance(base_spec, DesignSpec):
+                logger.info("Token lock not applied: no base DesignSpec")
+            elif colour_defect:
+                logger.info("Token lock not applied: %s", colour_defect)
+            else:
+                axis, instruction = _STRUCTURAL_AXES[lock_turn % len(_STRUCTURAL_AXES)]
+                constraints["variation_policy"] = {"type": "token_locked", "lock_tokens": True, "color_system": base_spec.design.color_system.model_dump(), "typography": base_spec.design.typography.model_dump(), "axis": axis, "instruction": instruction}
+                logger.info("Token lock applied: axis=%s", axis)
         freedom = self._config.content.freedom
         policy = content_freedom_policy(freedom)
         constraints["content_freedom"] = {"level": freedom, "instruction": policy["planning"], "coverage_required": coverage_is_enforced(freedom), "factual_accuracy": FACTUAL_ACCURACY_RULE, "source_language": SOURCE_LANGUAGE_RULE}

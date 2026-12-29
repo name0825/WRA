@@ -98,6 +98,9 @@ pipeline:
     redesign_after_stalls: 2
     # 한 번의 수정이 겨냥하는 최저점 항목 수.
     weakest_dimensions: 3
+    # true면 전체 재설계 때 base 설계의 색·서체를 그대로 두고 구조 축 하나만 바꾼다.
+    # 색·서체·대비 결함이 남아 있으면 고정하지 않는다.
+    lock_tokens: false
   output:
     save_mode: "all"
 

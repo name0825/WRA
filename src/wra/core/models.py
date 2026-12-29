@@ -313,6 +313,9 @@ class RevisionConfig(BaseModel):
     redesign_after_stalls: int = Field(default=2, ge=0)
     # How many of the lowest-scoring dimensions a refinement pass aims at.
     weakest_dimensions: int = Field(default=3, ge=1, le=9)
+    # A full redesign keeps the base design's colours and type and moves one
+    # structural axis, unless a colour, typeface or contrast defect is open.
+    lock_tokens: bool = False
 
 
 class PipelineConfig(BaseModel):

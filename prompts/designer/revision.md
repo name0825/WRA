@@ -34,6 +34,8 @@ Choose the depth from the evidence, not from politeness.
 
 Apply the exploration axis in `Design Constraints.variation_policy` when it does not conflict with fidelity, usability, or schema validity. It is guidance for where to explore, not a requirement to change everything.
 
+When `variation_policy` carries `lock_tokens: true`, copy its `color_system` and `typography` into the revised `DesignSpec` unchanged and move only the one structural axis it names; leave the other structural decisions as they were, except where an open defect, a measured responsive finding, or a missing fact requires a change. A revision instruction elsewhere in this prompt does not unlock them; `user_design` and `design_system` values still win where they differ.
+
 ## Priority
 
 Prioritize changes in this order:
