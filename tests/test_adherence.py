@@ -1,4 +1,9 @@
-from wra.core.models import Framework, FrameworkConfig
+import pytest
+
+from wra.browser.models import BrowserCraftMeasurements, BrowserEvaluationResult
+from wra.core.defects import defect_key
+from wra.core.iteration import PreparedPage, _adherence_findings
+from wra.core.models import FeatureModel, Framework, FrameworkConfig
 from wra.designer.schema import (
     ColorSystem,
     Design,
@@ -10,7 +15,7 @@ from wra.designer.schema import (
     ResponsiveSpec,
     Typography,
 )
-from wra.validator.adherence import DIRECTIVE_PREFIX, FRAMEWORK_THEME_PREFIX, find_directive_deviations, find_unapplied_design_tokens
+from wra.validator.adherence import DIRECTIVE_PREFIX, FRAMEWORK_THEME_PREFIX, ROLE_PREFIX, find_directive_deviations, find_token_role_deviations, find_unapplied_design_tokens, token_usage
 
 FRAMEWORKS = FrameworkConfig(css=[Framework(name="Tailwind CSS", cdn="https://cdn.example/tailwind.js", tag="script")])
 
@@ -102,3 +107,101 @@ def test_the_injected_theme_block_does_not_count_as_the_page_using_the_design() 
     used = themed.replace("h1{margin:0}", "h1{color:var(--color-primary)}")
     assert find_unapplied_design_tokens(used, _spec("Bootstrap"), bootstrap) == []
     assert find_directive_deviations(themed, ["#60A5FA"], [], None, []) == []
+
+
+_OVERRIDING_CSS = (
+    ":root{--color-bg:#fff;--color-surface:#eee;--color-text:#111;--color-muted:#555;--color-primary:#f00;--color-accent:#0f0;--font-heading:Lobster;--font-body:Lobster}"
+    "body{background:var(--color-bg);color:var(--color-text);font-family:var(--font-body)}a{color:var(--color-primary)}h1{font-family:var(--font-heading)}"
+)
+
+
+def _designed_fonts(css_name: str = "Unknown") -> DesignSpec:
+    spec = _spec(css_name=css_name)
+    spec.design.typography.heading = "Playfair Display, serif"
+    spec.design.typography.body = "Inter, sans-serif"
+    return spec
+
+
+@pytest.mark.parametrize("css_name", ["Unknown", "Tailwind CSS"])
+def test_author_css_redefining_every_token_is_flagged(css_name: str) -> None:
+    findings = find_unapplied_design_tokens(f"<style>{_OVERRIDING_CSS}</style>", _designed_fonts(css_name), FRAMEWORKS)
+
+    assert len(findings) == 1 and findings[0].startswith(FRAMEWORK_THEME_PREFIX)
+
+
+def test_literal_rules_over_every_base_role_are_flagged() -> None:
+    html = "<style>body{background:#fff;color:#111;font-family:Lobster}h1,h2{font-family:Lobster}a{color:#f00}</style>"
+
+    assert find_unapplied_design_tokens(html, _designed_fonts(), FRAMEWORKS)
+
+
+def test_one_token_left_in_effect_is_not_flagged() -> None:
+    html = "<style>body{background:#fff;color:#111}a{color:#f00}</style>"
+
+    assert find_unapplied_design_tokens(html, _designed_fonts(), FRAMEWORKS) == []
+    assert token_usage(html, _designed_fonts())["--color-bg"]["applied"] is False
+
+
+def _measured(**values: object) -> dict:
+    return {"bodyBackground": "rgb(15, 23, 42)", "bodyColor": "rgb(226, 232, 240)", "bodyFont": "Inter, sans-serif", "headingFonts": ['"Playfair Display", serif'],
+            "linkColors": ["rgb(96, 165, 250)"], "buttonColors": ["rgb(96, 165, 250)"], **values}
+
+
+def test_measured_roles_that_follow_the_design_raise_nothing() -> None:
+    assert find_token_role_deviations(_measured(), _designed_fonts()) == []
+
+
+@pytest.mark.parametrize("values", [
+    {"linkColors": ["rgba(255, 0, 0, 0.5)", "color(srgb 1 0 0)"]},
+    {"buttonColors": ["rgb(37, 99, 235)"]},
+    {"linkColors": ["rgb(0, 0, 238)"]},
+    {"buttonColors": ["rgb(255, 0, 255)"]},
+    {"bodyBackground": "rgba(0, 0, 0, 0)"},
+    {"bodyFont": '"Noto Sans KR", sans-serif', "headingFonts": ["system-ui"]},
+])
+def test_derived_brand_default_and_fallback_values_are_not_flagged(values: dict) -> None:
+    assert find_token_role_deviations(_measured(**values), _designed_fonts(), ["#ff00ff"]) == []
+
+
+def test_measured_deviations_are_reported_per_role() -> None:
+    findings = find_token_role_deviations(_measured(bodyBackground="rgb(255, 255, 255)", headingFonts=["Lobster, cursive"], buttonColors=["rgb(220, 20, 60)"]), _designed_fonts())
+
+    assert [finding.split("`")[1] for finding in findings] == ["body background", "primary button", "heading font"]
+    assert all(finding.startswith(ROLE_PREFIX) for finding in findings)
+    assert len({defect_key(finding) for finding in findings}) == 3
+
+
+def _page() -> PreparedPage:
+    return PreparedPage(slug="about", relative="about.html", html="", data_dir=".", features=FeatureModel(), directives=None, created=False, run_root=".", is_entry=False)
+
+
+def test_a_sibling_page_is_checked_against_the_shared_design_system() -> None:
+    own = _spec(css_name="Tailwind CSS", primary="#111111", background="#222222")
+    lead = _spec()
+    system = {"color_system": lead.design.color_system.model_dump(), "typography": lead.design.typography.model_dump(), "framework": lead.design.framework.model_dump(),
+              "motion": lead.design.motion.model_dump(), "breakpoints": []}
+    html = "<style>body{background:#222222;color:#111111}</style>"
+
+    assert _adherence_findings(_page(), html, own, FRAMEWORKS) == []
+    assert _adherence_findings(_page(), html, own, FRAMEWORKS, system)
+
+
+def test_role_deviations_need_a_browser_result() -> None:
+    browser = BrowserEvaluationResult(enabled=True, viewports=[], craft=BrowserCraftMeasurements(token_roles=_measured(bodyBackground="rgb(255, 255, 255)")))
+    html = "<style>body{color:#e2e8f0}</style>"
+
+    assert _adherence_findings(_page(), html, _spec(), FRAMEWORKS) == []
+    assert _adherence_findings(_page(), html, _spec(), FRAMEWORKS, browser=browser)
+
+
+@pytest.mark.parametrize("block", ["@media print", "@media (prefers-color-scheme: dark)"])
+def test_print_and_colour_scheme_rules_do_not_count_as_overrides(block: str) -> None:
+    html = "<style>" + block + "{body{background:#fff;color:#111;font-family:Lobster}h1{font-family:Lobster}a{color:#f00}}</style>"
+
+    assert find_unapplied_design_tokens(html, _designed_fonts(), FRAMEWORKS) == []
+
+
+def test_a_role_whose_designed_colour_is_unparsable_is_skipped() -> None:
+    spec = _spec(primary="navy")
+
+    assert find_token_role_deviations(_measured(linkColors=["rgb(0, 0, 128)"], buttonColors=["rgb(0, 0, 128)"]), spec) == []

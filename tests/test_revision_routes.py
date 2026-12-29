@@ -8,7 +8,8 @@ import pytest
 from support import sample_config_data
 from test_generator import make_spec
 from test_hill_climbing import FULL, PHONE, RESTRUCTURED, _HtmlGenerator, _NoteDesigner, _ScriptedEvaluator, _config, _evaluation, _refining_engine, _result, _state
-from wra.browser.models import BrowserEvaluationResult
+from wra.browser.models import BrowserCraftMeasurements, BrowserEvaluationResult
+from wra.validator.adherence import ROLE_PREFIX
 from wra.core.iteration import IterationEngine, _dropped_source_facts, _focus_dimensions, _restorable_dates
 from wra.validator.dates import MISPAIRED_DATE_PREFIX
 from wra.core.models import EvaluationResult, FeatureModel, WRAConfig
@@ -380,3 +381,31 @@ def test_the_refine_call_gets_dropped_dates_as_restore_facts_and_not_as_repairs(
     _run(tmp_path, monkeypatch, "refine", _HtmlGenerator([FULL]), refiner=refiner, page_html=f"{FULL}<p>Grand Prize 2023.05.10</p>", created=False)
     assert refiner.kwargs["missing_brief_facts"] == [{"fact": "2023.05.10", "source_line": "Grand Prize 2023.05.10"}]
     assert not any("2023.05.10" in finding for finding in refiner.kwargs["content_findings"])
+
+
+class _RoleBrowser:
+    def evaluate(self, **kwargs):
+        return BrowserEvaluationResult(enabled=True, viewports=[], craft=BrowserCraftMeasurements(token_roles={"bodyBackground": "rgb(255, 0, 255)"}))
+
+
+class _RoleRefiner:
+    def __init__(self):
+        self.visual_findings = []
+
+    def refine(self, features, html, evaluation, **kwargs):
+        self.visual_findings.append(kwargs["visual_findings"])
+        return RESTRUCTURED
+
+
+def test_the_refiner_receives_the_role_deviations_of_the_base_page(tmp_path, monkeypatch):
+    monkeypatch.setattr("wra.core.iteration.validate_html", lambda html, features, content_freedom="low": HTMLValidationResult(valid=True))
+    monkeypatch.setattr(OutputManager, "_write_json", lambda self, path, value: path.write_text(json.dumps(value, ensure_ascii=False, default=lambda item: getattr(item, "__dict__", str(item))), encoding="utf-8"))
+    config = _config(patience=0)
+    pipeline = config.pipeline.model_copy(update={"max_iterations": 2, "evaluation_threshold": 99.0, "revision": config.pipeline.revision.model_copy(update={"mode": "refine"})})
+    config = config.model_copy(update={"pipeline": pipeline, "browser": config.browser.model_copy(update={"enabled": True})})
+    refiner = _RoleRefiner()
+    engine = IterationEngine(config=config, designer=_NoteDesigner(), generator=_HtmlGenerator([FULL]), evaluator=_ScriptedEvaluator([_evaluation(7.0), _evaluation(7.5)]), browser_evaluator=_RoleBrowser(), refiner=refiner)
+
+    engine.run_pages([PreparedPage(slug="index", relative="index.html", html="", features=FeatureModel(business={"phone": [PHONE]}), run_root=tmp_path, data_dir=tmp_path / "data" / "index", is_entry=True, created=True)])
+
+    assert refiner.visual_findings and any(finding.startswith(ROLE_PREFIX) for finding in refiner.visual_findings[0])

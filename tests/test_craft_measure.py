@@ -208,3 +208,22 @@ def test_the_real_framework_catalog_localizes_a_bootstrap_page(tmp_path: Path) -
 
     assert css_url not in localized
     assert "cdn.jsdelivr" not in localized
+
+
+def test_the_computed_role_styles_are_collected(tmp_path: Path) -> None:
+    measured = _measure('<body style="background:#102030;color:#eeeeee"><h1 style="font-family:Lobster">t</h1><p><a href="#x" style="color:#ff0000">l</a></p></body>', tmp_path)
+
+    assert measured is not None
+    assert measured.token_roles["bodyBackground"] == "rgb(16, 32, 48)"
+    assert measured.token_roles["linkColors"] == ["rgb(255, 0, 0)"]
+    assert measured.token_roles["headingFonts"] == ["Lobster"]
+
+
+def test_opaque_colours_with_no_blue_are_not_transparent(tmp_path: Path) -> None:
+    measured = _measure('<body style="background:#000000;color:#eeeeee"><div style="background:#000000"><a href="#x" style="color:#ffffff">in black</a></div>'
+                        '<p><a href="#y" style="color:#ff0000">on page</a></p><a class="primary" href="#z" style="background:#ffcc00">go</a></body>', tmp_path)
+
+    assert measured is not None
+    assert measured.token_roles["bodyBackground"] == "rgb(0, 0, 0)"
+    assert measured.token_roles["linkColors"] == ["rgb(255, 0, 0)"]
+    assert measured.token_roles["buttonColors"] == ["rgb(255, 204, 0)"]

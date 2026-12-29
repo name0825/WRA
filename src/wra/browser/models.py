@@ -160,6 +160,7 @@ class BrowserCraftMeasurements(BaseModel):
     first_screen_cta: bool = False
     wrapped_button_labels: list[WrappedTextElement] = Field(default_factory=list)
     focus_invisible_selectors: list[str] = Field(default_factory=list)
+    token_roles: dict = Field(default_factory=dict)
 
 
 class MobileMenuProbe(BaseModel):

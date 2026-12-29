@@ -295,9 +295,44 @@ def _run_scripts(browser, page_url: str, allowed_root: Path, timeout_ms: int, ja
     return results
 
 
+TOKEN_ADHERENCE_SCRIPT = (
+    "() => {\n  "
+    + _FINISH_ANIMATIONS
+    + r"""
+  const clear = c => !c || c === 'transparent' || /^rgba\(.*,\s*0\)$/.test(c);
+  const shown = el => { const r = el.getBoundingClientRect(); const s = getComputedStyle(el); return r.width > 0 && r.height > 0 && s.visibility !== 'hidden'; };
+  const status = el => el.closest('[class*=success], [class*=warning], [class*=error], [class*=danger], [class*=alert], [class*=info], [role=alert], [role=status]');
+  const onPage = el => {
+    for (let e = el.parentElement; e && e !== document.body && e !== document.documentElement; e = e.parentElement) {
+      const s = getComputedStyle(e);
+      if (!clear(s.backgroundColor) || s.backgroundImage !== 'none') return false;
+    }
+    return true;
+  };
+  const body = getComputedStyle(document.body);
+  const html = getComputedStyle(document.documentElement);
+  const plainPage = body.backgroundImage === 'none' && html.backgroundImage === 'none';
+  const links = Array.from(document.querySelectorAll('a[href]')).filter(a =>
+    shown(a) && a.textContent.trim() && !a.closest('nav, header, footer') && !status(a) && onPage(a)
+    && clear(getComputedStyle(a).backgroundColor) && getComputedStyle(a).backgroundImage === 'none'
+    && parseFloat(getComputedStyle(a).borderTopWidth) === 0);
+  const buttons = Array.from(document.querySelectorAll('[class*=primary], [class*=cta]')).filter(b =>
+    b.matches('a, button, input, [role=button]') && shown(b) && !status(b) && getComputedStyle(b).backgroundImage === 'none' && !clear(getComputedStyle(b).backgroundColor));
+  return {
+    bodyBackground: plainPage ? (clear(body.backgroundColor) ? html.backgroundColor : body.backgroundColor) : null,
+    bodyColor: body.color,
+    bodyFont: body.fontFamily,
+    headingFonts: Array.from(document.querySelectorAll('h1, h2, h3')).filter(shown).slice(0, 12).map(h => getComputedStyle(h).fontFamily),
+    linkColors: links.slice(0, 12).map(a => getComputedStyle(a).color),
+    buttonColors: buttons.slice(0, 6).map(b => getComputedStyle(b).backgroundColor),
+  };
+}"""
+)
+
+
 def measure_craft(browser, page_url: str, allowed_root: Path, timeout_ms: int) -> BrowserCraftMeasurements | None:
     js_off = _run_scripts(browser, page_url, allowed_root, timeout_ms, False, {"text": JS_OFF_SCRIPT}, False).get("text")
-    live = _run_scripts(browser, page_url, allowed_root, timeout_ms, True, {"hero": FIRST_SCREEN_HERO_SCRIPT, "wrap": BUTTON_WRAP_SCRIPT, "focus": measure_focus_invisible}, True)
+    live = _run_scripts(browser, page_url, allowed_root, timeout_ms, True, {"hero": FIRST_SCREEN_HERO_SCRIPT, "wrap": BUTTON_WRAP_SCRIPT, "roles": TOKEN_ADHERENCE_SCRIPT, "focus": measure_focus_invisible}, True)
     hero = live.get("hero")
     if js_off is None and hero is None:
         return None
@@ -309,4 +344,5 @@ def measure_craft(browser, page_url: str, allowed_root: Path, timeout_ms: int) -
         first_screen_cta=bool(hero and hero["cta"]),
         wrapped_button_labels=[WrappedTextElement(**item) for item in (live.get("wrap") or [])[:MAX_WRAPPED_LABELS]],
         focus_invisible_selectors=(live.get("focus") or [])[:MAX_SELECTORS],
+        token_roles=live.get("roles") or {},
     )

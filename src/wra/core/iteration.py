@@ -24,7 +24,7 @@ from wra.generator.menu_toggle_repair import reapply_menu_toggle
 from wra.generator.record_sync import sync_brief_records
 from wra.generator.style_check import find_undefined_classes
 from wra.designer.schema import DesignSpec
-from wra.validator.adherence import find_directive_deviations, find_unapplied_design_tokens
+from wra.validator.adherence import find_directive_deviations, find_token_role_deviations, find_unapplied_design_tokens
 from wra.validator.anchors import find_broken_anchors
 from wra.validator.brief_facts import MISSING_BRIEF_FACT_PREFIX, brief_fact_sections, find_dropped_brief_facts, find_invented_emails, find_invented_expansions, find_overstated_role, find_unstated_goal, locate_brief_facts
 from wra.validator.browser_errors import find_browser_errors
@@ -408,9 +408,20 @@ def _directive_and_language_findings(page: PreparedPage, html: str) -> list[str]
     return findings
 
 
-def _adherence_findings(page: PreparedPage, html: str, design_spec, frameworks: FrameworkConfig) -> list[str]:
-    """Where the page ignores the design it was built from or the brief's own directives and language."""
-    findings = find_unapplied_design_tokens(html, design_spec, frameworks) if isinstance(design_spec, DesignSpec) else []
+def _adherence_findings(page: PreparedPage, html: str, design_spec, frameworks: FrameworkConfig, design_system: dict | None = None, browser: BrowserEvaluationResult | None = None) -> list[str]:
+    """Where the page ignores the design it was built from or the brief's own directives and language.
+
+    `browser` adds the milder role-level deviations; the evaluator's call leaves it out so they cannot lower a score.
+    """
+    findings: list[str] = []
+    if isinstance(design_spec, DesignSpec):
+        if design_system:
+            design_spec = _apply_site_design(design_spec, design_system)
+        findings = find_unapplied_design_tokens(html, design_spec, frameworks)
+        craft = getattr(browser, "craft", None)
+        if craft is not None and not findings:
+            brand = list(page.directives.palette.values()) if page.directives is not None else []
+            findings = find_token_role_deviations(craft.token_roles, design_spec, brand)
     return findings + _directive_and_language_findings(page, html)
 
 
@@ -639,7 +650,7 @@ class IterationEngine:
             logger.warning("Page '%s' iteration %d regressed against the %s: %s", state.page.slug, iteration, label, regressions)
         return regressions
 
-    def _findings(self, page: PreparedPage, html: str, design_spec: DesignSpec, browser: BrowserEvaluationResult) -> list[str]:
+    def _findings(self, page: PreparedPage, html: str, design_spec: DesignSpec, browser: BrowserEvaluationResult, design_system: dict | None = None) -> list[str]:
         freedom = self._config.content.freedom
         link_findings = _link_target_findings(page, html)
         if link_findings:
@@ -648,7 +659,7 @@ class IterationEngine:
             collect_content_findings(page, html, freedom) + _source_fact_loss_findings(page, html, freedom)
             + find_broken_anchors(html) + link_findings + find_browser_errors(browser) + find_syntax_defects(html) + _brief_fact_findings(page, html) + _invented_form_findings(page, html)
             + find_refinable_craft_defects(html, page.features) + find_refinable_browser_defects(browser, report_missing_nav=page.created)
-            + find_visual_defects(html, page.features, browser) + _adherence_findings(page, html, design_spec, self._config.frameworks)
+            + find_visual_defects(html, page.features, browser) + _adherence_findings(page, html, design_spec, self._config.frameworks, design_system, browser)
         )
 
     def _start_page(self, page: PreparedPage) -> _PageRun:
@@ -747,17 +758,17 @@ class IterationEngine:
             "instruction": "These pages form one site. Keep navigation, header, footer, and visual language consistent across them, and link between them using the listed file names.",
         }
 
-    def _refine_base(self, state: _PageRun, previous_result: IterationResult, output_manager: OutputManager, refiner_model, history: list[dict]) -> str:
+    def _refine_base(self, state: _PageRun, previous_result: IterationResult, output_manager: OutputManager, refiner_model, history: list[dict], design_system: dict | None = None) -> str:
         features = state.page.features
         restorable_dates = _restorable_dates(state.page, previous_result.html)
         dropped_facts = list(restorable_dates.values())
-        return self._refiner.refine(features, previous_result.html, previous_result.evaluation, design_spec=previous_result.design_spec, content_findings=[finding for finding in collect_content_findings(state.page, previous_result.html, self._config.content.freedom) if finding not in restorable_dates] + _source_fact_loss_findings(state.page, previous_result.html, self._config.content.freedom),ux_findings=list(state.shared_findings) + find_broken_anchors(previous_result.html) + _link_target_findings(state.page, previous_result.html) + find_browser_errors(previous_result.browser) + find_syntax_defects(previous_result.html) + _brief_fact_findings(state.page, previous_result.html) + _invented_form_findings(state.page, previous_result.html) +find_refinable_craft_defects(previous_result.html, features) + find_refinable_browser_defects(previous_result.browser, report_missing_nav=state.page.created), visual_findings=find_visual_defects(previous_result.html, features, previous_result.browser) + previous_result.visual_inspection_findings + _adherence_findings(state.page, previous_result.html, previous_result.design_spec, self._config.frameworks), model=refiner_model.name, think=refiner_model.think, timeout=refiner_model.timeout, asset_root=output_manager.run_dir, regressions=(state.setback or {}).get("regressions"), **({"missing_brief_facts": dropped_facts} if dropped_facts else _missing_facts_kwargs(state.page, previous_result.html, self._config.content.freedom) or _site_facts_kwargs(state)), **_language_kwargs(state.page), **({"defect_history": history} if history else {}))
+        return self._refiner.refine(features, previous_result.html, previous_result.evaluation, design_spec=previous_result.design_spec, content_findings=[finding for finding in collect_content_findings(state.page, previous_result.html, self._config.content.freedom) if finding not in restorable_dates] + _source_fact_loss_findings(state.page, previous_result.html, self._config.content.freedom),ux_findings=list(state.shared_findings) + find_broken_anchors(previous_result.html) + _link_target_findings(state.page, previous_result.html) + find_browser_errors(previous_result.browser) + find_syntax_defects(previous_result.html) + _brief_fact_findings(state.page, previous_result.html) + _invented_form_findings(state.page, previous_result.html) +find_refinable_craft_defects(previous_result.html, features) + find_refinable_browser_defects(previous_result.browser, report_missing_nav=state.page.created), visual_findings=find_visual_defects(previous_result.html, features, previous_result.browser) + previous_result.visual_inspection_findings + _adherence_findings(state.page, previous_result.html, previous_result.design_spec, self._config.frameworks, design_system, previous_result.browser), model=refiner_model.name, think=refiner_model.think, timeout=refiner_model.timeout, asset_root=output_manager.run_dir, regressions=(state.setback or {}).get("regressions"), **({"missing_brief_facts": dropped_facts} if dropped_facts else _missing_facts_kwargs(state.page, previous_result.html, self._config.content.freedom) or _site_facts_kwargs(state)), **_language_kwargs(state.page), **({"defect_history": history} if history else {}))
 
-    def _refine_or_keep(self, state: _PageRun, previous_result: IterationResult, output_manager: OutputManager, refiner_model, history: list[dict]) -> tuple[str, bool]:
+    def _refine_or_keep(self, state: _PageRun, previous_result: IterationResult, output_manager: OutputManager, refiner_model, history: list[dict], design_system: dict | None = None) -> tuple[str, bool]:
         """Refine the base page in place of a no-op edit; a refinement that fails keeps the base page as it is."""
         logger.info("Current task: refining the base page instead of a no-op edit (score=%.2f)", previous_result.evaluation.overall_score)
         try:
-            return self._refine_base(state, previous_result, output_manager, refiner_model, history), False
+            return self._refine_base(state, previous_result, output_manager, refiner_model, history, design_system), False
         except Exception as exc:
             logger.warning("Refinement of an unchanged edit failed, keeping the base page: %s", exc)
             return previous_result.html, True
@@ -800,7 +811,7 @@ class IterationEngine:
             used_roles = {"refiner"}
             logger.info("Current task: refining the base page (score=%.2f)", previous_result.evaluation.overall_score)
             try:
-                html = self._refine_base(state, previous_result, output_manager, refiner_model, history)
+                html = self._refine_base(state, previous_result, output_manager, refiner_model, history, design_system)
             except Exception as exc:
                 # A refinement that will not come out valid is not worth an
                 # iteration; fall through and rebuild the page properly.
@@ -831,7 +842,7 @@ class IterationEngine:
                     spec_changes = spec_diff(previous_result.design_spec, design_spec)
                     if refine_no_op_edits and not spec_changes:
                         logger.info("The design revision changed nothing: refining the base page instead of generating")
-                        html, refine_failed = self._refine_or_keep(state, previous_result, output_manager, refiner_model, history)
+                        html, refine_failed = self._refine_or_keep(state, previous_result, output_manager, refiner_model, history, design_system)
                         route, fallback = "refine", "empty_spec_changes"
                         design_spec = previous_result.design_spec
                         used_roles = {"designer", "refiner"}
@@ -851,7 +862,7 @@ class IterationEngine:
                     spec_changes = None
             if route == "edit" and refine_no_op_edits and html == previous_result.html:
                 logger.info("The edit returned the base page unchanged: refining it instead")
-                html, refine_failed = self._refine_or_keep(state, previous_result, output_manager, refiner_model, history)
+                html, refine_failed = self._refine_or_keep(state, previous_result, output_manager, refiner_model, history, design_system)
                 route, fallback = "refine", "edit_unchanged"
                 design_spec = previous_result.design_spec
                 used_roles = {"designer", "generator", "refiner"}
@@ -918,7 +929,7 @@ class IterationEngine:
                 logger.info("Current task: LLM evaluation")
                 introduced_overflow = bool(find_narrow_overflow_floor_defects(browser_result)) and not _inherits_narrow_overflow(state.page)
                 scoring_browser = browser_result if state.page.created or introduced_overflow or browser_result is None else browser_result.model_copy(update={"narrow_scroll_width": None, "narrow_overflow_elements": []})
-                evaluation = self._evaluator.evaluate(features, design_spec, html, browser_result=scoring_browser, content_findings=collect_content_findings(state.page, html, self._config.content.freedom),ux_findings=find_broken_anchors(html) + find_browser_errors(browser_result) + find_syntax_defects(html) + _brief_fact_findings(state.page, html) + _invented_form_findings(state.page, html), visual_findings=find_visual_defects(html, features, scoring_browser) + inspection_findings + _adherence_findings(state.page, html, design_spec, self._config.frameworks), model=evaluator_model.name, think=evaluator_model.think, timeout=evaluator_model.timeout, fact_loss_findings=collect_fact_loss_findings(state.page, html, self._config.content.freedom), visual_check_failed=visual_check_failed)
+                evaluation = self._evaluator.evaluate(features, design_spec, html, browser_result=scoring_browser, content_findings=collect_content_findings(state.page, html, self._config.content.freedom),ux_findings=find_broken_anchors(html) + find_browser_errors(browser_result) + find_syntax_defects(html) + _brief_fact_findings(state.page, html) + _invented_form_findings(state.page, html), visual_findings=find_visual_defects(html, features, scoring_browser) + inspection_findings + _adherence_findings(state.page, html, design_spec, self._config.frameworks, design_system), model=evaluator_model.name, think=evaluator_model.think, timeout=evaluator_model.timeout, fact_loss_findings=collect_fact_loss_findings(state.page, html, self._config.content.freedom), visual_check_failed=visual_check_failed)
             except Exception as exc:
                 logger.exception("Evaluation failed for iteration %d, page '%s'", iteration, slug)
                 evaluation_error = exc
@@ -933,7 +944,7 @@ class IterationEngine:
             base_regressions = regressions
         else:
             base_regressions = self._regressions(state, iteration, html, browser_result, evaluation, self._config.content.freedom, anchor=state.base, label="base")
-        findings = self._findings(state.page, html, design_spec, browser_result) if evaluation is not None else []
+        findings = self._findings(state.page, html, design_spec, browser_result, design_system) if evaluation is not None else []
         ledger_after = ledger_history(update_ledger(state.ledger, findings, iteration, inspection_findings), iteration, limit=None) if evaluation is not None else None
         floor_violations = collect_floor_violations(state.page, html, self._config.content.freedom, browser_result)
         saved_score = evaluation.overall_score if evaluation and not visual_check_failed else None
