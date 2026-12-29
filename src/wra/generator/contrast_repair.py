@@ -37,6 +37,8 @@ _REST = "data-wra-contrast"
 _HOVER = "data-wra-contrast-hover"
 _SCOPE = "data-wra-contrast-scope"
 _HOVER_STAGE_SECONDS = 60.0
+_RELEASE_STAGE_SECONDS = 60.0
+_ATTRIBUTE_RE = re.compile(r"""\s*([^\s"'<>/=]+)(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?""")
 _HOVER_MARKER_RE = re.compile(rf'\s(?:{_HOVER}|{_SCOPE})="\d+"')
 _HOVER_RULE_RE = re.compile(rf"[^{{}}]*\[{_HOVER}[^{{}}]*\{{[^{{}}]*\}}")
 _INTERACTIVE = ':where(a,button,[role="button"])'
@@ -49,6 +51,25 @@ _CONTAINING_SCRIPT = """([newly, candidates]) => {
   return candidates.filter(i => {
     const el = find(i);
     return el && failing.some(other => el.contains(other));
+  });
+}"""
+
+_BLAME_SCRIPT = """([worse, released]) => {
+  const find = (i) => document.querySelector(`[data-wra-i="${i}"]`);
+  const freed = new Set(released);
+  return worse.flatMap(i => {
+    const target = find(i);
+    if (!target) return [];
+    for (let el = target; el; el = el.parentElement) {
+      const index = Number(el.dataset.wraI);
+      if (freed.has(index)) return [index];
+    }
+    const rects = [...target.getClientRects()];
+    const overlaps = (node) => [...node.getClientRects()].some(a => rects.some(b => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom));
+    return released.filter(index => {
+      const el = find(index);
+      return el && [el, ...el.querySelectorAll('*')].some(overlaps);
+    });
   });
 }"""
 
@@ -68,12 +89,14 @@ class _StartTagOffsets(HTMLParser):
         super().__init__(convert_charrefs=False)
         self._line_starts = [0] + [match.end() for match in re.finditer("\n", html)]
         self.offsets: list[int] = []
+        self.ends: list[int] = []
 
     def _record(self, tag: str) -> None:
         if tag in _SKIP_TAGS:
             return
         line, column = self.getpos()
         self.offsets.append(self._line_starts[line - 1] + column + 1 + len(tag))
+        self.ends.append(self._line_starts[line - 1] + column + len(self.get_starttag_text()))
 
     def handle_starttag(self, tag, attrs):
         self._record(tag)
@@ -82,11 +105,15 @@ class _StartTagOffsets(HTMLParser):
         self._record(tag)
 
 
-def _offsets(html: str) -> list[int]:
+def _start_tags(html: str) -> _StartTagOffsets:
     parser = _StartTagOffsets(html)
     parser.feed(html)
     parser.close()
-    return parser.offsets
+    return parser
+
+
+def _offsets(html: str) -> list[int]:
+    return _start_tags(html).offsets
 
 
 _SLOT = "<!--wra-slot-->"
@@ -152,6 +179,15 @@ def _refresh_rules(html: str) -> str:
     return _BLOCK_RE.sub(lambda match: match[1] + _HOVER_RULE_RE.sub("", match[2]).replace(_OLD_RELEASE, _RELEASE) + match[3], html)
 
 
+def _release(html: str, indexes: set[int]) -> str:
+    tags = _start_tags(html)
+    for index in sorted(indexes, reverse=True):
+        at, end = tags.offsets[index], tags.ends[index]
+        attributes = _ATTRIBUTE_RE.sub(lambda match: "" if match[1].lower() == _REST else match[0], html[at:end])
+        html = html[:at] + attributes + html[end:]
+    return html
+
+
 def _inject_rules(html: str, rules: list[str]) -> str:
     content = "\n".join(rules)
     match = _BLOCK_RE.search(html)
@@ -215,6 +251,7 @@ def _failing(candidate: dict) -> dict | None:
 
 def _find_failures(page, html: str, load) -> dict[int, dict]:
     found: dict[int, dict] = {}
+    ratios: dict[int, dict[int, float]] = {}
     page.set_viewport_size({"width": _WIDTHS[0], "height": 800})
     load(page, html, wait_until="domcontentloaded", timeout=_LOAD_TIMEOUT_MS)
     reveal_animated_content(page, _REVEAL_TIMEOUT_MS)
@@ -234,9 +271,43 @@ def _find_failures(page, html: str, load) -> dict[int, dict]:
             current[index]["owned"] = background == current[index]["top_layer"] and parsed is not None and parsed[3] == 1.0
             current[index]["inline_color"], current[index]["inline_background"] = inline_color, inline_background
         for index, failure in current.items():
+            ratios.setdefault(index, {})[width] = failure["ratio"]
             if index not in found or failure["minimum"] > found[index]["minimum"]:
                 found[index] = failure
-    return found
+    return {index: {**failure, "ratios": ratios[index]} for index, failure in found.items()}
+
+
+def _worse(before: dict[int, dict], after: dict[int, dict]) -> dict[int, set[int]]:
+    worse: dict[int, set[int]] = {}
+    for index, failure in after.items():
+        for width, ratio in failure["ratios"].items():
+            if ratio < before.get(index, {}).get("ratios", {}).get(width, float("inf")):
+                worse.setdefault(index, set()).add(width)
+    return worse
+
+
+def _blame(page, worse: dict[int, set[int]], released: set[int]) -> set[int]:
+    blamed: set[int] = set()
+    for width in _WIDTHS:
+        indexes = sorted(index for index, widths in worse.items() if width in widths)
+        if indexes:
+            page.set_viewport_size({"width": width, "height": 800})
+            blamed.update(page.evaluate(_BLAME_SCRIPT, [indexes, sorted(released)]))
+    return blamed
+
+
+def _rest_stage(page, html: str, rest: dict[int, dict], first_number: int, load) -> tuple[list[dict], dict[int, dict]]:
+    offsets = _offsets(html)
+    groups = _plan_groups(rest, first_number)
+    trialled = bool(groups)
+    while groups:
+        after = _find_failures(page, _build(html, offsets, groups, True), load)
+        dropped = _unverified(page, groups, set(after), set(_worse(rest, after)))
+        if not dropped:
+            return groups, after
+        remaining = [{**group, "indexes": [index for index in group["indexes"] if index not in dropped]} for group in groups]
+        groups = [{**group, "text": rest[group["indexes"][0]]["text"]} for group in remaining if group["indexes"]]
+    return groups, _find_failures(page, _annotate(html, offsets, {}, True), load) if trialled else rest
 
 
 def _find_hover_failures(page) -> tuple[dict[tuple[int, bool], dict], set[tuple[int, bool]]]:
@@ -351,6 +422,9 @@ def _entry(group: dict) -> str:
 
 def _build(html: str, offsets: list[int], groups: list[dict], tag_all: bool, marker: str = _REST) -> str:
     markers = {index: group["number"] for group in groups for index in group["indexes"]}
+    if marker == _REST:
+        html = _release(html, set(markers))
+        offsets = _offsets(html)
     scopes = set().union(*(group.get("scopes", ()) for group in groups))
     annotated = _annotate(html, offsets, markers, tag_all, marker, scopes)
     return _inject_rules(annotated, [_rule(group, marker) for group in groups]) if groups else annotated
@@ -368,9 +442,15 @@ def repair_low_contrast(html: str, asset_root: str | Path | None = None) -> tupl
     element's own opaque background moves instead. Elements are marked in the
     original source and one `<style data-wra-repair="contrast">` block at the
     end of the body carries the rules (skipped on hovered links and buttons, so
-    their hover styles still apply). A re-render verifies the result; groups whose elements still
-    fail are dropped, and so are groups whose element is, or contains, an
-    element that started failing (colour inherits into descendants). Then every
+    their hover styles still apply). Elements that fail although an earlier
+    repair pinned their colour are released from that pin first. Re-renders
+    verify the result until it is stable; elements that still fail lose their
+    new rule, and so does any element that is, or contains, one that started
+    failing or got worse (colour inherits into descendants). If an element ends
+    up worse than in the input, the released element containing it, or else any
+    released element overlapping it, keeps its earlier pin and the rest is
+    planned again; if releasing runs out of time, every released element does.
+    Then every
     link, button and repaired element is hovered at the desktop width, and text
     that fails in that state gets a separate `:hover` rule (also while an
     ancestor whose background changes is hovered), verified in both states;
@@ -395,24 +475,34 @@ def repair_low_contrast(html: str, asset_root: str | Path | None = None) -> tupl
             browser = launch_guarded(playwright)
             try:
                 page = new_guarded_page(browser, asset_root)
-                rest = _find_failures(page, _annotate(refreshed, offsets, {}, True), load)
+                initial = _find_failures(page, _annotate(refreshed, offsets, {}, True), load)
                 first_number = max((int(number) for number in _MARKER_RE.findall(html)), default=0) + 1
-                groups = _plan_groups(rest, first_number)
-                kept = groups
-                if groups:
-                    after = _find_failures(page, _build(refreshed, offsets, groups, True), load)
-                    dropped = _unverified(page, groups, set(after), set(after) - set(rest))
-                    kept = [group for group in groups if not dropped.intersection(group["indexes"])]
-                    rest = after if len(kept) == len(groups) else _find_failures(page, _build(refreshed, offsets, kept, True), load)
+                keep: set[int] = set()
+                deadline = time.monotonic() + _RELEASE_STAGE_SECONDS
+                while True:
+                    released, candidate, rest, freed = html, refreshed, initial, set()
+                    while time.monotonic() <= deadline and (stale := set(rest) & set(_markers(candidate, _REST)) - keep):
+                        released, candidate = _release(released, stale), _release(candidate, stale)
+                        rest = _find_failures(page, _annotate(candidate, _offsets(candidate), {}, True), load)
+                        freed |= stale
+                    kept, rest = _rest_stage(page, candidate, rest, first_number, load)
+                    if not freed:
+                        break
+                    blamed = freed if time.monotonic() > deadline else _blame(page, _worse(initial, rest), freed)
+                    if not blamed:
+                        break
+                    keep |= blamed
+                    _find_failures(page, _annotate(refreshed, offsets, {}, True), load)
+                refreshed, offsets = candidate, _offsets(candidate)
                 repaired = _build(refreshed, offsets, kept, False)
                 offsets = _offsets(repaired)
                 try:
                     hover_groups = _plan_hover_groups(page, repaired, offsets, rest, load)
                 except Exception:
                     logger.warning("Contrast hover repair failed, keeping the rest repairs only", exc_info=True)
-                    if not kept:
+                    if not kept and released == html:
                         return html, []
-                    return _build(html, _offsets(html), kept, False), [_entry(group) for group in kept]
+                    return _build(released, _offsets(released), kept, False), [_entry(group) for group in kept]
             finally:
                 browser.close()
     except Exception:

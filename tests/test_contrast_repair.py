@@ -1,4 +1,5 @@
 import importlib.util
+import re
 
 import pytest
 
@@ -421,3 +422,153 @@ def test_one_bad_member_does_not_cost_the_others_their_hover_repair():
     assert len(repairs) == 1 and "'Good label'" in repairs[0]
     assert [failure.text for failure in _hover(repaired).failures] == ["Bad label"]
     assert repair_low_contrast(repaired) == (repaired, [])
+
+
+def test_stale_pin_from_an_earlier_repair_is_released_and_remeasured():
+    html = _page(
+        "body { background: #ffffff; } .badge { padding: 4px; background: #e6f4f1; color: #1a8a7d; }"
+        ' [data-wra-contrast="1"][data-wra-contrast]:not(:hover) { background-color: #188175 !important; }',
+        '<main><span data-wra-contrast="1" class="badge">PhD Student</span></main>',
+    )
+    assert _failures(html)
+    repaired, repairs = repair_low_contrast(html)
+    assert repairs
+    assert _failures(repaired) == []
+    assert repair_low_contrast(repaired) == (repaired, [])
+
+
+def _ratios(html: str) -> list:
+    return [round(failure.ratio, 2) for failure in _failures(html)]
+
+
+def _assert_no_duplicate_markers(html: str) -> None:
+    for tag in re.findall(r"<[a-zA-Z][^>]*>", html):
+        names = re.findall(r"(data-wra-[\w-]+)\s*=", tag)
+        assert len(names) == len(set(names)), tag
+
+
+def _pin(number: int, declaration: str) -> str:
+    return f' [data-wra-contrast="{number}"][data-wra-contrast]:not(:hover) {{ {declaration} !important; }}'
+
+
+def test_pin_that_starts_failing_after_a_release_is_released_too():
+    html = _page(
+        "body { background: #ffffff; } .p { background: #e6f4f1; color: #1a8a7d; padding: 8px; }" + _pin(1, "background-color:#188175") + _pin(2, "color:#ffffff"),
+        '<main><div class="p" data-wra-contrast="1">Parent<p data-wra-contrast="2">Child</p></div></main>',
+    )
+    repaired, _ = repair_low_contrast(html)
+    assert _failures(repaired) == []
+    assert repair_low_contrast(repaired) == (repaired, [])
+    _assert_no_duplicate_markers(repaired)
+
+
+def test_release_that_cannot_be_repaired_keeps_the_earlier_pin():
+    html = _page(
+        "body { background: #888888; } .p { background: #888888; color: #a0a0a0; }" + _pin(1, "color:#ffffff"),
+        '<main><p class="p" data-wra-contrast="1">Child</p></main>',
+    )
+    repaired, _ = repair_low_contrast(html)
+    assert all(ratio >= before for ratio, before in zip(_ratios(repaired) or [21], _ratios(html)))
+    assert repair_low_contrast(repaired)[0] == repaired
+    _assert_no_duplicate_markers(repaired)
+
+
+def test_new_marker_replaces_the_old_one_on_the_same_tag():
+    html = _page(
+        "body { background: #ffffff; } .p { background: #666666; padding: 8px; }" + _pin(1, "color:#000000") + _pin(2, "color:#aaaaaa"),
+        '<main><div class="p" data-wra-contrast="1">Parent<p data-wra-contrast="2">Child</p></div></main>',
+    )
+    repaired, _ = repair_low_contrast(html)
+    assert _failures(repaired) == []
+    assert repair_low_contrast(repaired) == (repaired, [])
+    _assert_no_duplicate_markers(repaired)
+
+
+def test_release_only_touches_the_failing_start_tag():
+    html = _page(
+        "body { background: #ffffff; } .badge { color: #1a8a7d; background: #e6f4f1; } .ok { background: #ffffff; }" + _pin(1, "background-color:#188175") + _pin(2, "color:#111111") + " .ok { color: #eeeeee; }",
+        '<main><span title=\'data-wra-contrast="7"\' data-wra-contrast = "1" class="badge">PhD Student</span><p class="ok" data-wra-contrast="2">Kept</p></main>',
+    )
+    repaired, _ = repair_low_contrast(html)
+    assert _failures(repaired) == []
+    assert 'data-wra-contrast="2">Kept' in repaired
+    assert "title='data-wra-contrast=\"7\"'" in repaired
+    assert repair_low_contrast(repaired) == (repaired, [])
+    _assert_no_duplicate_markers(re.sub(r"title='[^']*'", "", repaired))
+
+
+def _found(html: str) -> set:
+    return {(failure.text, round(failure.ratio, 2)) for failure in _failures(html)}
+
+
+def test_an_unrepairable_stale_pin_does_not_cancel_unrelated_repairs():
+    html = _page(
+        "body { background: #888888; } .h { color: #a0a0a0; } .badge { padding: 4px; background: #e6f4f1; color: #1a8a7d; } .plain { background: #ffffff; color: #999999; }"
+        + _pin(1, "color:#ffffff") + _pin(2, "background-color:#188175"),
+        '<main><p class="h" data-wra-contrast="1">Hopeless</p><span class="badge" data-wra-contrast="2">Badge</span><p class="plain">Plain</p></main>',
+    )
+    assert {text for text, _ in _found(html)} == {"Hopeless", "Badge", "Plain"}
+    repaired, repairs = repair_low_contrast(html)
+    assert repairs
+    assert _found(repaired) == {("Hopeless", 3.54)}
+    assert 'data-wra-contrast="1">Hopeless' in repaired
+    assert repair_low_contrast(repaired) == (repaired, [])
+    _assert_no_duplicate_markers(repaired)
+
+
+def test_one_unverifiable_element_does_not_cost_its_colour_group_the_repair():
+    html = _page("p { color: #999999; } #stuck { color: #999999 !important; }", '<main><p id="stuck">Stuck text</p><p>Free text</p></main>')
+    repaired, repairs = repair_low_contrast(html)
+    assert len(repairs) == 1 and "'Free text'" in repairs[0]
+    assert {text for text, _ in _found(repaired)} == {"Stuck text"}
+    assert repair_low_contrast(repaired) == (repaired, [])
+
+
+def test_nested_pins_never_leave_an_element_worse_than_before():
+    html = _page(
+        "body { background: #ffffff; } .p { background: #888888; color: #111111; padding: 8px; } .c { color: #ffffff; }"
+        + _pin(1, "background-color:#000000") + _pin(2, "color:#ffffff"),
+        '<main><div class="p" data-wra-contrast="1">Parent<p class="c" data-wra-contrast="2">Child</p></div></main>',
+    )
+    assert {text for text, _ in _found(html)} == {"Parent"}
+    repaired, _ = repair_low_contrast(html)
+    assert _found(repaired) <= _found(html)
+    assert repair_low_contrast(repaired) == (repaired, [])
+    _assert_no_duplicate_markers(repaired)
+
+
+def test_a_hopeless_element_without_pins_keeps_the_other_repairs():
+    html = _page(
+        "body { background: #888888; } .h { color: #ffffff; } .plain { background: #ffffff; color: #999999; }",
+        '<main><p class="h">Hopeless</p><p class="plain">Plain</p></main>',
+    )
+    repaired, repairs = repair_low_contrast(html)
+    assert repairs
+    assert _found(repaired) == {("Hopeless", 3.54)}
+    assert repair_low_contrast(repaired) == (repaired, [])
+
+
+_DROPPED_GROUP_STYLE = "body { background: #ffffff; } .d { color: #999999; background: #ffffff; } .d a { color: inherit; background: #222222; padding: 6px; display: inline-block; } .d a:hover { background: #ffffff; }"
+
+
+@pytest.mark.parametrize(("style", "extra"), [("", ""), (" .q { color: #aaaaaa; }", '<p class="q">Other</p>')])
+def test_hover_is_measured_on_the_returned_page_after_every_group_is_dropped(style, extra):
+    html = _page(_DROPPED_GROUP_STYLE + style, f'<main><div class="d">Text <a href="/x">Link</a></div>{extra}</main>')
+    assert [failure.text for failure in _hover(html).failures] == ["Link"]
+    repaired, _ = repair_low_contrast(html)
+    assert _hover(repaired).failures == []
+    assert repair_low_contrast(repaired) == (repaired, [])
+
+
+def test_a_worse_overlapping_element_does_not_cancel_unrelated_releases():
+    html = _page(
+        "body { background: #888888; } .badge { padding: 4px; background: #e6f4f1; color: #1a8a7d; } .box { color: #222222; height: 100px; width: 400px; margin: 0; }"
+        " .w { position: relative; } .o { position: absolute; top: 40px; left: 10px; margin: 0; color: #ffffff; }"
+        + _pin(1, "background-color:#188175") + _pin(2, "background-color:#303030"),
+        '<main><div class="w"><p class="box" data-wra-contrast="2">Box text</p><p class="o">Overlay</p></div><p><span class="badge" data-wra-contrast="1">Badge</span></p></main>',
+    )
+    assert {text for text, _ in _found(html)} == {"Box text", "Badge"}
+    repaired, _ = repair_low_contrast(html)
+    assert {text for text, _ in _found(repaired)} <= {"Box text"}
+    assert repair_low_contrast(repaired) == (repaired, [])
+    _assert_no_duplicate_markers(repaired)
