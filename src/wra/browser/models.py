@@ -20,6 +20,7 @@ class BrowserConfig(BaseModel):
     localize_web_fonts: bool = True
     visual_inspection: bool = True
     evaluation_max_pixels: int | None = Field(default=30_000_000, gt=0)
+    audit_target_checks: bool = False
 
     @field_validator("viewports")
     @classmethod
@@ -152,6 +153,35 @@ class BrowserViewportResult(BaseModel):
     forced_visible: int = 0
 
 
+class DisclosureCheck(BaseModel):
+    kind: str
+    selector: str
+    opened: bool | None = None
+    closed: bool | None = None
+    escape_closed: bool | None = None
+    focus_returned: bool | None = None
+
+
+class BrowserCraftAudit(BaseModel):
+    reduced_motion_hidden_chars: int | None = None
+    reduced_motion_total_chars: int | None = None
+    reduced_motion_lost_hover: list[str] = Field(default_factory=list)
+    reduced_motion_lost_focus: list[str] = Field(default_factory=list)
+    fonts_status: str | None = None
+    failed_font_families: list[str] = Field(default_factory=list)
+    undeclared_font_families: list[str] = Field(default_factory=list)
+    cjk_without_fallback: list[str] = Field(default_factory=list)
+    enlarged_clipped: list[str] = Field(default_factory=list)
+    enlarged_occluded: list[str] = Field(default_factory=list)
+    disclosures: list[DisclosureCheck] = Field(default_factory=list)
+    small_targets: list[str] = Field(default_factory=list)
+    same_href_labels: list[str] = Field(default_factory=list)
+    card_cta_offset_px: int | None = None
+    h1_line_count: int | None = None
+    layout_shift: float | None = None
+    incomplete: list[str] = Field(default_factory=list)
+
+
 class BrowserCraftMeasurements(BaseModel):
     js_off_text_chars: int = 0
     js_off_hidden_chars: int = 0
@@ -161,6 +191,7 @@ class BrowserCraftMeasurements(BaseModel):
     wrapped_button_labels: list[WrappedTextElement] = Field(default_factory=list)
     focus_invisible_selectors: list[str] = Field(default_factory=list)
     token_roles: dict = Field(default_factory=dict)
+    audit: BrowserCraftAudit | None = Field(default=None, exclude=True)
 
 
 class MobileMenuProbe(BaseModel):

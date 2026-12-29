@@ -12,7 +12,7 @@ import pytest
 from wra.browser.evaluator import FRAMEWORK_CACHE_DIRNAME, HTTP_CACHE_DIRNAME, PREVIEW_NAME, BrowserEvaluator
 from wra.browser.guard import _make_route_handler, _path_from_file_url
 from wra.browser.framework_cache import FrameworkIntegrityError, cached_path_for_url, iter_framework_urls
-from wra.browser.models import BrowserConfig, BrowserViewport
+from wra.browser.models import BrowserConfig, BrowserCraftAudit, BrowserViewport
 from wra.browser.reveal import reveal_animated_content
 from wra.core.models import FeatureModel, Framework, FrameworkConfig
 from wra.validator.visual import STUCK_REVEAL_PREFIX, find_stuck_reveal_defects, find_visual_defects
@@ -1677,3 +1677,31 @@ def test_a_failing_hover_check_does_not_fail_the_viewport(run_dir: Path, tmp_pat
     result = _evaluate(HOVER_CONTRAST_PAGE % '<a href="#">Link</a>', run_dir, tmp_path / "shots", run_dir)
 
     assert result.failed_viewports == [] and result.viewports[0].hover_contrast_failures == []
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_the_craft_audit_is_attached_and_its_failure_keeps_the_result(run_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fails: bool) -> None:
+    received: list[bool] = []
+
+    def audit(browser, page_url, allowed_root, timeout_ms, clipped_script, occlusion_script, target_checks):
+        received.append(target_checks)
+        if fails:
+            raise RuntimeError("audit broke")
+        return BrowserCraftAudit(fonts_status="loaded")
+
+    monkeypatch.setattr("wra.browser.evaluator.measure_craft_audit", audit)
+    result = BrowserEvaluator(BrowserConfig(enabled=True, screenshot=False, audit_target_checks=True)).evaluate("<h1>Title</h1>", tmp_path / "out", 1, asset_root=run_dir)
+
+    assert received == [True]
+    assert result.viewports and result.craft is not None
+    assert (result.craft.audit is None) is fails
+
+
+@pytest.mark.craft_audit
+def test_the_real_craft_audit_runs_inside_the_evaluator_and_is_not_serialized(run_dir: Path, tmp_path: Path) -> None:
+    result = _evaluate("<h1>Title</h1>", run_dir, tmp_path / "out", run_dir)
+
+    assert result.craft is not None and result.craft.audit is not None
+    assert result.craft.audit.fonts_status == "loaded"
+    assert result.craft.audit.incomplete == []
+    assert "audit" not in result.model_dump()["craft"]

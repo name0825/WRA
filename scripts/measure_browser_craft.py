@@ -13,9 +13,11 @@ from playwright.sync_api import sync_playwright
 from replay_craft import final_iter_dir, read_files_from
 
 from wra.browser.contrast import CONTRAST_CANDIDATES_SCRIPT, contrast_failures, effective_background, measure_hover_contrast
-from wra.browser.evaluator import _localize_framework_cdns
+from wra.browser.craft_audit import audit_issues, measure_craft_audit
+from wra.browser.evaluator import CLIPPED_TEXT_SCRIPT, TEXT_OCCLUSION_SCRIPT, _localize_framework_cdns, _localize_google_fonts
 from wra.browser.framework_cache import DEFAULT_CACHE_DIR
 from wra.browser.guard import launch_guarded
+from wra.browser.http_cache import DEFAULT_HTTP_CACHE_DIR
 from wra.browser.craft_measure import _FINISH_ANIMATIONS, CRAFT_VIEWPORT, JS_OFF_SCRIPT, measure_craft, measure_focus_invisible, measure_reduced_motion_hidden
 from wra.browser.reveal import reveal_animated_content
 from wra.core.config import load_config
@@ -215,6 +217,51 @@ def audit_p0(files: list[Path], repair: bool, out: Path | None) -> None:
     print(json.dumps(summarize(records), ensure_ascii=False, indent=1))
 
 
+def audit_p2(files: list[Path], target_checks: bool, out: Path | None) -> None:
+    config = load_config()
+    records: list[dict] = []
+    counts: Counter[str] = Counter()
+    seconds: list[float] = []
+    incomplete = 0
+    with sync_playwright() as playwright:
+        browser = launch_guarded(playwright)
+        try:
+            for html_file in files:
+                record = {"file": html_file.as_posix()}
+                try:
+                    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp:
+                        root = Path(temp) / "page"
+                        shutil.copytree(html_file.parent, root, ignore=shutil.ignore_patterns("iterations", "data"))
+                        html = _localize_framework_cdns(html_file.read_text(encoding="utf-8"), config.frameworks, DEFAULT_CACHE_DIR, root, ".audit_frameworks")
+                        if config.browser.localize_web_fonts:
+                            html = _localize_google_fonts(html, DEFAULT_HTTP_CACHE_DIR, root, ".audit_http")
+                        preview = root / ".audit_preview.html"
+                        preview.write_text(html, encoding="utf-8")
+                        started = time.perf_counter()
+                        audit = measure_craft_audit(browser, preview.resolve().as_uri(), root.resolve(), TIMEOUT_MS, CLIPPED_TEXT_SCRIPT, TEXT_OCCLUSION_SCRIPT, target_checks)
+                        seconds.append(time.perf_counter() - started)
+                        record.update(seconds=round(seconds[-1], 2), issues=audit_issues(audit), audit=audit.model_dump(mode="json", exclude_defaults=True))
+                        counts.update(record["issues"])
+                        incomplete += bool(audit.incomplete)
+                except Exception as exc:
+                    record["error"] = str(exc)[:300]
+                records.append(record)
+                print(json.dumps(record, ensure_ascii=False), flush=True)
+                if out:
+                    out.parent.mkdir(parents=True, exist_ok=True)
+                    out.write_text(json.dumps({"pages": records}, ensure_ascii=False, indent=1), encoding="utf-8")
+        finally:
+            browser.close()
+    print(json.dumps({
+        "pages": len(seconds),
+        "errors": len(records) - len(seconds),
+        "files_flagged": dict(counts),
+        "incomplete": incomplete,
+        "added_seconds_median": round(statistics.median(seconds), 2) if seconds else None,
+        "added_seconds_max": round(max(seconds), 2) if seconds else None,
+    }, ensure_ascii=False))
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("runs", nargs="*", type=Path)
@@ -224,6 +271,8 @@ def main() -> int:
     parser.add_argument("--files-from")
     parser.add_argument("--audit-p0", action="store_true")
     parser.add_argument("--repair", action="store_true")
+    parser.add_argument("--audit-p2", action="store_true")
+    parser.add_argument("--target-checks", action="store_true")
     parser.add_argument("--out", type=Path)
     parser.add_argument("--compare", nargs=2, type=Path, metavar=("BEFORE", "AFTER"))
     args = parser.parse_args()
@@ -237,6 +286,11 @@ def main() -> int:
         if not files:
             files = [path for run_dir in args.runs or sorted(Path("output").glob("run_*")) for path, _ in _html_files(run_dir, False)]
         audit_p0(files, args.repair, args.out)
+        return 0
+    if args.audit_p2:
+        if not files:
+            files = [path for run_dir in args.runs or sorted(Path("output").glob("run_*")) for path, _ in _html_files(run_dir, False)]
+        audit_p2(files, args.target_checks or load_config().browser.audit_target_checks, args.out)
         return 0
     skipped: list[str] = []
     frameworks = load_config().frameworks

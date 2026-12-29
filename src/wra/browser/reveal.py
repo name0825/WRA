@@ -33,9 +33,9 @@ _REVEAL_REMAINING = """
 """
 
 
-def reveal_animated_content(page, timeout_ms: int) -> int:
+def scroll_through(page, timeout_ms: int, deadline: float | None = None) -> int:
     delay = min(200, max(60, timeout_ms // 100))
-    deadline = time.monotonic() + MAX_SCROLL_SECONDS
+    deadline = min(deadline or math.inf, time.monotonic() + MAX_SCROLL_SECONDS)
     height, viewport = page.evaluate(_PAGE_METRICS)
     step = max(viewport, math.ceil(height / MAX_SCROLL_STEPS), 1)
     offset = 0
@@ -46,5 +46,9 @@ def reveal_animated_content(page, timeout_ms: int) -> int:
     page.evaluate(_SCROLL_TO, height)
     page.wait_for_timeout(delay * 2)
     page.evaluate(_SCROLL_TO, 0)
-    page.wait_for_timeout(delay)
+    return delay
+
+
+def reveal_animated_content(page, timeout_ms: int, deadline: float | None = None) -> int:
+    page.wait_for_timeout(scroll_through(page, timeout_ms, deadline))
     return page.evaluate(_REVEAL_REMAINING)

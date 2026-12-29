@@ -1,7 +1,9 @@
 import pytest
 
+import wra.browser.evaluator as evaluator_module
 import wra.generator.generator as generator_module
 import wra.refiner.refiner as refiner_module
+from wra.browser.models import BrowserCraftAudit
 
 _BROWSER_REPAIRS = (
     "repair_low_contrast",
@@ -31,6 +33,10 @@ def pytest_configure(config):
         "markers",
         "browser_repairs: run the real Playwright repair passes inside generator/refiner",
     )
+    config.addinivalue_line(
+        "markers",
+        "craft_audit: run the real craft audit inside the browser evaluator",
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -40,3 +46,10 @@ def _stub_browser_repairs(request, monkeypatch):
     for module in (generator_module, refiner_module):
         for name in _BROWSER_REPAIRS:
             monkeypatch.setattr(module, name, _no_repair)
+
+
+@pytest.fixture(autouse=True)
+def _stub_craft_audit(request, monkeypatch):
+    if request.node.get_closest_marker("craft_audit"):
+        return
+    monkeypatch.setattr(evaluator_module, "measure_craft_audit", lambda *args, **kwargs: BrowserCraftAudit())

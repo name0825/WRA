@@ -2,9 +2,11 @@ from pathlib import Path
 
 import pytest
 
+from wra.browser.craft_audit import audit_issues, measure_craft_audit
 from wra.browser.craft_measure import measure_craft
+from wra.browser.evaluator import CLIPPED_TEXT_SCRIPT, TEXT_OCCLUSION_SCRIPT
 from wra.browser.guard import launch_guarded
-from wra.browser.models import BrowserCraftMeasurements, BrowserEvaluationResult
+from wra.browser.models import BrowserCraftAudit, BrowserCraftMeasurements, BrowserEvaluationResult
 from wra.core.models import FeatureModel
 from wra.validator.visual import browser_craft_metrics, find_refinable_browser_defects, find_visual_defects
 
@@ -227,3 +229,139 @@ def test_opaque_colours_with_no_blue_are_not_transparent(tmp_path: Path) -> None
     assert measured.token_roles["bodyBackground"] == "rgb(0, 0, 0)"
     assert measured.token_roles["linkColors"] == ["rgb(255, 0, 0)"]
     assert measured.token_roles["buttonColors"] == ["rgb(255, 204, 0)"]
+
+
+AUDIT_DEFECT_PAGE = """<!DOCTYPE html><html><head><style>
+.hidden-under-reduce{opacity:1}@media (prefers-reduced-motion: reduce){.hidden-under-reduce{opacity:0}}
+.box{height:40px;width:200px;overflow:hidden;white-space:nowrap;font-size:16px}
+</style></head><body style="margin:0;font-family:Arial">
+<h1>Title</h1><p class="hidden-under-reduce">This paragraph disappears for people who asked for less motion.</p>
+<p>한글 문장</p><div class="box">Short label here ok</div>
+<a href="#a" style="font-size:8px">x</a><a href="#a" style="font-size:8px">y</a>
+<button type="button" aria-expanded="false" aria-controls="broken">Broken</button><div id="broken" hidden>Never shown</div>
+<button type="button" aria-controls="box">Open</button><dialog id="box"><p>Hello</p></dialog>
+<script>const b=document.querySelector('[aria-controls=box]');b.addEventListener('click',()=>document.getElementById('box').showModal());</script>
+</body></html>"""
+
+
+def _audit(html: str, tmp_path: Path, target_checks: bool = False):
+    (tmp_path / "index.html").write_text(html, encoding="utf-8")
+    with pw.sync_playwright() as playwright:
+        browser = launch_guarded(playwright)
+        try:
+            return measure_craft_audit(browser, (tmp_path / "index.html").resolve().as_uri(), tmp_path.resolve(), 5000, CLIPPED_TEXT_SCRIPT, TEXT_OCCLUSION_SCRIPT, target_checks)
+        finally:
+            browser.close()
+
+
+def test_the_craft_audit_reports_motion_font_zoom_and_disclosure_problems(tmp_path: Path) -> None:
+    audit = _audit(AUDIT_DEFECT_PAGE, tmp_path)
+
+    assert audit.reduced_motion_hidden_chars > 40
+    assert audit.cjk_without_fallback == ["p"]
+    assert any(item.startswith("div.box") for item in audit.enlarged_clipped)
+    checks = {check.kind: check for check in audit.disclosures}
+    assert checks["accordion"].opened is False
+    assert (checks["dialog"].opened, checks["dialog"].escape_closed, checks["dialog"].focus_returned) == (True, True, True)
+    assert audit.small_targets == [] and audit.layout_shift is None
+    assert "disclosure_failed" in audit_issues(audit)
+
+
+def test_the_target_checks_run_only_when_enabled(tmp_path: Path) -> None:
+    audit = _audit(AUDIT_DEFECT_PAGE, tmp_path, target_checks=True)
+
+    assert audit.small_targets
+    assert audit.same_href_labels == ["x | y"]
+    assert audit.h1_line_count == 1
+
+
+def test_the_craft_audit_is_not_serialized_with_the_measurement() -> None:
+    measurements = BrowserCraftMeasurements(audit=BrowserCraftAudit(failed_font_families=["inter"]))
+
+    assert "audit" not in measurements.model_dump()
+    assert "inter" not in BrowserEvaluationResult(enabled=True, craft=measurements).model_dump_json()
+
+
+def test_a_scroll_reveal_that_fires_on_scroll_is_not_a_reduced_motion_problem(tmp_path: Path) -> None:
+    page = JS_REVEAL_PAGE.replace("<body>", '<body><div style="height:900px"></div>')
+
+    assert _audit(page, tmp_path).reduced_motion_hidden_chars == 0
+
+
+def test_a_click_handler_that_never_returns_does_not_hang_the_audit(tmp_path: Path) -> None:
+    audit = _audit("<details><summary>More</summary><p>Body</p></details><script>document.querySelector('summary').addEventListener('click',()=>{while(1){}})</script>", tmp_path)
+
+    assert "details" in audit.incomplete
+
+
+def test_an_escape_handler_that_never_returns_does_not_hang_the_audit(tmp_path: Path) -> None:
+    page = ('<button type="button" aria-controls="box" onclick="box.showModal()">Open</button><dialog id="box"><p>Hi</p></dialog>'
+            "<script>document.addEventListener('keydown',()=>{while(1){}})</script>")
+
+    assert "dialog" in _audit(page, tmp_path).incomplete
+
+
+def test_fonts_of_scroll_revealed_text_are_checked_and_a_failed_face_is_reported(tmp_path: Path) -> None:
+    page = ("<style>@font-face{font-family:Broken;src:url(missing.woff2)}.reveal{opacity:0}p{font-family:Broken,serif}h1{font-family:Nowhere,serif}</style>"
+            '<h1>Title</h1><div class="reveal"><p>Hidden until scrolled</p></div>')
+    audit = _audit(page, tmp_path)
+
+    assert audit.failed_font_families == ["broken"]
+    assert audit.undeclared_font_families == ["nowhere"]
+
+
+def test_vertically_clipped_text_at_twice_the_size_is_reported(tmp_path: Path) -> None:
+    audit = _audit('<div class="fixed" style="height:60px;overflow:hidden;font-size:16px;line-height:1.5">Two short<br>lines here</div>', tmp_path)
+
+    assert any(item.startswith("div.fixed") and item.endswith("(vertical)") for item in audit.enlarged_clipped)
+
+
+def test_a_collapsed_grid_accordion_closes_and_an_always_open_one_is_not_a_failure(tmp_path: Path) -> None:
+    page = """<style>.wrap{display:grid;grid-template-rows:0fr}.wrap>div{overflow:hidden}.wrap.open{grid-template-rows:1fr}p{margin:0}</style>
+<button type="button" id="a" aria-expanded="false" aria-controls="answer">A</button><div class="wrap"><div><p id="answer">Answer</p></div></div>
+<button type="button" id="b" aria-expanded="true" aria-controls="fixed">B</button><div id="fixed">Always open</div>
+<script>a.addEventListener('click',()=>{const open=a.getAttribute('aria-expanded')!=='true';a.setAttribute('aria-expanded',open);a.nextElementSibling.classList.toggle('open',open)})</script>"""
+    checks = {check.selector: check for check in _audit(page, tmp_path).disclosures}
+
+    assert (checks["button#a"].opened, checks["button#a"].closed) == (True, True)
+    assert (checks["button#b"].opened, checks["button#b"].closed) == (True, None)
+
+
+def test_a_dialog_parked_off_screen_is_closed_and_escape_and_focus_problems_are_reported(tmp_path: Path) -> None:
+    page = """<style>#box{position:fixed;top:0;right:0;width:300px;height:100%;transform:translateX(100%)}#box.open{transform:none}</style>
+<button type="button" aria-controls="box">Open</button><div id="box" role="dialog"><button type="button" class="close">close</button></div>
+<script>document.querySelector('[aria-controls]').addEventListener('click',()=>{box.classList.add('open');box.firstElementChild.focus()});box.firstElementChild.addEventListener('click',()=>box.classList.remove('open'))</script>"""
+    check = _audit(page, tmp_path).disclosures[0]
+
+    assert (check.opened, check.escape_closed, check.closed, check.focus_returned) == (True, False, True, False)
+
+
+FAR_BUTTON_PAGE = """<style>body{margin:0}button{margin-top:2000px;background:#eee;border:0}%s</style><button type="button">Far</button>"""
+
+
+@pytest.mark.parametrize(("style", "lost"), [("", []), ("@media (prefers-reduced-motion: no-preference){button:hover{background:#f00}}", ["button"])])
+def test_hover_feedback_below_the_first_screen_is_compared_at_the_same_scroll(tmp_path: Path, style: str, lost: list[str]) -> None:
+    assert _audit(FAR_BUTTON_PAGE % style, tmp_path).reduced_motion_lost_hover == lost
+
+
+def test_feedback_is_paired_by_control_when_one_appears_only_without_reduced_motion(tmp_path: Path) -> None:
+    page = """<style>button{background:#eee;border:0}@media (prefers-reduced-motion: reduce){#extra{display:none}}#extra:hover{background:#f00}</style>
+<button type="button" id="extra">Extra</button><button type="button" id="plain">Plain</button>"""
+
+    assert _audit(page, tmp_path).reduced_motion_lost_hover == []
+
+
+def test_push_state_still_works_on_a_probed_page(tmp_path: Path) -> None:
+    page = """<button type="button" aria-expanded="false" aria-controls="answer">Q</button><div id="answer" hidden>A</div>
+<script>const b=document.querySelector('button');b.addEventListener('click',()=>{history.pushState({},'','?q');if(location.search!=='?q')return;
+const open=b.getAttribute('aria-expanded')!=='true';b.setAttribute('aria-expanded',open);answer.hidden=!open})</script>"""
+    check = _audit(page, tmp_path).disclosures[0]
+
+    assert (check.opened, check.closed) == (True, True)
+
+
+def test_labels_that_only_repeat_the_address_are_not_counted(tmp_path: Path) -> None:
+    page = ('<p><a href="https://www.github.com/name/">github.com/name</a></p><p><a href="https://www.github.com/name/">GitHub 프로필</a></p>'
+            '<p><a href="tel:010-1234-5678">010 1234 5678</a></p><p><a href="tel:010-1234-5678">전화</a></p>')
+
+    assert _audit(page, tmp_path, target_checks=True).same_href_labels == []

@@ -63,6 +63,8 @@ browser:
   timeout_ms: 10000
   screenshot: true
   evaluation_max_pixels: 30000000
+  # 진단 전용: 타깃 크기·같은 링크의 다른 라벨·카드 CTA 정렬·H1 줄 수·CLS를 로그로만 남긴다.
+  audit_target_checks: false
   viewports:
     - name: desktop
       width: 1440

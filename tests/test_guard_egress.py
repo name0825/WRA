@@ -274,3 +274,60 @@ def test_route_handler_continues_only_allowlisted_schemes(tmp_path: Path, url: s
     route = Route()
     _make_route_handler(tmp_path.resolve())(route, request)
     assert route.outcome == expected
+
+
+def test_craft_audit_probes_send_nothing_from_dialogs_accordions_and_forms(tmp_path: Path, listener: _Listener) -> None:
+    from playwright.sync_api import sync_playwright
+
+    from wra.browser.craft_audit import measure_craft_audit
+    from wra.browser.evaluator import CLIPPED_TEXT_SCRIPT, TEXT_OCCLUSION_SCRIPT
+
+    url = f"http://127.0.0.1:{listener.port}/x"
+    send = f"fetch('{url}');new Image().src='{url}';new WebSocket('ws://127.0.0.1:{listener.port}/');document.forms[0].requestSubmit();document.forms[0].submit();window.open('next.html');location.href='next.html';setTimeout(()=>{{location.href='{url}'}},50)"
+    (tmp_path / "next.html").write_text("<!DOCTYPE html><p>next</p>", encoding="utf-8")
+    (tmp_path / "page.html").write_text(
+        f"<!DOCTYPE html><html><body><form action='next.html'><input name='a'><button>Send</button></form>"
+        f"<details><summary>More</summary><p>Body</p></details>"
+        f"<button type='button' aria-expanded='false' aria-controls='panel'>Faq</button><div id='panel' hidden>Answer</div>"
+        f"<button type='button' aria-controls='box'>Open</button><dialog id='box'><p>Hello</p></dialog>"
+        f"<script>for (const b of document.querySelectorAll('summary, button[type=button]')) b.addEventListener('click', () => {{ {send} }});"
+        f"const faq = document.querySelector('[aria-controls=panel]'); faq.addEventListener('click', () => {{ const open = faq.getAttribute('aria-expanded') !== 'true'; faq.setAttribute('aria-expanded', open); document.getElementById('panel').hidden = !open; }});"
+        f"document.querySelector('[aria-controls=box]').addEventListener('click', () => document.getElementById('box').showModal());</script></body></html>",
+        encoding="utf-8",
+    )
+
+    with sync_playwright() as playwright:
+        try:
+            browser = launch_guarded(playwright)
+        except Exception as exc:
+            _chromium_unavailable(exc)
+        urls: list[str] = []
+        popups: list = []
+        new_context = browser.new_context
+
+        def tracked_context(*args, **kwargs):
+            context = new_context(*args, **kwargs)
+
+            def watch(page):
+                if page.opener() is not None:
+                    popups.append(page)
+                    return
+                page.on("framenavigated", lambda frame: urls.append(frame.url))
+
+            context.on("page", watch)
+            return context
+
+        browser.new_context = tracked_context
+        try:
+            audit = measure_craft_audit(browser, (tmp_path / "page.html").resolve().as_uri(), tmp_path.resolve(), 5000, CLIPPED_TEXT_SCRIPT, TEXT_OCCLUSION_SCRIPT)
+            popups_closed = all(popup.is_closed() for popup in popups)
+        finally:
+            browser.close()
+    time.sleep(0.2)
+
+    checks = {check.kind: check for check in audit.disclosures}
+    assert list(checks) == ["details", "accordion", "dialog"]
+    assert (checks["details"].opened, checks["details"].closed, checks["accordion"].opened, checks["accordion"].closed, checks["dialog"].opened, checks["dialog"].closed) == (True,) * 6
+    assert popups and popups_closed
+    assert all("next.html" not in url and "127.0.0.1" not in url for url in urls)
+    assert listener.hits == 0

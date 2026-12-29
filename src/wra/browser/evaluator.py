@@ -12,6 +12,7 @@ from urllib.parse import urljoin
 import logging
 
 from wra.browser.contrast import CONTRAST_CANDIDATES_SCRIPT, MAX_CONTRAST_FAILURES, RGB_HELPER_JS, contrast_failures, measure_hover_contrast
+from wra.browser.craft_audit import measure_craft_audit
 from wra.browser.craft_measure import measure_craft
 from wra.browser.framework_cache import DEFAULT_CACHE_DIR, ensure_cached_path_for_url, iter_framework_urls, read_verified_framework_bytes
 from wra.browser.guard import guard_context, launch_guarded
@@ -288,7 +289,7 @@ CLIPPED_TABLES_SCRIPT = """() => {
   }
   return out.slice(0, 10);
 }"""
-CLIPPED_TEXT_SCRIPT = """() => {
+CLIPPED_TEXT_SCRIPT = """(limit) => {
   function selectorFor(el) {
     const tag = el.tagName.toLowerCase();
     if (el.id) return `${tag}#${el.id}`;
@@ -413,9 +414,9 @@ CLIPPED_TEXT_SCRIPT = """() => {
     }
     const snippet = text.slice(from, to).replace(/\\s+/g, ' ').trim().slice(0, 70);
     const previous = found.get(clipper);
-    if (!previous || cut > previous.clipped_px) found.set(clipper, { container: pathFor(clipper), container_width: Math.round(clipper.clientWidth), clipped_px: Math.round(cut), text: snippet });
+    if (!previous || cut > previous.clipped_px) found.set(clipper, { container: pathFor(clipper), container_width: Math.round(clipper.clientWidth), clipped_px: Math.round(cut), text: snippet, ...(clipper.dataset.wraAudit && { audit: clipper.dataset.wraAudit }) });
   }
-  return Array.from(found.values()).sort((a, b) => b.clipped_px - a.clipped_px).slice(0, 10);
+  return Array.from(found.values()).sort((a, b) => b.clipped_px - a.clipped_px).slice(0, limit || 10);
 }"""
 # Rightmost extent of visible text/image content whose vertical position
 # intersects the first screen (the unscrolled viewport). A collapsed
@@ -861,7 +862,7 @@ VISIBILITY_HELPER_JS = """
 # paint are ignored too (elementFromPoint already skips pointer-events: none
 # for us), as is text inside an absolutely/fixed positioned in-page skip
 # link (a[href^="#"]), which is meant to sit under the header until focused.
-TEXT_OCCLUSION_SCRIPT = """() => {
+TEXT_OCCLUSION_SCRIPT = """(limit) => {
 """ + RGB_HELPER_JS + VISIBILITY_HELPER_JS + """
   function clipPathHidesBox(clipPath, rect) {
     if (clipPath === 'none') return false;
@@ -952,11 +953,11 @@ TEXT_OCCLUSION_SCRIPT = """() => {
   }
   const out = [];
   for (const [scrollTarget, items] of bands) {
-    if (out.length >= 20) break;
+    if (out.length >= (limit || 20)) break;
     window.scrollTo({ top: scrollTarget, left: 0, behavior: 'instant' });
     const actualScrollY = window.scrollY;
     for (const candidate of items) {
-      if (out.length >= 20) break;
+      if (out.length >= (limit || 20)) break;
       const { el, text, left, width, docTop, height } = candidate;
       const viewportCenterY = docTop + height / 2 - actualScrollY;
       if (viewportCenterY < 0 || viewportCenterY > vh) continue;
@@ -973,7 +974,7 @@ TEXT_OCCLUSION_SCRIPT = """() => {
         if (!occluder) occluder = hitEl;
       }
       if (occluder && hits / xs.length >= 0.5) {
-        out.push({ selector: selectorFor(el), text: text.slice(0, 30), occluder: selectorFor(occluder) });
+        out.push({ selector: selectorFor(el), text: text.slice(0, 30), occluder: selectorFor(occluder), ...(el.dataset.wraAudit && { audit: el.dataset.wraAudit }) });
       }
     }
   }
@@ -1907,6 +1908,11 @@ class BrowserEvaluator:
                     mobile = next((viewport for viewport in self._config.viewports if viewport.name.casefold() == "mobile"), None)
                     if mobile is not None:
                         mobile_menu = probe_mobile_menu(browser, html_path.resolve().as_uri(), allowed_root, self._config.timeout_ms, {"width": mobile.width, "height": mobile.height})
+                    if craft is not None:
+                        try:
+                            craft.audit = measure_craft_audit(browser, html_path.resolve().as_uri(), allowed_root, self._config.timeout_ms, CLIPPED_TEXT_SCRIPT, TEXT_OCCLUSION_SCRIPT, self._config.audit_target_checks)
+                        except Exception as exc:
+                            logger.warning("Browser craft audit failed: error=%s", exc)
                 finally:
                     browser.close()
         finally:
