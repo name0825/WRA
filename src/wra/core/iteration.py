@@ -650,17 +650,27 @@ class IterationEngine:
             logger.warning("Page '%s' iteration %d regressed against the %s: %s", state.page.slug, iteration, label, regressions)
         return regressions
 
-    def _findings(self, page: PreparedPage, html: str, design_spec: DesignSpec, browser: BrowserEvaluationResult, design_system: dict | None = None) -> list[str]:
+    def _common_findings(self, page: PreparedPage, html: str, design_spec: DesignSpec, browser: BrowserEvaluationResult, design_system: dict | None, link_findings: list[str]) -> tuple[list[str], list[str], list[str], list[str], list[str]]:
         freedom = self._config.content.freedom
+        craft = find_refinable_craft_defects(html, page.features)
+        syntax = find_syntax_defects(html)
+        if any(finding.startswith("[undeclared-css-var]") for finding in craft):
+            syntax = [finding for finding in syntax if not finding.startswith("undefined CSS custom")]
+        return (
+            collect_content_findings(page, html, freedom),
+            _source_fact_loss_findings(page, html, freedom),
+            find_broken_anchors(html) + link_findings + find_browser_errors(browser) + syntax + _brief_fact_findings(page, html) + _invented_form_findings(page, html)
+            + craft + find_refinable_browser_defects(browser, report_missing_nav=page.created),
+            find_visual_defects(html, page.features, browser),
+            _adherence_findings(page, html, design_spec, self._config.frameworks, design_system, browser),
+        )
+
+    def _findings(self, page: PreparedPage, html: str, design_spec: DesignSpec, browser: BrowserEvaluationResult, design_system: dict | None = None) -> list[str]:
         link_findings = _link_target_findings(page, html)
         if link_findings:
             logger.warning("Page '%s' has link destination defects: %s", page.slug, link_findings)
-        return (
-            collect_content_findings(page, html, freedom) + _source_fact_loss_findings(page, html, freedom)
-            + find_broken_anchors(html) + link_findings + find_browser_errors(browser) + find_syntax_defects(html) + _brief_fact_findings(page, html) + _invented_form_findings(page, html)
-            + find_refinable_craft_defects(html, page.features) + find_refinable_browser_defects(browser, report_missing_nav=page.created)
-            + find_visual_defects(html, page.features, browser) + _adherence_findings(page, html, design_spec, self._config.frameworks, design_system, browser)
-        )
+        content, fact_loss, ux, visual, adherence = self._common_findings(page, html, design_spec, browser, design_system, link_findings)
+        return content + fact_loss + ux + visual + adherence
 
     def _start_page(self, page: PreparedPage) -> _PageRun:
         data_dir = Path(page.data_dir)
@@ -762,7 +772,8 @@ class IterationEngine:
         features = state.page.features
         restorable_dates = _restorable_dates(state.page, previous_result.html)
         dropped_facts = list(restorable_dates.values())
-        return self._refiner.refine(features, previous_result.html, previous_result.evaluation, design_spec=previous_result.design_spec, content_findings=[finding for finding in collect_content_findings(state.page, previous_result.html, self._config.content.freedom) if finding not in restorable_dates] + _source_fact_loss_findings(state.page, previous_result.html, self._config.content.freedom),ux_findings=list(state.shared_findings) + find_broken_anchors(previous_result.html) + _link_target_findings(state.page, previous_result.html) + find_browser_errors(previous_result.browser) + find_syntax_defects(previous_result.html) + _brief_fact_findings(state.page, previous_result.html) + _invented_form_findings(state.page, previous_result.html) +find_refinable_craft_defects(previous_result.html, features) + find_refinable_browser_defects(previous_result.browser, report_missing_nav=state.page.created), visual_findings=find_visual_defects(previous_result.html, features, previous_result.browser) + previous_result.visual_inspection_findings + _adherence_findings(state.page, previous_result.html, previous_result.design_spec, self._config.frameworks, design_system, previous_result.browser), model=refiner_model.name, think=refiner_model.think, timeout=refiner_model.timeout, asset_root=output_manager.run_dir, regressions=(state.setback or {}).get("regressions"), **({"missing_brief_facts": dropped_facts} if dropped_facts else _missing_facts_kwargs(state.page, previous_result.html, self._config.content.freedom) or _site_facts_kwargs(state)), **_language_kwargs(state.page), **({"defect_history": history} if history else {}))
+        content, fact_loss, ux, visual, adherence = self._common_findings(state.page, previous_result.html, previous_result.design_spec, previous_result.browser, design_system, _link_target_findings(state.page, previous_result.html))
+        return self._refiner.refine(features, previous_result.html, previous_result.evaluation, design_spec=previous_result.design_spec, content_findings=[finding for finding in content if finding not in restorable_dates] + fact_loss,ux_findings=list(state.shared_findings) + ux, visual_findings=visual + previous_result.visual_inspection_findings + adherence, model=refiner_model.name, think=refiner_model.think, timeout=refiner_model.timeout, asset_root=output_manager.run_dir, regressions=(state.setback or {}).get("regressions"), **({"missing_brief_facts": dropped_facts} if dropped_facts else _missing_facts_kwargs(state.page, previous_result.html, self._config.content.freedom) or _site_facts_kwargs(state)), **_language_kwargs(state.page), **({"defect_history": history} if history else {}))
 
     def _refine_or_keep(self, state: _PageRun, previous_result: IterationResult, output_manager: OutputManager, refiner_model, history: list[dict], design_system: dict | None = None) -> tuple[str, bool]:
         """Refine the base page in place of a no-op edit; a refinement that fails keeps the base page as it is."""

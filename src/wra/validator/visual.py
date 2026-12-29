@@ -185,10 +185,10 @@ def find_hover_contrast_defects(browser_result: BrowserEvaluationResult | None) 
     """Report link and button text below the WCAG AA minimum while hovered (refiner only, never scored)."""
     if browser_result is None or not browser_result.enabled:
         return []
-    worst = sorted((failure for viewport in browser_result.viewports for failure in viewport.hover_contrast_failures), key=lambda failure: failure.ratio)
+    worst = sorted(((viewport, failure) for viewport in browser_result.viewports for failure in viewport.hover_contrast_failures), key=lambda pair: pair[1].ratio)
     if not worst:
         return []
-    examples = "; ".join(f'"{failure.text}" {failure.ratio:.2f}:1 ({failure.foreground} on {failure.background})' for failure in worst[:3])
+    examples = "; ".join(f'"{failure.text}" {failure.ratio:.2f}:1 ({failure.foreground} on {failure.background}, {viewport.name} {viewport.width}px)' for viewport, failure in worst[:3])
     return [f"{HOVER_CONTRAST_PREFIX} {len(worst)} link/button text element(s) fall below the WCAG AA minimum (4.5:1, large text 3:1) while hovered, e.g. {examples}; set the `:hover` text and background colours together so they stay readable"]
 
 
@@ -581,6 +581,8 @@ def find_refinable_browser_defects(browser_result: BrowserEvaluationResult | Non
         if problem is not None:
             findings.append(_toggle_finding(problem))
         findings.extend(_menu_use_defects(menu))
+        if menu.aria_mismatch is True:
+            findings.append(f"{MOBILE_MENU_PREFIX} aria-expanded of `{menu.toggle}` does not match whether the navigation links are shown at {menu.width}px. Set aria-expanded to \"true\" exactly while the links are visible and \"false\" while they are hidden, on load and after every tap.")
     craft = browser_result.craft
     if craft is not None:
         hidden, total = craft.js_off_hidden_chars, craft.js_off_text_chars

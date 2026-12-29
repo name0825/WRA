@@ -1,10 +1,11 @@
 import colorsys
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from functools import lru_cache
 from html.parser import HTMLParser
 
+from wra.core.defects import MAX_FINDING_CHARS
 from wra.core.models import FeatureModel
 from wra.designer.schema import DesignSpec
 from wra.validator.tokens import all_source_text
@@ -84,6 +85,8 @@ class CraftIssue:
     rule: str
     category: str
     detail: str
+    location: str = ""
+    measured: str = ""
 
 
 @dataclass
@@ -624,18 +627,18 @@ def find_craft_issues(
     seen: set[tuple[str, str]] = set()
     counts: dict[str, int] = {}
 
-    def add(rule: str, category: str, detail: str) -> None:
+    def add(rule: str, category: str, detail: str, location: str = "", measured: str = "") -> None:
         detail = _shorten(detail)
         if (rule, detail) in seen or counts.get(rule, 0) >= _MAX_PER_RULE:
             return
         seen.add((rule, detail))
         counts[rule] = counts.get(rule, 0) + 1
-        issues.append(CraftIssue(rule, category, detail))
+        issues.append(CraftIssue(rule, category, detail, _shorten(location), _shorten(measured)))
 
-    for _, prop, value in declarations:
+    for selector, prop, value in declarations:
         lowered = value.lower()
         if prop in ("transition", "transition-property") and lowered.startswith("all"):
-            add("transition-all", "quality", f"{prop}: {value}")
+            add("transition-all", "quality", f"{prop}: {value}", selector or "style attribute", f"{prop}: {value}")
         if prop in ("filter", "backdrop-filter", "-webkit-backdrop-filter"):
             for number, unit in _BLUR_RE.findall(value):
                 if float(number) * (16 if unit.lower() == "rem" else 1) > _BLUR_LIMIT_PX:
@@ -653,14 +656,15 @@ def find_craft_issues(
 
     screen_rules = _innermost_rules(_without_print_rules(css_text)) + [("", style) for style in parser.inline_styles]
     for detail in _unreplaced_outlines(screen_rules, parser.name_tags):
-        add("outline-removed", "quality", detail)
+        location, _, declaration = detail.rpartition(" { ")
+        add("outline-removed", "quality", detail, location, f"{declaration.removesuffix(' }')} with no replacement focus style")
 
     for content in parser.viewports:
         lowered = content.lower()
         scalable = _USER_SCALABLE_RE.search(lowered)
         max_scale = _MAX_SCALE_RE.search(lowered)
         if (scalable and scalable.group(1) in ("no", "0")) or (max_scale and _to_float(max_scale.group(1)) <= 1):
-            add("zoom-disabled", "quality", f"viewport: {content}")
+            add("zoom-disabled", "quality", f"viewport: {content}", "meta[name=viewport]", f"content is {content}")
 
     for attr, chain in parser.imgs:
         if (
@@ -678,7 +682,14 @@ def find_craft_issues(
             add("clickable-non-control", "quality", detail)
 
     for detail in find_heading_level_skips(html):
-        add("heading-level-skip", "quality", detail)
+        heading, _, rest = detail.partition(" follows ")
+        add("heading-level-skip", "quality", detail, heading.replace("<", "").replace(">", ""), f"follows {rest.partition(': use ')[0]}")
+
+    observed = _ObservationParser()
+    observed.feed(html)
+    observed.close()
+    for name, count, selector in _undeclared_css_vars(observed):
+        add("undeclared-css-var", "quality", name, name, f"used {count} time(s) without a fallback (first in {selector}) and declared nowhere")
 
     for tag, text, labelled, named in parser.element_texts:
         glyph_only = not _EMOJI_RE.sub("", text).replace("\ufe0f", "").strip()
@@ -716,25 +727,39 @@ def find_craft_issues(
     return issues
 
 
-REFINABLE_CRAFT_RULES = ("transition-all", "outline-removed", "zoom-disabled", "heading-level-skip")
+REFINABLE_CRAFT_RULES = ("transition-all", "outline-removed", "zoom-disabled", "heading-level-skip", "undeclared-css-var")
 _REFINABLE_CRAFT_FIXES = {
     "transition-all": "list only the properties that change instead of `all` (e.g. `transition: color .2s, background-color .2s, transform .2s`)",
     "outline-removed": "this rule removes the focus outline and no focus style for the same control replaces it; add a visible `:focus-visible` outline (e.g. `outline: 2px solid` in the accent color, `outline-offset: 2px`) for links, buttons, and form fields",
     "zoom-disabled": "remove `user-scalable=no` and any `maximum-scale` from the viewport meta so readers can zoom",
     "heading-level-skip": "rename the heading tag and carry over any tag-selector styles",
+    "undeclared-css-var": "declare it in a `:root` rule, or replace it with a declared variable or a literal value",
 }
+_REFINABLE_CRAFT_DONE = {
+    "transition-all": "no transition there covers every property",
+    "outline-removed": "tabbing to that control shows a visible focus indicator",
+    "zoom-disabled": "the viewport meta allows pinch zoom",
+    "heading-level-skip": "no heading is more than one level below the heading before it",
+    "undeclared-css-var": "every use of it resolves to a declared value or has a fallback",
+}
+def _refinable_finding(issue: CraftIssue) -> str:
+    location = issue.location.replace("`", "'")
+    head = f"[{issue.rule}] at `{location}`: "
+    done = f". Done when {_REFINABLE_CRAFT_DONE[issue.rule]}."
+    measured = issue.measured.replace("`", "'")[:max(0, MAX_FINDING_CHARS - len(head) - len(done))]
+    return f"{head}{measured}{done} Fix: {_REFINABLE_CRAFT_FIXES[issue.rule]}."
 
 
 def find_refinable_craft_defects(html: str, features: FeatureModel | None = None) -> list[str]:
     return [
-        f"{issue.detail}: {_REFINABLE_CRAFT_FIXES[issue.rule]}"
+        _refinable_finding(issue)
         for issue in find_craft_issues(html, features)
         if issue.rule in REFINABLE_CRAFT_RULES
     ]
 
 
 OBSERVATION_CRAFT_RULES = (
-    "undeclared-css-var", "reduced-motion-missing", "non-composited-transition", "100vh-used", "extreme-z-index", "inline-alert",
+    "reduced-motion-missing", "non-composited-transition", "100vh-used", "extreme-z-index", "inline-alert",
     "infinite-attention-motion", "eyebrow-overuse", "em-dash-generated", "nested-cards", "side-border-card",
 )
 _EYEBROW_LIMIT = 3
@@ -743,7 +768,7 @@ _VAR_FALLBACK_RE = re.compile(r"(?i:var)\(\s*--[\w-]+\s*,(?:[^()]|\((?:[^()]|\([
 _VAR_USE_RE = re.compile(r"(?i:var)\(\s*(--[\w-]+)\s*\)")
 _CUSTOM_DECLARATION_RE = re.compile(r"(?:(?:^|[{;\s])|@property\s+)(--[\w-]+)\s*[:{]")
 _CUSTOM_LITERAL_RE = re.compile(r"--[\w-]+")
-_DYNAMIC_SET_PROPERTY_RE = re.compile(r"""setProperty\((?!\s*(?:(["'])[^"'\n]*\1|`[^`$]*`)\s*,)""")
+_DYNAMIC_SET_PROPERTY_RE = re.compile(r"""setProperty(?:\?\.)?\((?!\s*(?:(["'])[^"'\n]*\1|`[^`$]*`)\s*,)""")
 _SHEET_COMMENT_RE = re.compile(r"/\*.*?(?:\*/|\Z)", re.DOTALL)
 _IMPORT_RE = re.compile(r"""@import\s+(?:url\(\s*)?["']?([^"')\s;]+)""", re.IGNORECASE)
 _KNOWN_SHEET_RE = re.compile(r"""^(?:https?:)?//(?:fonts\.googleapis\.com|fonts\.gstatic\.com|fonts\.bunny\.net)/|pretendard|bootstrap|^tailwindcss""", re.IGNORECASE)
@@ -884,13 +909,13 @@ def _undeclared_css_vars(parser: _ObservationParser) -> list[tuple[str, int, str
     hrefs = [
         node.attr.get("href") or ""
         for node in parser.nodes
-        if node.tag == "link" and "stylesheet" in (node.attr.get("rel") or "").lower()
+        if node.tag == "link" and ("stylesheet" in (node.attr.get("rel") or "").lower() or ((node.attr.get("rel") or "").lower() == "preload" and (node.attr.get("as") or "").lower() == "style"))
     ]
     sheets = [_clean_sheet(css) for css in parser.all_css]
     hrefs += [href for css in sheets for href in _IMPORT_RE.findall(css)]
     handlers = [value for node in parser.nodes for name, value in node.attr.items() if name.startswith("on") and value]
     scripts = parser.all_scripts + handlers
-    if any(not _KNOWN_SHEET_RE.search(href) for href in hrefs) or any(_DYNAMIC_SET_PROPERTY_RE.search(code) for code in scripts):
+    if any(not _KNOWN_SHEET_RE.search(href) for href in hrefs) or any(_DYNAMIC_SET_PROPERTY_RE.search(code) or "--${" in code for code in scripts):
         return []
     tailwind = parser.tailwind_scripts or any("tailwindcss" in href for href in hrefs) or any("@theme" in css for css in sheets)
     bootstrap = any("bootstrap" in href.lower() for href in hrefs)
@@ -903,18 +928,21 @@ def _undeclared_css_vars(parser: _ObservationParser) -> list[tuple[str, int, str
 
     found: dict[str, list] = {}
 
-    def use(name: str, selector: str) -> None:
+    def use(name: str, locate: Callable[[], str]) -> None:
         if name in declared or (tailwind and _TAILWIND_VAR_RE.match(name)) or (bootstrap and name.startswith("--bs-")):
             return
-        found.setdefault(name, [0, selector])[0] += 1
+        if name not in found:
+            found[name] = [0, locate() if len(found) < _MAX_PER_RULE else ""]
+        found[name][0] += 1
 
-    for css in [_clean_sheet(sheet) for sheet in parser.authored_css] + inline + classes:
+    sources = [(_clean_sheet(sheet), None) for sheet in parser.authored_css] + [(style, None) for style in inline] + [(token, token) for token in classes]
+    for css, token in sources:
         visible = _VAR_FALLBACK_RE.sub(lambda match: " " * len(match[0]), css)
         for match in _VAR_USE_RE.finditer(visible):
-            use(match[1], _selector_at(css, match.start()))
+            use(match[1], lambda: token or _selector_at(css, match.start()))
     for token in classes:
         for groups in _TAILWIND_SHORTHAND_RE.findall(token):
-            use(groups[0] or groups[1], token)
+            use(groups[0] or groups[1], lambda: token)
     return [(name, count, selector) for name, (count, selector) in found.items()]
 
 
@@ -982,9 +1010,6 @@ def find_craft_observations(html: str, features: FeatureModel | None = None) -> 
 
     inline = [node.attr["style"] for node in parser.nodes if node.attr.get("style")]
     rules = _css_rules(parser.authored_css) + [("", style) for style in inline]
-
-    for name, _, _ in _undeclared_css_vars(parser):
-        add("undeclared-css-var", name)
 
     moving: list[str] = []
     for selector, body in rules:

@@ -1,11 +1,13 @@
 import importlib.util
+import time
 from pathlib import Path
 
 import pytest
 
+from wra.core.defects import MAX_FINDING_CHARS, defect_key
 from wra.core.models import Content, FeatureModel, SourceAssets, StyleDigest
 from wra.designer.schema import ColorSystem, Design, DesignSpec
-from wra.validator.craft import OBSERVATION_CRAFT_RULES, find_craft_issues, find_craft_observations, find_heading_level_skips, find_refinable_craft_defects
+from wra.validator.craft import OBSERVATION_CRAFT_RULES, REFINABLE_CRAFT_RULES, CraftIssue, _refinable_finding, find_craft_issues, find_craft_observations, find_heading_level_skips, find_refinable_craft_defects
 
 
 def _rules(html: str, features: FeatureModel | None = None) -> set[str]:
@@ -263,8 +265,9 @@ def test_refinable_craft_defects_return_fixable_rules_only() -> None:
     html = _style("a { transition: all .2s; } a:hover { outline: none; } div { backdrop-filter: blur(20px); }")
     defects = find_refinable_craft_defects(html)
     assert len(defects) == 2
-    assert any(defect.startswith("transition: all .2s: list only the properties") for defect in defects)
-    assert any(defect.startswith("a:hover { outline: none }: this rule removes the focus outline") for defect in defects)
+    assert any(defect.startswith("[transition-all] at `a`: transition: all .2s. Done when no transition there covers every property. Fix: list only the properties") for defect in defects)
+    assert any(defect.startswith("[outline-removed] at `a:hover`: outline: none with no replacement focus style. Done when ") for defect in defects)
+    assert all(" Done when " in defect for defect in defects)
     assert not any("blur" in defect for defect in defects)
 
 
@@ -354,9 +357,6 @@ def _observed(html: str, features: FeatureModel | None = None) -> set[str]:
 _CARD_CSS = ".box { border: 1px solid #ccc; border-radius: 8px; padding: 1rem; }"
 _TAILWIND = '<script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>'
 _OBSERVATIONS = [
-    ("undeclared-css-var", _style("a { color: var(--nope); }"), _style(
-        "@property --p { syntax: '<color>'; } @theme { --t: red; } a { color: var(--p); b: var(--t); c: var(--x, var(--y)); d: var(--js); e: var(--i); f: var(--injected); }",
-        '<p style="--i: 1">x</p><script>el.style.setProperty("--js", 1)</script><style data-wra-repair="theme">:root { --injected: 1; }</style>')),
     ("reduced-motion-missing", _style("a { transition: transform .2s; }"), _style("a { transition: transform .2s; } @media (prefers-reduced-motion: reduce) { a { transition: none; } }")),
     ("non-composited-transition", _style("a { transition: width .2s ease, color .2s; }"), _style("a { transition: transform .2s, border-width .2s; }")),
     ("100vh-used", _style("a { min-height: 100vh; }"), _style("a { min-height: 100vh; min-height: 100dvh; }")),
@@ -378,8 +378,8 @@ def test_observation_rules(rule: str, positive: str, negative: str) -> None:
 
 def test_observations_honour_source_text_and_frameworks() -> None:
     assert "em-dash-generated" not in _observed("<p>Fast — and small</p>", _features(paragraphs=["Fast — and small"]))
-    assert "undeclared-css-var" not in _observed(_TAILWIND + _style("a { color: var(--color-slate-500); }"))
-    assert "undeclared-css-var" in _observed(_TAILWIND + '<a class="text-[var(--nope)]">x</a>')
+    assert "undeclared-css-var" not in _rules(_TAILWIND + _style("a { color: var(--color-slate-500); }"))
+    assert "undeclared-css-var" in _rules(_TAILWIND + '<a class="text-[var(--nope)]">x</a>')
 
 
 def test_observations_do_not_reach_issues_or_refinable_defects() -> None:
@@ -392,7 +392,7 @@ def test_observations_do_not_reach_issues_or_refinable_defects() -> None:
 
 
 def _undeclared(html: str) -> set[str]:
-    return {issue.detail for issue in find_craft_observations(html) if issue.rule == "undeclared-css-var"}
+    return {issue.detail for issue in find_craft_issues(html) if issue.rule == "undeclared-css-var"}
 
 
 @pytest.mark.parametrize("html, expected", [
@@ -421,3 +421,58 @@ def test_em_dash_source_whitespace_and_alert_in_strings() -> None:
     assert "em-dash-generated" not in _observed("<p>Fast — and small</p>", _features(paragraphs=["Fast —\n   and small"]))
     assert "inline-alert" not in _observed("<script>// alert(1)\n/* alert(2) */ var s = 'alert(3)', t = `alert(4)`;</script>")
     assert "inline-alert" in _observed("<script>var s = 'x'; alert(s)</script>")
+
+
+def test_undeclared_css_var_positive_and_negative() -> None:
+    positive, negative = _style("a { color: var(--nope); }"), _style(
+        "@property --p { syntax: '<color>'; } @theme { --t: red; } a { color: var(--p); b: var(--t); c: var(--x, var(--y)); d: var(--js); e: var(--i); f: var(--injected); }",
+        '<p style="--i: 1">x</p><script>el.style.setProperty("--js", 1)</script><style data-wra-repair="theme">:root { --injected: 1; }</style>')
+    assert "undeclared-css-var" in _rules(positive)
+    assert "undeclared-css-var" not in _rules(negative)
+
+
+def test_undeclared_css_var_findings_are_aggregated_capped_and_keyed_per_variable() -> None:
+    one = find_refinable_craft_defects(_style(".a { gap: var(--space-1); } .b { gap: var(--space-1); }"))
+    assert len(one) == 1 and one[0].startswith("[undeclared-css-var] at `--space-1`: used 2 time(s)")
+    other = find_refinable_craft_defects(_style(".z { gap: var(--space-1); }"))
+    assert defect_key(one[0]) == defect_key(other[0])
+    two = find_refinable_craft_defects(_style(".a { gap: var(--space-1); margin: var(--space-3); }"))
+    assert len({defect_key(finding) for finding in two}) == 2
+    assert len(find_refinable_craft_defects(_style("a {" + " ".join(f"p{i}: var(--v{i});" for i in range(9)) + "}"))) == 5
+
+
+def test_refinable_findings_keep_distinct_selectors_apart() -> None:
+    first = find_refinable_craft_defects(_style(".card-1 { transition: all .2s; }"))[0]
+    second = find_refinable_craft_defects(_style(".card-2 { transition: all .4s; }"))[0]
+    assert defect_key(first) != defect_key(second)
+    assert defect_key(first) == defect_key(find_refinable_craft_defects(_style(".card-1 { transition: all 9s; }"))[0])
+
+
+def test_refinable_findings_keep_the_done_condition_within_the_ledger_limit() -> None:
+    for rule in REFINABLE_CRAFT_RULES:
+        finding = _refinable_finding(CraftIssue(rule, "quality", "d", "x" * 120, "m" * 300))
+        assert finding.index("Done when ") < finding.index(" Fix: ") <= MAX_FINDING_CHARS
+
+
+def test_undeclared_css_var_scales_linearly() -> None:
+    sheets = [
+        _style("".join(f".c{i}{{color:var(--nope)}}" for i in range(4000))),
+        _style("".join(f".c{i}{{color:var(--v{i})}}" for i in range(4000))),
+    ]
+    for html in sheets:
+        start = time.perf_counter()
+        assert find_refinable_craft_defects(html)
+        assert time.perf_counter() - start < 1
+
+
+def test_undeclared_css_var_reports_the_class_token_as_the_location() -> None:
+    assert "(first in text-[var(--nope)])" in find_refinable_craft_defects(_TAILWIND + '<a class="text-[var(--nope)]">x</a>')[0]
+
+
+@pytest.mark.parametrize("html", [
+    '<link rel="preload" as="style" href="theme.css">' + _style("a{width:var(--a)}"),
+    _style("a{width:var(--a)}", "<script>el.style.setProperty?.(name, 1)</script>"),
+    _style("a{width:var(--a)}", "<script>el.style.cssText = `--${k}: 1`</script>"),
+])
+def test_undeclared_css_var_skips_pages_it_cannot_resolve(html: str) -> None:
+    assert _undeclared(html) == set()

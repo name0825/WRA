@@ -8,9 +8,9 @@ import pytest
 from support import sample_config_data
 from test_generator import make_spec
 from test_hill_climbing import FULL, PHONE, RESTRUCTURED, _HtmlGenerator, _NoteDesigner, _ScriptedEvaluator, _config, _evaluation, _refining_engine, _result, _state
-from wra.browser.models import BrowserCraftMeasurements, BrowserEvaluationResult
+from wra.browser.models import BrowserCraftMeasurements, BrowserEvaluationResult, BrowserViewportResult, ContrastFailure, MobileMenuProbe
 from wra.validator.adherence import ROLE_PREFIX
-from wra.core.iteration import IterationEngine, _dropped_source_facts, _focus_dimensions, _restorable_dates
+from wra.core.iteration import IterationEngine, _adherence_findings, _brief_fact_findings, _dropped_source_facts, _focus_dimensions, _invented_form_findings, _link_target_findings, _restorable_dates, _source_fact_loss_findings, collect_content_findings, find_broken_anchors, find_browser_errors, find_refinable_browser_defects, find_refinable_craft_defects, find_syntax_defects, find_visual_defects
 from wra.validator.dates import MISPAIRED_DATE_PREFIX
 from wra.core.models import EvaluationResult, FeatureModel, WRAConfig
 from wra.validator.html import HTMLValidationResult
@@ -409,3 +409,51 @@ def test_the_refiner_receives_the_role_deviations_of_the_base_page(tmp_path, mon
     engine.run_pages([PreparedPage(slug="index", relative="index.html", html="", features=FeatureModel(business={"phone": [PHONE]}), run_root=tmp_path, data_dir=tmp_path / "data" / "index", is_entry=True, created=True)])
 
     assert refiner.visual_findings and any(finding.startswith(ROLE_PREFIX) for finding in refiner.visual_findings[0])
+
+
+class _KwargsRefiner:
+    def refine(self, features, html, evaluation, **kwargs):
+        self.kwargs = kwargs
+        return html
+
+
+def test_the_evaluation_and_refine_paths_list_the_same_common_defects(tmp_path):
+    source = f"{FULL}<p>Grand Prize 2023.05.10</p>"
+    html = f'{FULL}<a href="#nowhere">Go</a><a href="#">Dead</a><div><p>open'
+    page = PreparedPage(slug="index", relative="index.html", html=source, features=FeatureModel(business={"phone": [PHONE]}), run_root=tmp_path, data_dir=tmp_path / "data" / "index", is_entry=True, created=False)
+    browser = BrowserEvaluationResult(
+        enabled=True,
+        mobile_menu=MobileMenuProbe(toggle="button#m", width=390, opened=True, toggle_unnamed=True),
+        viewports=[BrowserViewportResult(name="mobile", width=390, height=844, hover_contrast_failures=[ContrastFailure(text="Go", ratio=1.2, foreground="#111111", background="#222222")], contrast_failures=[ContrastFailure(text="Low", ratio=1.1, foreground="#eeeeee", background="#ffffff")])],
+        craft=BrowserCraftMeasurements(focus_invisible_selectors=["a.x"], token_roles={"bodyBackground": "rgb(255, 0, 255)"}),
+    )
+    engine = _refining_engine()
+    engine._refiner = refiner = _KwargsRefiner()
+    freedom = engine._config.content.freedom
+    spec = make_spec()
+    state = _state()
+    state.page = page
+    state.shared_findings = ["shared: nav differs"]
+    previous = SimpleNamespace(html=html, evaluation=_evaluation(7.0), design_spec=spec, browser=browser, visual_inspection_findings=["inspector: cramped hero"])
+
+    engine._refine_base(state, previous, SimpleNamespace(run_dir=tmp_path, site_iteration=None), SimpleNamespace(name="m", think=False, timeout=1), [])
+
+    restorable = _restorable_dates(page, html)
+    content = collect_content_findings(page, html, freedom)
+    fact_loss = _source_fact_loss_findings(page, html, freedom)
+    ux = find_broken_anchors(html) + _link_target_findings(page, html) + find_browser_errors(browser) + find_syntax_defects(html) + _brief_fact_findings(page, html) + _invented_form_findings(page, html) + find_refinable_craft_defects(html, page.features) + find_refinable_browser_defects(browser, report_missing_nav=False)
+    visual = find_visual_defects(html, page.features, browser)
+    adherence = _adherence_findings(page, html, spec, engine._config.frameworks, None, browser)
+    assert restorable and set(restorable) <= set(content) and ux and visual and adherence
+    assert refiner.kwargs["content_findings"] == [finding for finding in content if finding not in restorable] + fact_loss
+    assert refiner.kwargs["ux_findings"] == ["shared: nav differs"] + ux
+    assert refiner.kwargs["visual_findings"] == visual + ["inspector: cramped hero"] + adherence
+    assert engine._findings(page, html, spec, browser) == content + fact_loss + ux + visual + adherence
+
+
+def test_an_undeclared_css_variable_is_reported_once(tmp_path):
+    page = PreparedPage(slug="index", relative="index.html", html="", features=FeatureModel(), run_root=tmp_path, data_dir=tmp_path, is_entry=True, created=True)
+    html = "<style>a { color: var(--nope); }</style>"
+    findings = _refining_engine()._findings(page, html, make_spec(), BrowserEvaluationResult(enabled=False))
+    assert len([finding for finding in findings if "--nope" in finding or finding.startswith("undefined CSS custom")]) == 1
+    assert find_syntax_defects(html)

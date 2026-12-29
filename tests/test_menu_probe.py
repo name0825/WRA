@@ -6,6 +6,7 @@ from wra.browser.evaluator import BrowserEvaluator
 from wra.browser.guard import launch_guarded
 from wra.browser.menu_probe import probe_mobile_menu
 from wra.browser.models import BrowserConfig, BrowserEvaluationResult, BrowserViewport, MobileMenuProbe
+from wra.core.defects import defect_key
 from wra.validator.visual import MOBILE_MENU_PREFIX, find_menu_floor_defects, find_overflow_defects, find_refinable_browser_defects, find_unopenable_menu
 
 pytest.importorskip("playwright.sync_api")
@@ -908,3 +909,19 @@ def test_a_menu_button_that_hides_the_open_nav_is_reported(tmp_path: Path, html:
     probe = _probe(html, tmp_path)
 
     assert probe is not None and probe.open_on_load is True
+
+
+def test_an_aria_mismatch_reaches_the_refiner_but_not_the_floor():
+    menu = MobileMenuProbe(toggle="button#m", width=390, opened=True, aria_mismatch=True)
+    result = BrowserEvaluationResult(enabled=True, mobile_menu=menu)
+    findings = find_refinable_browser_defects(result)
+
+    assert len(findings) == 1 and findings[0].startswith(MOBILE_MENU_PREFIX) and "`button#m`" in findings[0] and "390px" in findings[0]
+    assert find_menu_floor_defects(result) == []
+    assert find_refinable_browser_defects(BrowserEvaluationResult(enabled=True, mobile_menu=menu.model_copy(update={"aria_mismatch": False}))) == []
+
+    unnamed = find_refinable_browser_defects(BrowserEvaluationResult(enabled=True, mobile_menu=menu.model_copy(update={"toggle_unnamed": True})))
+    assert len({defect_key(finding) for finding in unnamed}) == 2
+    wider = find_refinable_browser_defects(BrowserEvaluationResult(enabled=True, mobile_menu=menu.model_copy(update={"width": 320})))
+    other = find_refinable_browser_defects(BrowserEvaluationResult(enabled=True, mobile_menu=menu.model_copy(update={"toggle": "button#other"})))
+    assert defect_key(wider[0]) == defect_key(findings[0]) != defect_key(other[0])

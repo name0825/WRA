@@ -48,3 +48,8 @@ def test_spec_diff_lists_only_the_changed_leaves():
     after = {"design": {"color": {"primary": "#222"}, "layout": "a"}, "sections": [1, 2]}
     assert spec_diff(before, after) == {"design.color.primary": {"before": "#111", "after": "#222"}}
     assert spec_diff(before, before) == {}
+
+
+def test_digits_inside_backticks_distinguish_findings_but_measurements_do_not():
+    assert defect_key("undeclared at `--space-1`: used 2") != defect_key("undeclared at `--space-3`: used 2")
+    assert defect_key("undeclared at `--space-1`: used 2") == defect_key("undeclared at `--space-1`: used 7")

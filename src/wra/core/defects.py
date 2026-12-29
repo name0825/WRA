@@ -11,7 +11,7 @@ MAX_CHANGE_CHARS = 600
 def defect_key(finding: str) -> str:
     head = SELECTOR.split(finding, maxsplit=1)[0]
     prefix = re.sub(r"\s+", " ", re.sub(r"\d+", "", head)).strip().lower()[:80]
-    selectors = sorted({re.sub(r"\d+", "", selector) for selector in SELECTOR.findall(finding)})
+    selectors = sorted(set(SELECTOR.findall(finding)))
     return f"{prefix}|{','.join(selectors)}"
 
 
