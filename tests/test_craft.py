@@ -1,6 +1,10 @@
+import importlib.util
+from pathlib import Path
+
 import pytest
 
 from wra.core.models import Content, FeatureModel, SourceAssets, StyleDigest
+from wra.designer.schema import ColorSystem, Design, DesignSpec
 from wra.validator.craft import find_craft_issues, find_heading_level_skips, find_refinable_craft_defects
 
 
@@ -129,10 +133,78 @@ def test_arrow_suffix_positive_negative_and_source_exemption() -> None:
 
 
 def test_middot_meta_positive_negative_and_source_exemption() -> None:
-    assert "middot-meta" in _rules("<p>Design · Build · Ship</p>")
-    assert "middot-meta" in _rules("<p>Design • Build • Ship</p>")
-    assert "middot-meta" not in _rules("<p>Design · Build</p>")
-    assert "middot-meta" not in _rules("<p>Design · Build · Ship</p>", _features(paragraphs=["Design · Build · Ship"]))
+    assert "middot-meta" in _rules("<div>Design · Build · Ship</div>")
+    assert "middot-meta" in _rules("<small>Design • Build • Ship</small>")
+    assert "middot-meta" not in _rules("<div>Design · Build</div>")
+    assert "middot-meta" not in _rules("<div>Design · Build · Ship</div>", _features(paragraphs=["Design · Build · Ship"]))
+
+
+def test_middot_meta_is_limited_to_meta_contexts_and_short_nodes() -> None:
+    line = "Design · Build · Ship"
+    long = line + " and a sentence that keeps going" * 3
+    for flagged in (f"<header><p>{long}</p></header>", f"<footer><ul><li>{line}</li></ul></footer>", f'<p class="hero-meta">{line}</p>', f"<p>x<div>{line}</div>"):
+        assert "middot-meta" in _rules(flagged)
+    for body in (f"<p>{line}</p>", f"<ul><li><span>{line}</span></li></ul>", f"<div>{long}</div>", '<div class="metallic"><p>a · b · c</p></div>', "<div>기획·디자인·개발</div>"):
+        assert "middot-meta" not in _rules(body)
+
+
+def test_img_no_dimensions_is_decided_per_image() -> None:
+    assert "img-no-dimensions" in _rules('<style>.video { aspect-ratio: 16 / 9; }</style><img src="a.png">')
+    assert "img-no-dimensions" not in _rules('<style>.card img { aspect-ratio: 1; }</style><div class="card"><img src="a.png"></div>')
+    for css in (".card img { height: 4rem; }", "img.hero { height: 4rem; }", "* { height: 4rem; }", ".x::after { height: 4rem; }"):
+        assert "img-no-dimensions" in _rules(f'<style>{css}</style><img class="x" src="a.png">')
+
+
+def test_img_no_dimensions_honours_framework_utilities_only_with_the_framework() -> None:
+    tailwind = '<script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>'
+    bootstrap = '<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css">'
+    assert "img-no-dimensions" not in _rules(tailwind + '<img class="md:h-48" src="a.png">')
+    assert "img-no-dimensions" not in _rules(tailwind + '<img class="aspect-video" src="a.png">')
+    assert "img-no-dimensions" not in _rules(bootstrap + '<div class="ratio ratio-16x9"><img src="a.png"></div>')
+    assert "img-no-dimensions" in _rules(tailwind + '<img class="h-auto w-full" src="a.png">')
+    assert "img-no-dimensions" in _rules(bootstrap + '<img class="img-fluid" src="a.png">')
+    assert "img-no-dimensions" in _rules('<img class="h-48" src="a.png">')
+
+
+def test_emoji_and_arrow_named_by_aria_label_are_informative() -> None:
+    assert "emoji-icon" not in _rules('<a href="#"><span role="img" aria-label="전화">\U0001F4DE</span> 010</a>')
+    assert "emoji-icon" not in _rules('<button aria-label="Theme">\U0001F319</button>')
+    assert "emoji-icon" in _rules('<button aria-label="Rocket launch">\U0001F680 Launch</button>')
+    assert "emoji-icon" in _rules('<nav aria-label="Main"><a href="#">\U0001F4DE 010</a></nav>')
+    assert "emoji-icon" in _rules('<a href="#"><span aria-hidden="true">\U0001F4DE</span> 010</a>')
+    assert "arrow-suffix" in _rules('<a href="#" aria-label="View project">View →</a>')
+    assert "arrow-suffix" not in _rules('<a href="#">View <span role="img" aria-label="next">→</span></a>')
+    assert "arrow-suffix" not in _rules('<a href="#" aria-label="Next">→</a>')
+    assert "arrow-suffix" in _rules('<a href="#">→</a>')
+    assert "emoji-icon" in _rules('<button>\U0001F319</button>')
+    assert "emoji-icon" not in _rules('<button title="Theme">\U0001F319</button>')
+    assert "arrow-suffix" in _rules('<nav aria-label="Main"><a href="#">Next →</a></nav>')
+
+
+def test_clickable_role_button_needs_keyboard_access_and_a_name() -> None:
+    for operable in (
+        '<div role="button" tabindex="0" onclick="go()" onkeydown="go()">Go</div>',
+        '<div role="button" tabindex="0" aria-label="Close"></div>',
+        '<div role="button" tabindex="0"><img src="a.png" alt="Close" width="1" height="1"></div>',
+    ):
+        assert "clickable-non-control" not in _rules(operable)
+    for broken in (
+        '<div role="button" tabindex="0" onclick="go()">Go</div>',
+        '<div role="button" tabindex="0"><span></span></div>',
+        '<div role="button" tabindex="-1">Go</div>',
+        '<div tabindex="0" onclick="go()" onkeydown="go()">Go</div>',
+    ):
+        assert "clickable-non-control" in _rules(broken)
+
+
+def test_design_and_user_palette_exempt_violet_and_gradient() -> None:
+    violet = _style("a { color: #6366f1; } div { background: linear-gradient(#8000ff, #0066ff); }")
+    assert _rules(violet) == {"tailwind-violet", "purple-blue-gradient"}
+    assert {issue.rule for issue in find_craft_issues(violet, user_palette=["#6366F1", "#8000ff"])} == set()
+    spec = DesignSpec.model_construct(design=Design.model_construct(color_system=ColorSystem(
+        background="#fff", surface="#fff", text="#000", muted_text="#333", primary="#6366f1", accent="#8000ff (violet)")))
+    assert find_craft_issues(violet, design_spec=spec) == []
+    assert {issue.rule for issue in find_craft_issues(violet, user_palette=["#123456"])} == {"tailwind-violet", "purple-blue-gradient"}
 
 
 def test_issues_are_capped_per_rule_and_deduplicated() -> None:
@@ -153,8 +225,9 @@ def test_img_sized_by_css_height_or_absolute_position_is_not_flagged() -> None:
     assert "img-no-dimensions" not in _rules('<img src="a.png" style="height: 200px">')
     assert "img-no-dimensions" not in _rules('<img src="a.png" style="position: absolute">')
     assert "img-no-dimensions" not in _rules('<style>img { height: 100%; }</style><img src="a.png">')
-    assert "img-no-dimensions" not in _rules('<style>.card .hero { height: 12rem; }</style><img class="x hero" src="a.png">')
-    assert "img-no-dimensions" not in _rules('<style>#logo:hover { position: fixed; }</style><img id="logo" src="a.png">')
+    assert "img-no-dimensions" not in _rules('<style>.card .hero { height: 12rem; }</style><div class="card"><img class="x hero" src="a.png"></div>')
+    assert "img-no-dimensions" in _rules('<style>.card .hero { height: 12rem; }</style><img class="x hero" src="a.png">')
+    assert "img-no-dimensions" not in _rules('<style>#logo { position: fixed; }</style><img id="logo" src="a.png">')
     assert "img-no-dimensions" in _rules('<style>img { height: auto; }</style><img src="a.png">')
     assert "img-no-dimensions" in _rules('<style>.other { height: 12rem; } .box img.x { color: red; }</style><img src="a.png">')
 
@@ -236,3 +309,39 @@ def test_heading_level_skip_honours_roles_implied_closes_and_hidden_selectors() 
         assert find_heading_level_skips(f"<h1>a</h1>{skipped}<h2>c</h2>") == []
     for shown in ("<div><p hidden>x</div><h3>b</h3>", "<p hidden>x<div></div><h3>b</h3>", "<ul><li hidden>x<li><h3>b</h3></ul>", "<style>@media print{.x{display:none}}</style><h3 class=x>b</h3>"):
         assert find_heading_level_skips(f"<h1>a</h1>{shown}")
+
+
+def test_clickable_key_listener_in_script_and_negative_tabindex() -> None:
+    button = '<div role="button" tabindex="0" onclick="go()">Go</div>'
+    assert "clickable-non-control" not in _rules(button + "<script>el.addEventListener('keydown', go)</script>")
+    assert "clickable-non-control" in _rules(button + "<script>el.addEventListener('click', go)</script>")
+    issues = find_craft_issues('<div role="button" tabindex="-1">Go</div><script>keyup</script>')
+    assert [issue.detail for issue in issues] == ['<div role="button"> not focusable (tabindex=-1)']
+
+
+@pytest.mark.parametrize("user_palette", [{"primary": "#6366f1", "size": 3}, "#6366f1", ["#6366f1", None]])
+def test_user_palette_shapes(user_palette) -> None:
+    assert find_craft_issues(_style("a { color: #6366f1; }"), user_palette=user_palette) == []
+
+
+def test_img_sizing_css_ignores_print_and_state_rules() -> None:
+    for css in ("@media print { img { height: 4rem; } }", "img:hover { height: 4rem; }", "img { aspect-ratio: auto; }"):
+        assert "img-no-dimensions" in _rules(f'<style>{css}</style><img src="a.png">')
+    assert "img-no-dimensions" not in _rules('<style>img { aspect-ratio: auto 16/9; }</style><img src="a.png">')
+
+
+def test_replay_reports_design_colours_counted_before_the_exemption(tmp_path, monkeypatch, capsys) -> None:
+    spec = importlib.util.spec_from_file_location("replay_craft", Path(__file__).parents[1] / "scripts" / "replay_craft.py")
+    replay = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(replay)
+    iteration = tmp_path / "run_20260101_000000" / "iterations" / "iter1"
+    (iteration / "data" / "index").mkdir(parents=True)
+    (tmp_path / "run_20260101_000000" / "data" / "index").mkdir(parents=True)
+    (tmp_path / "run_20260101_000000" / "data" / "index" / "features.json").write_text(_features().model_dump_json(), encoding="utf-8")
+    (iteration / "data" / "index" / "design.json").write_text('{"design": {"color_system": {"primary": "#6366f1"}}}', encoding="utf-8")
+    (iteration / "index.html").write_text(_style("a { color: #6366f1; }"), encoding="utf-8")
+    monkeypatch.setattr("sys.argv", ["replay_craft.py", "--roots", str(tmp_path)])
+    assert replay.main() == 0
+    out = capsys.readouterr().out
+    assert "tailwind-violet: yes=1 no=0" in out
+    assert not any(line.startswith("tailwind-violet ") for line in out.splitlines())

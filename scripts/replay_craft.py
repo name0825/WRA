@@ -116,9 +116,11 @@ def main() -> int:
             continue
         scanned += 1
         page_id = html_path.as_posix()
-        palette = None
-        palette_loaded = False
+        palette = design_palette(iter_dir, slug) if iter_dir else None
         for issue in find_craft_issues(html, features):
+            if issue.rule in _PALETTE_RULES:
+                palette_counts[issue.rule][in_palette(issue.rule, issue.detail, palette)] += 1
+        for issue in find_craft_issues(html, features, user_palette=palette):
             hits[issue.rule] += 1
             pages_hit[issue.rule].add(page_id)
             category[issue.rule] = issue.category
@@ -132,12 +134,7 @@ def main() -> int:
                 "detail": issue.detail,
             }
             if issue.rule in _PALETTE_RULES:
-                if not palette_loaded:
-                    palette = design_palette(iter_dir, slug) if iter_dir else None
-                    palette_loaded = True
-                flag = in_palette(issue.rule, issue.detail, palette)
-                palette_counts[issue.rule][flag] += 1
-                sample["in_design_palette"] = flag
+                sample["in_design_palette"] = in_palette(issue.rule, issue.detail, palette)
             examples[issue.rule].append(sample)
 
     lines = [
@@ -151,7 +148,7 @@ def main() -> int:
         pct = 100 * len(pages_hit[rule]) / scanned if scanned else 0
         lines.append(f"{rule:<28}{category[rule]:<12}{hits[rule]:>8}{len(pages_hit[rule]):>8}{pct:>8.1f}%")
     lines.append("")
-    lines.append("in_design_palette (hit counts; design.json color_system of the same iteration):")
+    lines.append("in_design_palette (hit counts before that exemption; design.json color_system of the same iteration):")
     for rule in _PALETTE_RULES:
         counts = palette_counts[rule]
         lines.append(f"  {rule}: yes={counts['yes']} no={counts['no']} unknown={counts['unknown']}")

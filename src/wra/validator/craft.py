@@ -1,15 +1,18 @@
 import colorsys
 import re
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from html.parser import HTMLParser
 
 from wra.core.models import FeatureModel
+from wra.designer.schema import DesignSpec
 from wra.validator.tokens import all_source_text
 
 _MAX_PER_RULE = 5
 _DETAIL_LIMIT = 120
 _HEX_SPRAWL_LIMIT = 12
 _BLUR_LIMIT_PX = 8.0
+_META_TEXT_LIMIT = 80
 
 _HEX_RE = re.compile(r"#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{4}|[0-9a-fA-F]{3})(?![0-9a-zA-Z_-])")
 _RGB_RE = re.compile(r"rgba?\(\s*(\d{1,3})\s*[, ]\s*(\d{1,3})\s*[, ]\s*(\d{1,3})")
@@ -36,7 +39,13 @@ _HSL_RE = re.compile(
     r"hsla?\(\s*(\d+(?:\.\d+)?|\.\d+)(?:deg)?\s*[, ]\s*(\d+(?:\.\d+)?|\.\d+)%\s*[, ]\s*(\d+(?:\.\d+)?|\.\d+)%"
 )
 _URL_RE = re.compile(r"url\([^)]*\)", re.IGNORECASE)
-_COMPOUND_TOKEN_RE = re.compile(r"[.#]?[\w-]+")
+_SIBLING_NOISE_RE = re.compile(r"\[[^\]]*\]|\([^()]*\)")
+_META_CLASS_RE = re.compile(r"(?<![a-z])(?:meta|eyebrow|kicker|byline|caption|tagline|subtitle|overline)(?![a-z])", re.IGNORECASE)
+_HANGUL_MIDDOT_RE = re.compile("(?<=[가-힣])·(?=[가-힣])")
+_TAILWIND_RE = re.compile(r"""<script[^>]+src\s*=\s*["'][^"']*tailwindcss|<link[^>]+href\s*=\s*["'][^"']*tailwindcss|text/tailwindcss""", re.IGNORECASE)
+_BOOTSTRAP_RE = re.compile(r"""<link[^>]+href\s*=\s*["'][^"']*bootstrap(?:\.min)?\.css""", re.IGNORECASE)
+_TAILWIND_SIZED_RE = re.compile(r"(?:[\w-]+:)*(?:(?:h|size|aspect)-(?!auto$).+|absolute|fixed)")
+_BOOTSTRAP_SIZED_RE = re.compile(r"h-(?:25|50|75|100)|position-(?:absolute|fixed)")
 _EMOJI_RE = re.compile(
     "[\U0001F300-\U0001FAFF\U0001F000-\U0001F2FF⭐"
     "☀☁☔☕☎☑♈-♓♿⚓⚠⚡⚪⚫⚽⚾"
@@ -55,6 +64,11 @@ _TAILWIND_VIOLETS = frozenset({
 _TEXT_TAGS = frozenset({"a", "button", "h1", "h2", "h3", "h4", "h5", "h6"})
 _CLICKABLE_TAGS = frozenset({"div", "span", "li"})
 _NATIVE_CONTROLS = frozenset({"a", "button", "input", "summary"})
+_META_TAGS = frozenset({"header", "footer", "small"})
+_KEY_HANDLERS = ("onkeydown", "onkeypress", "onkeyup")
+_KEY_EVENT_RE = re.compile(r"keydown|keyup|keypress")
+_NO_KEY_HANDLER = "with onclick but no key handler"
+_ARROWS = ("→", "->")
 _HEADING_TAGS = frozenset({"h1", "h2", "h3", "h4", "h5", "h6"})
 _VOID_TAGS = frozenset("area base br col embed hr img input link meta source track wbr".split())
 _HIDDEN_STYLE_RE = re.compile(r"(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)", re.IGNORECASE)
@@ -71,22 +85,62 @@ class CraftIssue:
     detail: str
 
 
+@dataclass
+class _Element:
+    tag: str
+    tokens: set[str]
+    in_text: bool
+    labelled: bool
+    meta: bool
+    body: bool
+    named: bool
+
+
 class _CraftParser(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.css_chunks: list[str] = []
         self.inline_styles: list[str] = []
-        self.text_nodes: list[str] = []
-        self.element_texts: list[tuple[str, str]] = []
-        self.imgs: list[dict[str, str | None]] = []
+        self.text_nodes: list[tuple[str, bool, bool]] = []
+        self.element_texts: list[tuple[str, str, str, bool]] = []
+        self.imgs: list[tuple[dict[str, str | None], list[set[str]]]] = []
         self.viewports: list[str] = []
-        self.clickables: list[str] = []
+        self.clickables: list[tuple[_Element, str, str | None]] = []
+        self._elements: list[_Element] = []
+        self.script_handles_keys = False
         self.name_tags: dict[str, set[str]] = {}
         self._skip: str | None = None
-        self._stack: list[tuple[str, list[str]]] = []
+        self._stack: list[tuple[str, list[str], list[str], bool]] = []
+
+    def _close_implied(self, name: str, boundaries: tuple[str, ...]) -> None:
+        for index in range(len(self._elements) - 1, -1, -1):
+            if self._elements[index].tag in boundaries:
+                return
+            if self._elements[index].tag == name:
+                del self._elements[index:]
+                return
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         attr = dict(attrs)
+        if tag in _CLOSES_P:
+            self._close_implied("p", ("button", "table", "td", "th"))
+        if tag == "li":
+            self._close_implied("li", ("ul", "ol", "menu"))
+        parent = self._elements[-1] if self._elements else None
+        classes = (attr.get("class") or "").split()
+        label = bool((attr.get("aria-label") or "").strip())
+        element = _Element(
+            tag=tag,
+            tokens={tag, *(f".{name}" for name in classes)} | ({f"#{attr['id']}"} if attr.get("id") else set()),
+            in_text=tag in _TEXT_TAGS or bool(parent and parent.in_text),
+            labelled=(label and tag not in ("a", "button")) or bool(tag not in _TEXT_TAGS and parent and parent.in_text and parent.labelled),
+            meta=tag in _META_TAGS or any(_META_CLASS_RE.search(name) for name in classes) or bool(parent and parent.meta),
+            body=tag in ("p", "li") or bool(parent and parent.body),
+            named=label or any((attr.get(name) or "").strip() for name in ("aria-labelledby", "title")),
+        )
+        if tag == "img" and (attr.get("alt") or "").strip():
+            for opened in self._elements:
+                opened.named = True
         style = attr.get("style")
         if style:
             self.inline_styles.append(style)
@@ -95,19 +149,35 @@ class _CraftParser(HTMLParser):
         if tag in ("script", "style"):
             self._skip = tag
         elif tag == "img":
-            self.imgs.append(attr)
+            self.imgs.append((attr, [*(opened.tokens for opened in self._elements), element.tokens]))
         elif tag == "meta" and (attr.get("name") or "").lower() == "viewport":
             self.viewports.append(attr.get("content") or "")
-        if tag in _CLICKABLE_TAGS and attr.get("onclick") is not None:
-            self.clickables.append(f"<{tag}> with onclick")
-        elif tag not in _NATIVE_CONTROLS and (attr.get("role") or "").lower() == "button" and "tabindex" not in attr:
-            self.clickables.append(f'<{tag} role="button"> without tabindex')
+        role = (attr.get("role") or "").lower()
+        clickable = attr.get("onclick") is not None
+        if tag not in _NATIVE_CONTROLS and role == "button":
+            tabindex = (attr.get("tabindex") or "").strip()
+            problem = None
+            if "tabindex" not in attr:
+                problem = f'<{tag} role="button"> without tabindex'
+            elif tabindex.startswith("-"):
+                problem = f'<{tag} role="button"> not focusable (tabindex={tabindex})'
+            elif clickable and not any(attr.get(name) is not None for name in _KEY_HANDLERS):
+                problem = f'<{tag} role="button"> {_NO_KEY_HANDLER}'
+            self.clickables.append((element, f'<{tag} role="button"> without an accessible name', problem))
+        elif tag in _CLICKABLE_TAGS and clickable:
+            self.clickables.append((element, "", f"<{tag}> with onclick"))
+        if tag not in _VOID_TAGS:
+            self._elements.append(element)
         if tag in _TEXT_TAGS:
-            self._stack.append((tag, []))
+            self._stack.append((tag, [], [], element.named))
 
     def handle_endtag(self, tag: str) -> None:
         if tag == self._skip:
             self._skip = None
+        for index in range(len(self._elements) - 1, -1, -1):
+            if self._elements[index].tag == tag:
+                del self._elements[index:]
+                break
         if tag not in _TEXT_TAGS:
             return
         for index in range(len(self._stack) - 1, -1, -1):
@@ -121,18 +191,26 @@ class _CraftParser(HTMLParser):
             self.css_chunks.append(data)
             return
         if self._skip:
+            if self._skip == "script" and _KEY_EVENT_RE.search(data):
+                self.script_handles_keys = True
             return
-        self.text_nodes.append(data)
-        for _, parts in self._stack:
+        element = self._elements[-1] if self._elements else None
+        self.text_nodes.append((data, bool(element and element.meta), bool(element and element.body)))
+        if data.strip():
+            for opened in self._elements:
+                opened.named = True
+        for _, parts, labelled, _ in self._stack:
             parts.append(data)
+            if element and element.labelled:
+                labelled.append(data)
 
     def close(self) -> None:
         super().close()
         while self._stack:
             self._finalize(*self._stack.pop())
 
-    def _finalize(self, tag: str, parts: list[str]) -> None:
-        self.element_texts.append((tag, " ".join("".join(parts).split())))
+    def _finalize(self, tag: str, parts: list[str], labelled: list[str], named: bool) -> None:
+        self.element_texts.append((tag, " ".join("".join(parts).split()), "".join(labelled), named))
 
 
 def _hidden_selectors(html: str) -> set[str]:
@@ -310,27 +388,39 @@ def _colors_in(text: str) -> list[str]:
     return colors
 
 
-def _img_is_sized_by_css(attr: dict[str, str | None], rules: list[tuple[str, str]]) -> bool:
-    classes = {f".{name}" for name in (attr.get("class") or "").split()}
-    element_id = attr.get("id")
-    own = {f"#{element_id}"} if element_id else set()
+def _selector_matches(part: str, chain: list[set[str]]) -> bool:
+    """Whether a selector can apply to the last element of `chain` (outermost first)."""
+    if "::" in part or _STATE_PSEUDO_RE.search(part):
+        return False
+    needed = [{token for token in compound if not token.startswith((":", "["))} for compound in _compounds(part)]
+    if not needed[-1] or not needed[-1] <= chain[-1]:
+        return False
+    if any(combinator in _SIBLING_NOISE_RE.sub("", part) for combinator in "+~"):
+        return True
+    ancestors = iter(chain[:-1])
+    return all(any(compound <= ancestor for ancestor in ancestors) for compound in needed[:-1] if compound)
+
+
+def _img_is_sized_by_css(attr: dict[str, str | None], chain: list[set[str]], rules: list[tuple[str, str]]) -> bool:
     bodies = [attr.get("style") or ""]
-    for selector, body in rules:
-        for part in selector.split(","):
-            compound = re.split(r"[\s>+~]+", part.strip())[-1]
-            compound = re.sub(r"::?[\w-]+(?:\([^)]*\))?|\[[^\]]*\]", "", compound)
-            tokens = _COMPOUND_TOKEN_RE.findall(compound)
-            if tokens and (tokens[0] == "img" or classes & set(tokens) or own & set(tokens)):
-                bodies.append(body)
-                break
+    bodies += [body for selector, body in rules if any(_selector_matches(part, chain) for part in _selector_parts(selector) if part)]
     for body in bodies:
         for prop, value in _split_declarations(body):
             lowered = value.lower().strip()
-            if prop == "height" and not lowered.startswith("auto"):
+            if (prop == "height" and not lowered.startswith("auto")) or (prop == "aspect-ratio" and lowered.split("!")[0].strip() != "auto"):
                 return True
             if prop == "position" and lowered.startswith(("absolute", "fixed")):
                 return True
     return False
+
+
+def _img_is_sized_by_framework(chain: list[set[str]], tailwind: bool, bootstrap: bool) -> bool:
+    classes = [token[1:] for token in chain[-1] if token.startswith(".")]
+    if tailwind and any(_TAILWIND_SIZED_RE.fullmatch(name) for name in classes):
+        return True
+    return bootstrap and (
+        any(_BOOTSTRAP_SIZED_RE.fullmatch(name) for name in classes) or any(".ratio" in ancestor for ancestor in chain[:-1])
+    )
 
 
 def _hue_and_saturation(hex_color: str) -> tuple[float, float]:
@@ -493,7 +583,12 @@ def _is_scroll_target(compound: set[str]) -> bool:
     return bool(compound & _SCROLL_TARGET_TAGS) or any(_MAIN_ROLE_RE.fullmatch(token) for token in compound)
 
 
-def find_craft_issues(html: str, features: FeatureModel | None = None) -> list[CraftIssue]:
+def find_craft_issues(
+    html: str,
+    features: FeatureModel | None = None,
+    design_spec: DesignSpec | None = None,
+    user_palette: Mapping[str, str] | Iterable[str] | None = None,
+) -> list[CraftIssue]:
     parser = _CraftParser()
     parser.feed(html)
     parser.close()
@@ -501,11 +596,18 @@ def find_craft_issues(html: str, features: FeatureModel | None = None) -> list[C
     source_text = all_source_text(features) if features is not None else ""
     source_lower = source_text.lower()
     palette = _source_palette(features)
+    chosen = list(design_spec.design.color_system.model_dump().values()) if design_spec is not None else []
+    if isinstance(user_palette, str):
+        user_palette = [user_palette]
+    elif isinstance(user_palette, Mapping):
+        user_palette = user_palette.values()
+    allowed = palette.union(*(_colors_in(entry) for entry in [*chosen, *(user_palette or ())] if isinstance(entry, str)))
+    tailwind = bool(_TAILWIND_RE.search(html))
+    bootstrap = bool(_BOOTSTRAP_RE.search(html))
 
     css_text = _CSS_COMMENT_RE.sub("", "\n".join(parser.css_chunks))
     rules = _innermost_rules(css_text) + [("", style) for style in parser.inline_styles]
     declarations = [(selector, prop, value) for selector, body in rules for prop, value in _split_declarations(body)]
-    has_aspect_ratio = any(prop == "aspect-ratio" for _, prop, _ in declarations)
 
     issues: list[CraftIssue] = []
     seen: set[tuple[str, str]] = set()
@@ -529,13 +631,13 @@ def find_craft_issues(html: str, features: FeatureModel | None = None) -> list[C
                     add("heavy-blur", "ai_tell", f"{prop}: {value}")
                     break
         for literal in _hex_literals(value):
-            if literal in _TAILWIND_VIOLETS and literal not in palette:
+            if literal in _TAILWIND_VIOLETS and literal not in allowed:
                 add("tailwind-violet", "ai_tell", literal)
         for gradient in _gradients(value):
             colors = [(color, *_hue_and_saturation(color)) for color in _colors_in(gradient)]
             purples = [c for c, hue, sat in colors if 260 <= hue <= 300 and sat >= 0.3]
             blues = [c for c, hue, sat in colors if 190 <= hue <= 250 and sat >= 0.3]
-            if purples and blues and not all(c in palette for c in purples):
+            if purples and blues and not all(c in allowed for c in purples):
                 add("purple-blue-gradient", "ai_tell", gradient)
 
     screen_rules = _innermost_rules(_without_print_rules(css_text)) + [("", style) for style in parser.inline_styles]
@@ -549,30 +651,33 @@ def find_craft_issues(html: str, features: FeatureModel | None = None) -> list[C
         if (scalable and scalable.group(1) in ("no", "0")) or (max_scale and _to_float(max_scale.group(1)) <= 1):
             add("zoom-disabled", "quality", f"viewport: {content}")
 
-    for attr in parser.imgs:
-        style = (attr.get("style") or "").lower()
+    for attr, chain in parser.imgs:
         if (
             (attr.get("width") is None or attr.get("height") is None)
-            and "aspect-ratio" not in style
-            and not has_aspect_ratio
-            and not _img_is_sized_by_css(attr, rules)
+            and not _img_is_sized_by_css(attr, chain, screen_rules)
+            and not _img_is_sized_by_framework(chain, tailwind, bootstrap)
         ):
             add("img-no-dimensions", "quality", f"<img src=\"{(attr.get('src') or '')[:80]}\">")
 
-    for detail in parser.clickables:
-        add("clickable-non-control", "quality", detail)
+    for element, unnamed, problem in parser.clickables:
+        if parser.script_handles_keys and problem and problem.endswith(_NO_KEY_HANDLER):
+            problem = None
+        detail = problem or (None if element.named else unnamed)
+        if detail:
+            add("clickable-non-control", "quality", detail)
 
     for detail in find_heading_level_skips(html):
         add("heading-level-skip", "quality", detail)
 
-    for tag, text in parser.element_texts:
-        for emoji in _EMOJI_RE.findall(text):
-            if emoji not in source_text:
+    for tag, text, labelled, named in parser.element_texts:
+        glyph_only = not _EMOJI_RE.sub("", text).replace("\ufe0f", "").strip()
+        for emoji in [] if glyph_only and named and tag in ("a", "button") else _EMOJI_RE.findall(text):
+            if emoji not in source_text and emoji not in labelled:
                 add("emoji-icon", "quality", f"{emoji} in <{tag}>: {text}")
-        if tag in ("a", "button") and text.endswith(("→", "->")) and text not in source_text:
+        if tag in ("a", "button") and text.endswith(_ARROWS) and not (named and text in _ARROWS) and text not in source_text and not labelled.rstrip().endswith(_ARROWS):
             add("arrow-suffix", "ai_tell", f"<{tag}> {text}")
 
-    for node in parser.text_nodes:
+    for node, meta, body in parser.text_nodes:
         for match in _PLACEHOLDER_RE.finditer(node):
             hit = match.group(0)
             if hit.lower() == "acme" and hit != "Acme":
@@ -580,7 +685,12 @@ def find_craft_issues(html: str, features: FeatureModel | None = None) -> list[C
             if hit.lower() not in source_lower:
                 add("placeholder-copy", "ai_tell", hit)
         stripped = " ".join(node.split())
-        if stripped and node.count("·") + node.count(" • ") >= 2 and stripped not in source_text:
+        separators = _HANGUL_MIDDOT_RE.sub("", node)
+        if (
+            separators.count("·") + separators.count(" • ") >= 2
+            and (meta or (not body and len(stripped) <= _META_TEXT_LIMIT))
+            and stripped not in source_text
+        ):
             add("middot-meta", "ai_tell", stripped)
 
     sprawl = {
