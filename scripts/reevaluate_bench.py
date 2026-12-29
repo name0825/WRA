@@ -28,6 +28,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from wra.browser.models import BrowserEvaluationResult
 from wra.core.config import load_config
+from wra.core.inputs import discover
 from wra.core.iteration import collect_content_findings, collect_fact_loss_findings
 from wra.core.models import EVALUATION_DIMENSIONS, EvaluationResult, FeatureModel, fact_loss_penalty_for
 from wra.cli import _resolve_seed, build_visual_inspector
@@ -93,9 +94,10 @@ def discover_iterations(bench_dir: Path) -> tuple[list[dict], list[str]]:
                 continue
             result = read_json(result_path)
             config_path = run_dir / "config.json"
-            saved_browser = read_json(config_path).get("browser", {}) if config_path.is_file() else {}
-            expected_screenshots = saved_browser.get("screenshot", True)
-            for page in result.get("pages", {}):
+            saved_config = read_json(config_path) if config_path.is_file() else {}
+            expected_screenshots = saved_config.get("browser", {}).get("screenshot", True)
+            pages = result.get("pages", {})
+            for page in pages:
                 feature_path = run_dir / "data" / page / "features.json"
                 if not feature_path.exists():
                     errors.append(f"{sample}/{run_name}/{page}: missing features.json")
@@ -105,6 +107,13 @@ def discover_iterations(bench_dir: Path) -> tuple[list[dict], list[str]]:
                 except Exception as exc:
                     errors.append(f"{sample}/{run_name}/{page}: failed to load features.json: {exc}")
                     continue
+                brief = ""
+                if len(pages) == 1 and not (run_dir / "data" / page / "original.html").exists():
+                    try:
+                        brief = discover(saved_config["input"]["directory"]).brief
+                    except Exception as exc:
+                        errors.append(f"{sample}/{run_name}/{page}: failed to load the brief: {exc!r}")
+                        continue
                 iterations_dir = run_dir / "iterations"
                 for iteration_dir in sorted(iterations_dir.glob("iter*"), key=lambda path: int(path.name[4:])):
                     iteration = int(iteration_dir.name[4:])
@@ -129,6 +138,8 @@ def discover_iterations(bench_dir: Path) -> tuple[list[dict], list[str]]:
                     iterations.append({
                         "source_html": source_path.read_text(encoding="utf-8") if source_path.exists() else "",
                         "fact_source_html": facts_path.read_text(encoding="utf-8") if facts_path.exists() else None,
+                        "brief": brief,
+                        "is_entry": page == result.get("entry"),
                         "sample": sample,
                         "run_name": run_name,
                         "page": page,
@@ -260,7 +271,7 @@ def build_table(bench_dir: Path, iterations: list[dict], out_dir: Path) -> list[
 
 
 def page_of(item: dict) -> SimpleNamespace:
-    return SimpleNamespace(features=item["features"], html=item["source_html"], created=not item["source_html"], fact_source_html=item.get("fact_source_html"))
+    return SimpleNamespace(features=item["features"], html=item["source_html"], created=not item["source_html"], fact_source_html=item.get("fact_source_html"), brief=item.get("brief", ""), is_entry=item.get("is_entry", True))
 
 
 def offline_rows(iterations: list[dict], freedom: str) -> list[dict]:
