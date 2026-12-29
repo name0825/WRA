@@ -205,3 +205,13 @@ def test_a_role_whose_designed_colour_is_unparsable_is_skipped() -> None:
     spec = _spec(primary="navy")
 
     assert find_token_role_deviations(_measured(linkColors=["rgb(0, 0, 128)"], buttonColors=["rgb(0, 0, 128)"]), spec) == []
+
+
+@pytest.mark.parametrize("head", [
+    '<style>/* injected as <style id="wra-theme" data-wra-repair="skeleton"> */ h1{color:#60A5FA}</style>',
+    '<!-- injected as <style id="wra-theme" data-wra-repair="skeleton"> --><style>h1{color:#60A5FA}</style>',
+])
+def test_author_css_after_a_theme_comment_still_counts(head: str) -> None:
+    html = f"<html><head>{head}</head><body>x</body></html>"
+
+    assert token_usage(html, _spec())["--color-primary"]["literal"] == 1

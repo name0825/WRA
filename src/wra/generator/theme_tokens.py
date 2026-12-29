@@ -34,7 +34,8 @@ _COLOR_VALUE_RE = re.compile(r"#[0-9a-f]{3,8}|(?:rgb|hsl)a?\([^()]*\)", re.IGNOR
 _GENERIC_FAMILY_RE = re.compile(r"\b(?:sans-serif|serif|monospace|system-ui|cursive|fantasy)\b", re.IGNORECASE)
 _COLOR_LITERAL_RE = re.compile(r"#[0-9a-f]{3,8}(?!\w)|(?:rgb|hsl)a?\([^()]*\)", re.IGNORECASE)
 _FONT_PROSE_RE = re.compile(r"[\u2014\u2013;:(]|\s-\s|\.(?=\s|$)|\b(?:with|for|and|as|in|on|at)\b", re.IGNORECASE)
-_FONT_WEIGHT_RE = re.compile(r"\s+[1-9]00$")
+_FONT_WEIGHT_RE = re.compile(r"(?:\s+[1-9]00)+$")
+_QUOTED_WEIGHT_RE = re.compile(r"""(?<=[^\s"'])(?:\s+[1-9]00)+(?=\s*["'])""")
 _HANGUL_RE = re.compile(r"[\uac00-\ud7a3\u3131-\u318e]")
 _LEADING_PROSE_WORDS = frozenset("a an the use using set keep pair choose primary heading headings headline headlines body title titles font fonts".split())
 _HANGUL_FAMILY_RE = re.compile(r"(?:pretendard|suit\b|spoqa han sans|nanum|malgun gothic|apple sd gothic neo|gothic a1|gowun)|.*(?: kr|kr variable)$", re.IGNORECASE)
@@ -49,7 +50,7 @@ _BOOTSTRAP_BRIDGE = (
     ("--bs-secondary-color", "--color-muted"),
     ("--bs-tertiary-bg", "--color-surface"),
 )
-_THEME_STYLE_RE = re.compile(rf"<style\b[^>]*\bid\s*=\s*[\"']?{THEME_STYLE_ID}[\"']?[^>]*>.*?</style\s*>", re.IGNORECASE | re.DOTALL)
+_THEME_ID_RE = re.compile(rf"\bid\s*=\s*[\"']?{THEME_STYLE_ID}[\"']?", re.IGNORECASE)
 _HEAD_CLOSE_RE = re.compile(r"</head\s*>", re.IGNORECASE)
 _HEAD_OPEN_RE = re.compile(r"<head\b[^>]*>", re.IGNORECASE)
 _BLANKED_RE = re.compile(r"<script\b.*?</script\s*>|<!--.*?-->", re.IGNORECASE | re.DOTALL)
@@ -62,6 +63,7 @@ _PREFERS_SCHEME_RE = re.compile(r"@media[^{};]*prefers-color-scheme[^{};]*\{", r
 _COLOR_BG_RE = re.compile(r"(?<![\w-])--color-bg\s*:")
 _BACKGROUND_RE = re.compile(r"(?<![\w-])background(?:-color)?\s*:", re.IGNORECASE)
 _COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
+_NOSCRIPT_RE = re.compile(r"<noscript\b.*?</noscript\s*>", re.IGNORECASE | re.DOTALL)
 _SCRIPT_RE = re.compile(r"<script\b[^>]*>(.*?)</script\s*>", re.IGNORECASE | re.DOTALL)
 _SCRIPT_SCHEME_RE = re.compile(r"""\.style\.colorScheme\s*=(?!=)|setProperty\(\s*["']color-scheme["']""")
 _ROOT_INLINE_SCHEME_RE = re.compile(r"""<(?:html|body)\b[^>]*\bstyle\s*=\s*["'][^>]*?(?<![\w-])color-scheme\s*:""", re.IGNORECASE)
@@ -171,7 +173,7 @@ def resolved_tokens(design_spec: DesignSpec) -> dict[str, str]:
         value = _spec_value(design_spec, group, field)
         if token.startswith("--color-"):
             tokens[token] = _color_value(value) or DEFAULT_TOKENS[token]
-        elif _usable_font(value):
+        elif _usable_font(value := _QUOTED_WEIGHT_RE.sub("", value)):
             tokens[token] = value if _GENERIC_FAMILY_RE.search(value) else f"{value}, sans-serif"
         else:
             tokens[token] = _prose_font(value) or DEFAULT_TOKENS[token]
@@ -234,8 +236,17 @@ def _scheme_media_changes_background(sheet: str) -> bool:
     return False
 
 
+def _is_theme_block(element: re.Match) -> bool:
+    return element.group("open") is not None and _THEME_ID_RE.search(element.group("open")) is not None
+
+
+def without_theme_block(html: str) -> str:
+    """The page without its live `wra-theme` block and its HTML comments."""
+    return _STYLE_ELEMENT_RE.sub(lambda element: "" if _is_theme_block(element) or element.group(0).startswith("<!--") else element.group(0), html)
+
+
 def _declares_color_scheme(html: str) -> bool:
-    page = _THEME_STYLE_RE.sub("", html)
+    page = without_theme_block(html)
     css = [element.group("css") for element in _STYLE_ELEMENT_RE.finditer(page) if element.group("css") is not None]
     for sheet in (_CSS_OPAQUE_RE.sub(" ", sheet) for sheet in css):
         if _COLOR_SCHEME_RE.search(sheet):
@@ -325,7 +336,7 @@ def ensure_theme_skeleton(html: str, design_spec: DesignSpec) -> tuple[str, list
     author's own rules still win. An existing block is rewritten in place.
     """
     block = f'<style id="{THEME_STYLE_ID}" data-wra-repair="skeleton">\n{_skeleton_css(design_spec, _declares_color_scheme(html))}\n</style>'
-    existing = list(_THEME_STYLE_RE.finditer(html))
+    existing = [element for element in _STYLE_ELEMENT_RE.finditer(html) if _is_theme_block(element)]
     if existing:
         rebuilt = html
         for match in reversed(existing[1:]):
@@ -333,13 +344,14 @@ def ensure_theme_skeleton(html: str, design_spec: DesignSpec) -> tuple[str, list
         first = existing[0]
         rebuilt = rebuilt[:first.start()] + block + rebuilt[first.end():]
         return rebuilt, ([] if rebuilt == html else ["refreshed wra-theme tokens"])
-    close = _HEAD_CLOSE_RE.search(html)
+    markup = _STYLE_ELEMENT_RE.sub(lambda element: (element.group("open") or "").ljust(len(element.group(0))), html)
+    markup = _NOSCRIPT_RE.sub(lambda match: " " * len(match.group(0)), markup)
+    close = _HEAD_CLOSE_RE.search(markup)
     if close is not None:
-        head = _BLANKED_RE.sub(lambda match: " " * len(match.group(0)), html[:close.start()])
-        author = _AUTHOR_STYLE_RE.search(head)
+        author = _AUTHOR_STYLE_RE.search(markup[:close.start()])
         position = author.start() if author else close.start()
     else:
-        opening = _HEAD_OPEN_RE.search(html)
+        opening = _HEAD_OPEN_RE.search(markup)
         if opening is None:
             return html, []
         position = opening.end()

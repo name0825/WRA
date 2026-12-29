@@ -1,5 +1,6 @@
 import pytest
 
+from html.parser import HTMLParser
 from pathlib import Path
 
 from test_generator import FakeLLMClient, make_spec
@@ -288,3 +289,69 @@ def test_a_component_background_is_not_a_theme_toggle(css: str) -> None:
     page, _ = ensure_theme_skeleton(BARE.replace("h1{margin:0}", css), _spec(background="#000"))
 
     assert "color-scheme:dark;" in page
+
+
+class _LiveThemes(HTMLParser):
+    count = 0
+
+    def handle_starttag(self, tag, attrs):
+        self.count += tag == "style" and dict(attrs).get("id") == "wra-theme"
+
+    @classmethod
+    def of(cls, page: str) -> int:
+        parser = cls()
+        parser.feed(page)
+        return parser.count
+
+
+@pytest.mark.parametrize("head", [
+    '<style>/* injected by WRA as <style id="wra-theme" data-wra-repair="skeleton"> */ h1{margin:0}</style>',
+    '<!-- theme here: <style id="wra-theme"> --><style>h1{margin:0}</style>',
+    '<!-- theme here: <style id="wra-theme">:root{--color-bg:#abc}</style> --><style>h1{margin:0}</style>',
+    '<!-- the theme goes before </head> --><title>t</title>',
+    '<noscript><style>.r{opacity:1}</style></noscript><style>h1{margin:0}</style>',
+    '<script>const s = \'<style id="wra-theme"></style>\';</script><style>h1{margin:0}</style>',
+])
+def test_theme_text_inside_a_comment_does_not_swallow_the_block(head: str) -> None:
+    html = f"<html><head>{head}</head><body><h1>x</h1></body></html>"
+
+    page, repairs = ensure_theme_skeleton(html, make_spec())
+
+    assert repairs and _LiveThemes.of(page) == 1
+    start = page.index('<style id="wra-theme" data-wra-repair="skeleton">\n')
+    assert page.count("<noscript>", 0, start) == page.count("</noscript>", 0, start)
+    assert page[:start] + page[page.index("</style>\n", start) + len("</style>\n"):] == html
+    assert ensure_theme_skeleton(page, make_spec()) == (page, [])
+
+
+def test_a_live_block_is_replaced_in_place_when_a_comment_mentions_it_first() -> None:
+    before = '<html><head><!-- <style id="wra-theme"> --><title>t</title>'
+    after = "<style>h1{margin:0}</style></head><body></body></html>"
+
+    page, _ = ensure_theme_skeleton(f'{before}<style id="wra-theme">:root{{--color-bg:#abc}}</style>{after}', make_spec())
+
+    assert page.startswith(f'{before}<style id="wra-theme" data-wra-repair="skeleton">') and page.endswith(f"</style>{after}")
+    assert "#abc" not in page
+
+
+def test_an_authored_scheme_after_a_theme_comment_is_still_seen() -> None:
+    html = '<html><head><style>/* <style id="wra-theme"> */ :root{color-scheme:light}</style></head><body></body></html>'
+
+    page, _ = ensure_theme_skeleton(html, _spec(background="#102030"))
+
+    assert "color-scheme:dark" not in page
+
+
+@pytest.mark.parametrize("value,expected", [
+    ('"Noto Sans KR 400", sans-serif', '"Noto Sans KR", sans-serif'),
+    ("'Noto Sans KR 400'", "'Noto Sans KR', sans-serif"),
+    ('"Pretendard 600", "Noto Sans KR 400", sans-serif', '"Pretendard", "Noto Sans KR", sans-serif'),
+    ('"Inter 400 700", sans-serif', '"Inter", sans-serif'),
+    ("Noto Sans KR 400 700", '"Noto Sans KR", sans-serif'),
+    ('"Source Sans 3", sans-serif', '"Source Sans 3", sans-serif'),
+    ('"Source Sans 3 600", sans-serif', '"Source Sans 3", sans-serif'),
+])
+def test_a_weight_inside_a_family_name_is_dropped(value: str, expected: str) -> None:
+    spec = _spec()
+    spec.design.typography.body = value
+    assert resolved_tokens(spec)["--font-body"] == expected

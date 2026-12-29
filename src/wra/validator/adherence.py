@@ -3,7 +3,7 @@ from urllib.parse import unquote
 
 from wra.core.models import FrameworkConfig
 from wra.designer.schema import DesignSpec
-from wra.generator.theme_tokens import _PREFERS_SCHEME_RE, DEFAULT_TOKENS, _color_value, _spec_value, resolved_tokens
+from wra.generator.theme_tokens import _PREFERS_SCHEME_RE, DEFAULT_TOKENS, _color_value, _spec_value, resolved_tokens, without_theme_block
 from wra.validator.craft import _colors_in, _hue_and_saturation, _without_print_rules
 from wra.validator.syntax import _SCRIPT_BLOCK_RE, _STYLE_ATTR_RE, _STYLE_BLOCK_RE, _extract_css_text
 from wra.validator.tokens import extract_visible_text
@@ -15,7 +15,6 @@ ROLE_PREFIX = "design role not followed"
 
 _CLASS_ATTR_RE = re.compile(r'class\s*=\s*"([^"]*)"', re.IGNORECASE)
 _LINK_TAG_RE = re.compile(r"<link\b[^>]*>", re.IGNORECASE)
-_THEME_STYLE_RE = re.compile(r"<style\b[^>]*\bid\s*=\s*[\"']?wra-theme[\"']?[^>]*>.*?</style\s*>", re.IGNORECASE | re.DOTALL)
 _TOKEN_USE_RE = re.compile(r"var\(\s*--(?:color|font)-")
 _STYLE_ELEMENT_RE = re.compile(r"(<style\b[^>]*>)(.*?)</style\s*>", re.IGNORECASE | re.DOTALL)
 _CSS_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
@@ -46,7 +45,7 @@ def find_unapplied_design_tokens(html: str, design_spec: DesignSpec, frameworks:
     if not designed:
         return []
     if frameworks.find_css(design_spec.design.framework.css.name) is not None:
-        authored = _theme_text(_THEME_STYLE_RE.sub("", html))
+        authored = _theme_text(without_theme_block(html))
         if not (designed & set(_colors_in(authored)) or _TOKEN_USE_RE.search(authored)):
             return [
                 f"{FRAMEWORK_THEME_PREFIX}: none of the designed colours ({', '.join(sorted(designed))}) appear in the page's CSS, "
@@ -80,7 +79,7 @@ def _without_scheme_rules(css: str) -> str:
 
 
 def _author_rules(html: str) -> list[tuple[list[str], list[tuple[str, str]]]]:
-    css = "\n".join(body for tag, body in _STYLE_ELEMENT_RE.findall(_THEME_STYLE_RE.sub("", html)) if "data-wra-repair" not in tag.lower())
+    css = "\n".join(body for tag, body in _STYLE_ELEMENT_RE.findall(without_theme_block(html)) if "data-wra-repair" not in tag.lower())
     rules = []
     for selector, body in _CSS_RULE_RE.findall(_without_scheme_rules(_without_print_rules(_CSS_COMMENT_RE.sub(" ", css)))):
         declarations = [(name.strip().lower(), value.strip()) for name, separator, value in (part.partition(":") for part in body.split(";")) if separator]
@@ -91,11 +90,11 @@ def _author_rules(html: str) -> list[tuple[list[str], list[tuple[str, str]]]]:
 def token_usage(html: str, design_spec: DesignSpec) -> dict[str, dict]:
     """Per token: `var()` references, literal uses of its value, and whether it still reaches the page."""
     tokens = resolved_tokens(design_spec)
-    authored = _theme_text(_THEME_STYLE_RE.sub("", html))
+    authored = _theme_text(without_theme_block(html))
     rules = _author_rules(html)
     without_tokens = re.sub(r"(?<![\w-])--(?:color|font)-[\w-]+\s*:[^;}\"]*", " ", authored)
     literals = _colors_in(without_tokens)
-    haystack = _font_haystack(_THEME_STYLE_RE.sub("", html))
+    haystack = _font_haystack(without_theme_block(html))
     usage = {}
     for token, value in tokens.items():
         is_color = token.startswith("--color-")
