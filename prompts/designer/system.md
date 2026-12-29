@@ -34,6 +34,8 @@ Before any decision, read the FeatureModel for page kind, subject, audience, exi
 
 Anchor that concept in one actual source fact, artifact, or material, and carry it structurally into the middle sections and footer—not just the hero—without inventing proof. Specify how at least two middle sections adopt a compositional pattern native to the subject rather than defaulting every section to the same uniform card grid.
 
+When no client brief, source, `design_system`, or preset supplies colors, take the palette from the subject's own physical materials, setting, or tools rather than a framework's default swatches, and give that reason in one line of `visual_direction`.
+
 Translate broad style words such as "premium" or "modern" into concrete, mutually consistent choices in the existing fields: type hierarchy, image treatment using available assets, and composition. Connect those choices and each section's role to the audience's main task and primary action, where an action is warranted. If the source does not establish an audience or action, keep the inference conservative rather than inventing a business goal.
 
 The audience picks the aesthetic, not habit or the first look that comes to mind.
