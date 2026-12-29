@@ -925,3 +925,16 @@ def test_an_aria_mismatch_reaches_the_refiner_but_not_the_floor():
     wider = find_refinable_browser_defects(BrowserEvaluationResult(enabled=True, mobile_menu=menu.model_copy(update={"width": 320})))
     other = find_refinable_browser_defects(BrowserEvaluationResult(enabled=True, mobile_menu=menu.model_copy(update={"toggle": "button#other"})))
     assert defect_key(wider[0]) == defect_key(findings[0]) != defect_key(other[0])
+
+
+def test_an_invisible_and_an_unnamed_menu_button_are_separate_defects():
+    def keys(**fields):
+        menu = MobileMenuProbe(**{"toggle": "button#m", "width": 390, "opened": True, **fields})
+        return [defect_key(finding) for finding in find_menu_floor_defects(BrowserEvaluationResult(enabled=True, mobile_menu=menu))]
+
+    invisible, unnamed = keys(toggle_invisible=True), keys(toggle_unnamed=True)
+
+    assert len(invisible) == len(unnamed) == 1 and invisible != unnamed
+    assert keys(toggle_invisible=True, toggle_unnamed=True) == invisible + unnamed
+    assert keys(toggle_invisible=True, width=320) == invisible and keys(toggle_unnamed=True, width=320) == unnamed
+    assert keys(toggle_invisible=True, toggle="button#other") != invisible
