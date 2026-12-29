@@ -8,7 +8,7 @@ from collections import defaultdict
 from pathlib import Path
 
 from wra.core.models import FeatureModel
-from wra.validator.craft import _colors_in, _hue_and_saturation, find_craft_issues
+from wra.validator.craft import OBSERVATION_CRAFT_RULES, _colors_in, _hue_and_saturation, find_craft_issues, find_craft_observations
 
 _RUN_DATE_RE = re.compile(r"^run_(\d{8})_")
 _PALETTE_RULES = ("tailwind-violet", "purple-blue-gradient")
@@ -75,6 +75,7 @@ def main() -> int:
     parser.add_argument("--files-from", default=None)
     parser.add_argument("--out", default=None)
     parser.add_argument("--samples", type=int, default=10)
+    parser.add_argument("--include-observations", action="store_true")
     args = parser.parse_args()
 
     if args.files_from:
@@ -120,7 +121,8 @@ def main() -> int:
         for issue in find_craft_issues(html, features):
             if issue.rule in _PALETTE_RULES:
                 palette_counts[issue.rule][in_palette(issue.rule, issue.detail, palette)] += 1
-        for issue in find_craft_issues(html, features, user_palette=palette):
+        observations = find_craft_observations(html, features) if args.include_observations else []
+        for issue in find_craft_issues(html, features, user_palette=palette) + observations:
             hits[issue.rule] += 1
             pages_hit[issue.rule].add(page_id)
             category[issue.rule] = issue.category
@@ -144,9 +146,16 @@ def main() -> int:
         "",
         f"{'rule':<28}{'category':<12}{'hits':>8}{'pages':>8}{'%pages':>9}",
     ]
+    def row(rule: str, kind: str) -> str:
+        pct = 100 * len(pages_hit.get(rule, ())) / scanned if scanned else 0
+        return f"{rule:<28}{kind:<12}{hits.get(rule, 0):>8}{len(pages_hit.get(rule, ())):>8}{pct:>8.1f}%"
+
     for rule in sorted(hits, key=lambda r: -len(pages_hit[r])):
-        pct = 100 * len(pages_hit[rule]) / scanned if scanned else 0
-        lines.append(f"{rule:<28}{category[rule]:<12}{hits[rule]:>8}{len(pages_hit[rule]):>8}{pct:>8.1f}%")
+        if rule not in OBSERVATION_CRAFT_RULES:
+            lines.append(row(rule, category[rule]))
+    if args.include_observations:
+        lines += ["", "observations (log-only):"]
+        lines += [row(rule, "observe") for rule in sorted(OBSERVATION_CRAFT_RULES, key=lambda r: -len(pages_hit.get(r, ())))]
     lines.append("")
     lines.append("in_design_palette (hit counts before that exemption; design.json color_system of the same iteration):")
     for rule in _PALETTE_RULES:

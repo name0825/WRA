@@ -2,6 +2,7 @@ import colorsys
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from functools import lru_cache
 from html.parser import HTMLParser
 
 from wra.core.models import FeatureModel
@@ -388,17 +389,26 @@ def _colors_in(text: str) -> list[str]:
     return colors
 
 
+@lru_cache(maxsize=None)
+def _selector_needs(part: str) -> tuple[frozenset[str], tuple[frozenset[str], ...]] | None:
+    """What the matched element and its ancestors must carry, or None if `part` cannot apply."""
+    if "::" in part or _STATE_PSEUDO_RE.search(part):
+        return None
+    needed = [frozenset(token for token in compound if not token.startswith((":", "["))) for compound in _compounds(part)]
+    if not needed[-1]:
+        return None
+    if any(combinator in _SIBLING_NOISE_RE.sub("", part) for combinator in "+~"):
+        return needed[-1], ()
+    return needed[-1], tuple(compound for compound in needed[:-1] if compound)
+
+
 def _selector_matches(part: str, chain: list[set[str]]) -> bool:
     """Whether a selector can apply to the last element of `chain` (outermost first)."""
-    if "::" in part or _STATE_PSEUDO_RE.search(part):
+    needs = _selector_needs(part)
+    if needs is None or not needs[0] <= chain[-1]:
         return False
-    needed = [{token for token in compound if not token.startswith((":", "["))} for compound in _compounds(part)]
-    if not needed[-1] or not needed[-1] <= chain[-1]:
-        return False
-    if any(combinator in _SIBLING_NOISE_RE.sub("", part) for combinator in "+~"):
-        return True
     ancestors = iter(chain[:-1])
-    return all(any(compound <= ancestor for ancestor in ancestors) for compound in needed[:-1] if compound)
+    return all(any(compound <= ancestor for ancestor in ancestors) for compound in needs[1])
 
 
 def _img_is_sized_by_css(attr: dict[str, str | None], chain: list[set[str]], rules: list[tuple[str, str]]) -> bool:
@@ -480,11 +490,12 @@ def _selector_parts(selector: str) -> list[str]:
     return expanded
 
 
-def _compounds(part: str) -> list[set[str]]:
-    return [
-        set(_SIMPLE_SELECTOR_RE.findall(_STATE_PSEUDO_RE.sub("", compound))) - {"html", "body", ":root"}
+@lru_cache(maxsize=None)
+def _compounds(part: str) -> tuple[frozenset[str], ...]:
+    return tuple(
+        frozenset(_SIMPLE_SELECTOR_RE.findall(_STATE_PSEUDO_RE.sub("", compound))) - {"html", "body", ":root"}
         for compound in _COMBINATOR_RE.split(part.strip())
-    ]
+    )
 
 
 def _covers(focus: list[set[str]], within: bool, removed: list[set[str]]) -> bool:
@@ -720,3 +731,351 @@ def find_refinable_craft_defects(html: str, features: FeatureModel | None = None
         for issue in find_craft_issues(html, features)
         if issue.rule in REFINABLE_CRAFT_RULES
     ]
+
+
+OBSERVATION_CRAFT_RULES = (
+    "undeclared-css-var", "reduced-motion-missing", "non-composited-transition", "100vh-used", "extreme-z-index", "inline-alert",
+    "infinite-attention-motion", "eyebrow-overuse", "em-dash-generated", "nested-cards", "side-border-card",
+)
+_EYEBROW_LIMIT = 3
+_EXTREME_Z_INDEX = 9999
+_VAR_FALLBACK_RE = re.compile(r"(?i:var)\(\s*--[\w-]+\s*,(?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)")
+_VAR_USE_RE = re.compile(r"(?i:var)\(\s*(--[\w-]+)\s*\)")
+_CUSTOM_DECLARATION_RE = re.compile(r"(?:(?:^|[{;\s])|@property\s+)(--[\w-]+)\s*[:{]")
+_CUSTOM_LITERAL_RE = re.compile(r"--[\w-]+")
+_DYNAMIC_SET_PROPERTY_RE = re.compile(r"""setProperty\((?!\s*(?:(["'])[^"'\n]*\1|`[^`$]*`)\s*,)""")
+_SHEET_COMMENT_RE = re.compile(r"/\*.*?(?:\*/|\Z)", re.DOTALL)
+_IMPORT_RE = re.compile(r"""@import\s+(?:url\(\s*)?["']?([^"')\s;]+)""", re.IGNORECASE)
+_KNOWN_SHEET_RE = re.compile(r"""^(?:https?:)?//(?:fonts\.googleapis\.com|fonts\.gstatic\.com|fonts\.bunny\.net)/|pretendard|bootstrap|^tailwindcss""", re.IGNORECASE)
+_TAILWIND_DECLARATION_RE = re.compile(r"\[(--[\w-]+):")
+_TAILWIND_SHORTHAND_RE = re.compile(r"-(?:\((?:[\w-]+:)?(--[\w-]+)\)|\[(?:[\w-]+:)?(--[\w-]+)\])")
+_SCRIPT_NOISE_RE = re.compile(r"""//[^\n]*|/\*.*?(?:\*/|\Z)|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`""", re.DOTALL)
+_TAILWIND_VAR_RE = re.compile(
+    r"--(?:tw-|spacing$|font-(?:sans|serif|mono|weight-)|text-(?:xs|sm|base|lg|\d?xl)|radius-|shadow-|breakpoint-|container-|tracking-|leading-"
+    r"|ease-|animate-|blur-|drop-shadow-|inset-shadow-|aspect-|default-|perspective-"
+    r"|color-(?:(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-\d+|black$|white$))"
+)
+_MOVING_PROPS = frozenset({"all", "transform", "translate", "scale", "rotate", "width", "height", "max-height", "top", "left", "right", "bottom", "margin"})
+_LAYOUT_PROP_RE = re.compile(r"(?:min-|max-)?(?:width|height)|top|left|(?:margin|padding)(?:-[a-z-]+)?")
+_VH_RE = re.compile(r"(?<![\d.])100vh\b")
+_DYNAMIC_VH_RE = re.compile(r"\d(?:dvh|svh)\b")
+_ALERT_RE = re.compile(r"(?<![\w.$])(?<!function )(?:window\.)?alert\s*\(")
+_ATTENTION_RE = re.compile(r"pulse|float|shimmer|glow|bounce|blink|wiggle|breath|ping", re.IGNORECASE)
+_TAILWIND_ATTENTION_RE = re.compile(r"(?:[\w-]+:)*animate-(?:pulse|bounce|ping)")
+_EYEBROW_CLASS_RE = re.compile(r"(?<![a-z])(?:eyebrow|kicker|overline)(?![a-z])", re.IGNORECASE)
+_CARD_CLASS_RE = re.compile(r"(?:.*[-_])?card", re.IGNORECASE)
+_CARD_TAGS = frozenset({"div", "article", "section", "li", "a"})
+_BOXED_TAGS = frozenset({"div", "article"})
+_SIDE_BORDER_RE = re.compile(r"(?<![\d.])(?:[2-9]|\d{2,})px\b")
+
+
+@dataclass(eq=False)
+class _Node:
+    tag: str
+    attr: dict[str, str | None]
+    classes: list[str]
+    chain: list[set[str]]
+    parent: "_Node | None"
+    children: list["_Node"]
+    text: list[str]
+
+
+class _ObservationParser(HTMLParser):
+    """Collects elements, and authored CSS and scripts apart from the blocks WRA injects."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.nodes: list[_Node] = []
+        self.all_css: list[str] = []
+        self.authored_css: list[str] = []
+        self.all_scripts: list[str] = []
+        self.authored_scripts: list[str] = []
+        self.text_nodes: list[str] = []
+        self.tailwind_scripts = False
+        self._open: list[_Node] = []
+        self._raw: tuple[str, bool] | None = None
+
+    def _close_implied(self, name: str, boundaries: tuple[str, ...]) -> None:
+        for index in range(len(self._open) - 1, -1, -1):
+            if self._open[index].tag in boundaries:
+                return
+            if self._open[index].tag == name:
+                del self._open[index:]
+                return
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        attr = dict(attrs)
+        if tag in _CLOSES_P:
+            self._close_implied("p", ("button", "table", "td", "th"))
+        if tag == "li":
+            self._close_implied("li", ("ul", "ol", "menu"))
+        injected = "data-wra-repair" in attr or attr.get("id") == "wra-theme" or any(node.tag == "noscript" for node in self._open)
+        if tag == "style":
+            self._raw = (tag, not injected)
+            self.all_css.append("")
+            if not injected:
+                self.authored_css.append("")
+            return
+        if tag == "script":
+            self.tailwind_scripts = self.tailwind_scripts or "tailwindcss" in (attr.get("src") or "")
+            kind = (attr.get("type") or "").lower()
+            self._raw = (tag, not injected) if not kind or "javascript" in kind or kind == "module" else ("data", False)
+            return
+        parent = self._open[-1] if self._open else None
+        classes = (attr.get("class") or "").split()
+        tokens = {tag, *(f".{name}" for name in classes)} | ({f"#{attr['id']}"} if attr.get("id") else set())
+        node = _Node(tag, attr, classes, [*(parent.chain if parent else []), tokens], parent, [], [])
+        self.nodes.append(node)
+        if parent:
+            parent.children.append(node)
+        if tag not in _VOID_TAGS:
+            self._open.append(node)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in ("style", "script"):
+            self._raw = None
+            return
+        for index in range(len(self._open) - 1, -1, -1):
+            if self._open[index].tag == tag:
+                del self._open[index:]
+                return
+
+    def handle_data(self, data: str) -> None:
+        if self._raw:
+            kind, authored = self._raw
+            if kind == "style":
+                self.all_css[-1] += data
+                if authored:
+                    self.authored_css[-1] += data
+            elif kind == "script":
+                self.all_scripts.append(data)
+                if authored:
+                    self.authored_scripts.append(data)
+            return
+        self.text_nodes.append(data)
+        for node in self._open:
+            node.text.append(data)
+
+
+def _clean_sheet(css: str) -> str:
+    """Drop comments and close open blocks, as a browser does at the end of a sheet."""
+    css = _SHEET_COMMENT_RE.sub("", css)
+    return css + "}" * max(0, css.count("{") - css.count("}"))
+
+
+def _css_rules(sheets: list[str]) -> list[tuple[str, str]]:
+    return [rule for css in sheets for rule in _innermost_rules(_without_print_rules(_clean_sheet(css)))]
+
+
+def _selector_at(css: str, position: int) -> str:
+    stack: list[str] = []
+    start = 0
+    for match in re.finditer(r"[{};]", css[:position]):
+        if match[0] == "{":
+            stack.append(css[start:match.start()].strip())
+        elif match[0] == "}" and stack:
+            stack.pop()
+        start = match.end()
+    return stack[-1] if stack else "style attribute"
+
+
+def _undeclared_css_vars(parser: _ObservationParser) -> list[tuple[str, int, str]]:
+    """(name, uses, first selector) for each custom property used without a fallback and declared nowhere."""
+    hrefs = [
+        node.attr.get("href") or ""
+        for node in parser.nodes
+        if node.tag == "link" and "stylesheet" in (node.attr.get("rel") or "").lower()
+    ]
+    sheets = [_clean_sheet(css) for css in parser.all_css]
+    hrefs += [href for css in sheets for href in _IMPORT_RE.findall(css)]
+    handlers = [value for node in parser.nodes for name, value in node.attr.items() if name.startswith("on") and value]
+    scripts = parser.all_scripts + handlers
+    if any(not _KNOWN_SHEET_RE.search(href) for href in hrefs) or any(_DYNAMIC_SET_PROPERTY_RE.search(code) for code in scripts):
+        return []
+    tailwind = parser.tailwind_scripts or any("tailwindcss" in href for href in hrefs) or any("@theme" in css for css in sheets)
+    bootstrap = any("bootstrap" in href.lower() for href in hrefs)
+    inline = [node.attr["style"] for node in parser.nodes if node.attr.get("style")]
+    classes = [name for node in parser.nodes for name in node.classes] if tailwind else []
+
+    declared = {name for css in sheets + inline for name in _CUSTOM_DECLARATION_RE.findall(css)}
+    declared |= {name for code in scripts for name in _CUSTOM_LITERAL_RE.findall(code)}
+    declared |= {name for token in classes for name in _TAILWIND_DECLARATION_RE.findall(token)}
+
+    found: dict[str, list] = {}
+
+    def use(name: str, selector: str) -> None:
+        if name in declared or (tailwind and _TAILWIND_VAR_RE.match(name)) or (bootstrap and name.startswith("--bs-")):
+            return
+        found.setdefault(name, [0, selector])[0] += 1
+
+    for css in [_clean_sheet(sheet) for sheet in parser.authored_css] + inline + classes:
+        visible = _VAR_FALLBACK_RE.sub(lambda match: " " * len(match[0]), css)
+        for match in _VAR_USE_RE.finditer(visible):
+            use(match[1], _selector_at(css, match.start()))
+    for token in classes:
+        for groups in _TAILWIND_SHORTHAND_RE.findall(token):
+            use(groups[0] or groups[1], token)
+    return [(name, count, selector) for name, (count, selector) in found.items()]
+
+
+def _layers(value: str) -> list[list[str]]:
+    while _PARENS_RE.search(value):
+        value = _PARENS_RE.sub("", value)
+    return [layer.lower().split() for layer in value.split(",")]
+
+
+def _is_card(node: _Node, style: dict[str, str], tailwind: bool) -> bool:
+    if node.tag not in _CARD_TAGS:
+        return False
+    if any(_CARD_CLASS_RE.fullmatch(name) for name in node.classes):
+        return True
+    edge = any(prop in style and not _NONE_RE.match(style[prop]) and not style[prop].startswith("0") for prop in ("border", "box-shadow"))
+    if node.tag not in _BOXED_TAGS | {"section"}:
+        return False
+    if "border-radius" in style and edge and any(prop.startswith("padding") for prop in style):
+        return True
+    return (
+        tailwind
+        and any(re.fullmatch(r"rounded(?:-\w+)?", name) for name in node.classes)
+        and any(re.fullmatch(r"border(?:-2)?|shadow(?:-(?:sm|md|lg|xl|2xl))?", name) for name in node.classes)
+        and any(re.fullmatch(r"p-\d+", name) for name in node.classes)
+    )
+
+
+def _has_side_border(node: _Node, style: dict[str, str], tailwind: bool) -> bool:
+    if node.tag not in _BOXED_TAGS | {"li"} or any("timeline" in name for name in node.classes):
+        return False
+    for side, other in (("left", "right"), ("right", "left")):
+        value = style.get(f"border-{side}", "")
+        width = style.get(f"border-{side}-width", "")
+        if (_SIDE_BORDER_RE.search(value) and "transparent" not in value) or _SIDE_BORDER_RE.search(width):
+            boxed = "border-radius" in style or "box-shadow" in style or any(prop.startswith("background") for prop in style)
+            if boxed and any(prop.startswith("padding") for prop in style) and f"border-{other}" not in style:
+                return True
+    return (
+        tailwind
+        and any(re.fullmatch(r"border-[lr]-(?:2|4|8)", name) for name in node.classes)
+        and any(name.startswith(("rounded", "bg-", "shadow")) for name in node.classes)
+        and any(re.fullmatch(r"(?:p|px|py)-\d+", name) for name in node.classes)
+    )
+
+
+def find_craft_observations(html: str, features: FeatureModel | None = None) -> list[CraftIssue]:
+    """Log-only candidate rules; nothing here gates or feeds the refiner."""
+    parser = _ObservationParser()
+    parser.feed(html)
+    parser.close()
+    source_text = all_source_text(features) if features is not None else ""
+    tailwind = bool(_TAILWIND_RE.search(html))
+
+    issues: list[CraftIssue] = []
+    seen: set[tuple[str, str]] = set()
+    counts: dict[str, int] = {}
+
+    def add(rule: str, detail: str) -> None:
+        detail = _shorten(detail)
+        if (rule, detail) in seen or counts.get(rule, 0) >= _MAX_PER_RULE:
+            return
+        seen.add((rule, detail))
+        counts[rule] = counts.get(rule, 0) + 1
+        issues.append(CraftIssue(rule, "observe", detail))
+
+    inline = [node.attr["style"] for node in parser.nodes if node.attr.get("style")]
+    rules = _css_rules(parser.authored_css) + [("", style) for style in inline]
+
+    for name, _, _ in _undeclared_css_vars(parser):
+        add("undeclared-css-var", name)
+
+    moving: list[str] = []
+    for selector, body in rules:
+        declarations = _split_declarations(body)
+        props = dict(declarations)
+        for prop, value in declarations:
+            lowered = value.lower()
+            label = f"{selector or 'style attribute'} {{ {prop}: {value} }}"
+            if prop in ("animation", "animation-name") and not _NONE_RE.match(lowered):
+                moving.append(label)
+            if prop == "scroll-behavior" and lowered.startswith("smooth"):
+                moving.append(label)
+            if prop in ("transition", "transition-property"):
+                words = {word for layer in _layers(lowered) for word in layer}
+                if words & _MOVING_PROPS:
+                    moving.append(label)
+                if "skip" not in selector and any(_LAYOUT_PROP_RE.fullmatch(word) for word in words):
+                    add("non-composited-transition", label)
+            if _VH_RE.search(lowered) and not any(other == prop and _DYNAMIC_VH_RE.search(backup) for other, backup in declarations):
+                add("100vh-used", label)
+            if prop == "z-index" and (number := re.match(r"\d+", lowered)) and int(number[0]) >= _EXTREME_Z_INDEX:
+                add("extreme-z-index", label)
+            if prop == "animation":
+                for layer in _layers(lowered):
+                    if "cursor" not in selector and "infinite" in layer and any(_ATTENTION_RE.search(word) for word in layer):
+                        add("infinite-attention-motion", label)
+        if props.get("animation-iteration-count", "").startswith("infinite") and _ATTENTION_RE.search(props.get("animation-name", "")):
+            add("infinite-attention-motion", f"{selector} {{ animation-name: {props['animation-name']} }}")
+
+    if tailwind:
+        for node in parser.nodes:
+            for name in node.classes:
+                if _TAILWIND_ATTENTION_RE.fullmatch(name):
+                    moving.append(f"<{node.tag}> class {name}")
+                    add("infinite-attention-motion", f"<{node.tag}> class {name}")
+    if moving and "prefers-reduced-motion" not in html and "motion-reduce:" not in html and "motion-safe:" not in html:
+        add("reduced-motion-missing", moving[0])
+
+    handlers = [value for node in parser.nodes for name, value in node.attr.items() if name.startswith("on") and value]
+    blanked = [_SCRIPT_NOISE_RE.sub(lambda match: " " * len(match[0]), code) for code in parser.authored_scripts]
+    for code, visible in zip(parser.authored_scripts + handlers, blanked + handlers):
+        for match in _ALERT_RE.finditer(visible):
+            add("inline-alert", code[match.start():match.start() + 60])
+
+    source_words = " ".join(source_text.split())
+    for text in parser.text_nodes:
+        stripped = " ".join(text.split())
+        if "—" in stripped and stripped.strip("— ") and stripped not in source_words:
+            add("em-dash-generated", stripped)
+
+    matched: dict[_Node, dict[str, str]] = {}
+    by_token: dict[str, list[tuple[int, str]]] = {}
+    declarations_of: list[list[tuple[str, str]]] = []
+    for order, (selector, body) in enumerate(rules):
+        declarations_of.append(_split_declarations(body))
+        for part in _selector_parts(selector) if selector else []:
+            if part and (needs := _selector_needs(part)):
+                by_token.setdefault(min(needs[0]), []).append((order, part))
+    for node in parser.nodes:
+        style: dict[str, str] = {}
+        candidates = [entry for token in node.chain[-1] for entry in by_token.get(token, ())]
+        for order in sorted({order for order, part in candidates if _selector_matches(part, node.chain)}):
+            style.update((prop, value.lower()) for prop, value in declarations_of[order])
+        style.update((prop, value.lower()) for prop, value in _split_declarations(node.attr.get("style") or ""))
+        matched[node] = style
+
+    eyebrows: list[str] = []
+    for node in parser.nodes:
+        for previous, heading in zip(node.children, node.children[1:]):
+            text = " ".join("".join(previous.text).split())
+            if heading.tag not in _HEADING_TAGS or previous.tag in _HEADING_TAGS or not 0 < len(text) <= 40:
+                continue
+            if (
+                any(_EYEBROW_CLASS_RE.search(name) for name in previous.classes)
+                or matched[previous].get("text-transform", "").startswith("uppercase")
+                or (tailwind and "uppercase" in previous.classes)
+            ):
+                eyebrows.append(text)
+    if len(eyebrows) >= _EYEBROW_LIMIT:
+        add("eyebrow-overuse", f"{len(eyebrows)} eyebrow labels: {', '.join(eyebrows)}")
+
+    cards = {node for node in parser.nodes if _is_card(node, matched[node], tailwind)}
+    for node in parser.nodes:
+        name = f"<{node.tag} class=\"{' '.join(node.classes)}\">"
+        if node in cards:
+            ancestor = node.parent
+            while ancestor and ancestor not in cards:
+                ancestor = ancestor.parent
+            if ancestor:
+                add("nested-cards", f"{name} inside <{ancestor.tag} class=\"{' '.join(ancestor.classes)}\">")
+        if _has_side_border(node, matched[node], tailwind):
+            add("side-border-card", name)
+
+    return issues

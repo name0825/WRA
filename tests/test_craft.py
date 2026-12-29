@@ -5,7 +5,7 @@ import pytest
 
 from wra.core.models import Content, FeatureModel, SourceAssets, StyleDigest
 from wra.designer.schema import ColorSystem, Design, DesignSpec
-from wra.validator.craft import find_craft_issues, find_heading_level_skips, find_refinable_craft_defects
+from wra.validator.craft import OBSERVATION_CRAFT_RULES, find_craft_issues, find_craft_observations, find_heading_level_skips, find_refinable_craft_defects
 
 
 def _rules(html: str, features: FeatureModel | None = None) -> set[str]:
@@ -345,3 +345,79 @@ def test_replay_reports_design_colours_counted_before_the_exemption(tmp_path, mo
     out = capsys.readouterr().out
     assert "tailwind-violet: yes=1 no=0" in out
     assert not any(line.startswith("tailwind-violet ") for line in out.splitlines())
+
+
+def _observed(html: str, features: FeatureModel | None = None) -> set[str]:
+    return {issue.rule for issue in find_craft_observations(html, features)}
+
+
+_CARD_CSS = ".box { border: 1px solid #ccc; border-radius: 8px; padding: 1rem; }"
+_TAILWIND = '<script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>'
+_OBSERVATIONS = [
+    ("undeclared-css-var", _style("a { color: var(--nope); }"), _style(
+        "@property --p { syntax: '<color>'; } @theme { --t: red; } a { color: var(--p); b: var(--t); c: var(--x, var(--y)); d: var(--js); e: var(--i); f: var(--injected); }",
+        '<p style="--i: 1">x</p><script>el.style.setProperty("--js", 1)</script><style data-wra-repair="theme">:root { --injected: 1; }</style>')),
+    ("reduced-motion-missing", _style("a { transition: transform .2s; }"), _style("a { transition: transform .2s; } @media (prefers-reduced-motion: reduce) { a { transition: none; } }")),
+    ("non-composited-transition", _style("a { transition: width .2s ease, color .2s; }"), _style("a { transition: transform .2s, border-width .2s; }")),
+    ("100vh-used", _style("a { min-height: 100vh; }"), _style("a { min-height: 100vh; min-height: 100dvh; }")),
+    ("extreme-z-index", _style("a { z-index: 9999; }"), '<style data-wra-repair="chrome">a { z-index: 99999; }</style><style>b { z-index: 100; }</style>'),
+    ("inline-alert", '<button onclick="alert(1)">x</button>', "<script>modal.alert(1); showAlert(2)</script>"),
+    ("infinite-attention-motion", _style(".d { animation: pulse 2s infinite; }"), _style(".d { animation: spin 1s infinite; } .e { animation: pulse 1s 2; }")),
+    ("eyebrow-overuse", '<section><span class="eyebrow">A</span><h2>x</h2></section>' * 3, '<section><span class="eyebrow">A</span><h2>x</h2></section>' * 2),
+    ("em-dash-generated", "<p>Fast — and small</p>", "<p>Fast - and small</p><td>—</td>"),
+    ("nested-cards", _style(_CARD_CSS, '<div class="box"><div class="box">x</div></div>'), _style(_CARD_CSS, '<div class="box"><button class="box">x</button></div><div class="card"><div class="card-body">y</div></div>')),
+    ("side-border-card", _style(".q { border-left: 4px solid red; background: #eee; padding: 1rem; }", '<div class="q">x</div>'), _style(".q { border-left: 2px solid red; padding-left: 1rem; }", '<div class="q">x</div>')),
+]
+
+
+@pytest.mark.parametrize("rule, positive, negative", _OBSERVATIONS, ids=[case[0] for case in _OBSERVATIONS])
+def test_observation_rules(rule: str, positive: str, negative: str) -> None:
+    assert rule in _observed(positive)
+    assert rule not in _observed(negative)
+
+
+def test_observations_honour_source_text_and_frameworks() -> None:
+    assert "em-dash-generated" not in _observed("<p>Fast — and small</p>", _features(paragraphs=["Fast — and small"]))
+    assert "undeclared-css-var" not in _observed(_TAILWIND + _style("a { color: var(--color-slate-500); }"))
+    assert "undeclared-css-var" in _observed(_TAILWIND + '<a class="text-[var(--nope)]">x</a>')
+
+
+def test_observations_do_not_reach_issues_or_refinable_defects() -> None:
+    page = "".join(positive for _, positive, _ in _OBSERVATIONS)
+    assert [case[0] for case in _OBSERVATIONS] == list(OBSERVATION_CRAFT_RULES)
+    assert _observed(page) == set(OBSERVATION_CRAFT_RULES)
+    assert not _rules(page) & set(OBSERVATION_CRAFT_RULES)
+    assert not any(rule in defect for defect in find_refinable_craft_defects(page) for rule in OBSERVATION_CRAFT_RULES)
+    assert find_refinable_craft_defects(_OBSERVATIONS[0][1]) == []
+
+
+def _undeclared(html: str) -> set[str]:
+    return {issue.detail for issue in find_craft_observations(html) if issue.rule == "undeclared-css-var"}
+
+
+@pytest.mark.parametrize("html, expected", [
+    (_style(":root{--x:red; @media(min-width:1px){--y:1}} a{color:var(--x)}"), set()),
+    (_style(".c{--x:red; &:hover{color:red}} .d{color:var(--x)}"), set()),
+    (_style(".c{color:var(--nope); &:hover{color:red}}"), {"--nope"}),
+    ("<style>a { color: red; /* </style><style>:root{--x:red} a{color:var(--x); b: VAR(--z)}</style>", {"--z"}),
+    ("<style>:root{--x:1px} a{</style><style>b{width:var(--y)}</style>", {"--y"}),
+    (_style("a{width:var(--Ab)} :root{--ab:1}"), {"--Ab"}),
+    (_style("a{width:var(--a); height:var(--b)}", "<script>setVar('--a', 1)</script><p onclick=\"go('--b')\">x</p>"), set()),
+    (_style("a{width:var(--a)}", "<script>el.style.setProperty(name, 1)</script>"), set()),
+    (_style("a{width:var(--a)}", "<script>el.style.setProperty(`--${k}`, 1)</script>"), set()),
+    (_style("a{width:var(--a)}", "<script>el.style.setProperty( '--b', v)</script>"), {"--a"}),
+    ('<link rel="stylesheet" href="theme.css">' + _style("a{width:var(--a)}"), set()),
+    (_style("@import url('https://x.test/t.css'); a{width:var(--a)}"), set()),
+    ('<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=A">' + _style("a{width:var(--a)}"), {"--a"}),
+    ("<link rel=stylesheet href=/v/bootstrap.rtl.min.css>" + _style("a{width:var(--bs-gap); height:var(--a)}"), {"--a"}),
+    (_TAILWIND + '<p class="[--x:1px] w-[var(--x)] h-[var(--my_h)]" style="--my_h: 1px">x</p>', set()),
+    (_TAILWIND + '<p class="w-(--w) bg-[--c]">x</p>', {"--w", "--c"}),
+])
+def test_undeclared_css_var_cases(html: str, expected: set[str]) -> None:
+    assert _undeclared(html) == expected
+
+
+def test_em_dash_source_whitespace_and_alert_in_strings() -> None:
+    assert "em-dash-generated" not in _observed("<p>Fast — and small</p>", _features(paragraphs=["Fast —\n   and small"]))
+    assert "inline-alert" not in _observed("<script>// alert(1)\n/* alert(2) */ var s = 'alert(3)', t = `alert(4)`;</script>")
+    assert "inline-alert" in _observed("<script>var s = 'x'; alert(s)</script>")
