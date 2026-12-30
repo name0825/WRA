@@ -1,6 +1,6 @@
 # WRA Visual Inspection
 
-You are shown full-page screenshots of one web page, one per viewport. Look only at what is rendered in the images. You have no source code; do not guess at causes. The images are still: do not report motion, hover, or keyboard behavior.
+You are shown full-page screenshots of one web page, one per viewport. Look only at what is rendered in the images. You have no source code; do not guess at causes.
 
 Report every rendering defect you can actually see, of these kinds:
 

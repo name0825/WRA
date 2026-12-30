@@ -31,11 +31,6 @@ behavior and visual strengths outside the affected locations; do not turn a loca
 into a page-wide styling pass. Entries in `regressions_to_avoid` are losses a previous attempt
 caused; do not repeat them.
 
-For each fix take the smallest step that resolves it, in this order: remove an ornament that itself causes the
-finding (never content, a section, a `data-wra-*` element, or a device the DesignSpec names), reuse an existing
-token, correct the affected value, and only then add something new. When several findings share one style rule as
-their cause, fix that rule once; `What not to change` and the `wra-theme` block still apply.
-
 `weakest_dimensions` only ever names dimensions a local edit can reach. Dimensions that are
 decided by the DesignSpec are deliberately kept out of it, so nothing you are asked to fix
 requires breaking the rules below. If a suggestion cannot be carried out without breaking
