@@ -24,6 +24,10 @@ _IDENTIFIER_KEYS = frozenset(
 )
 _URL_KEYS = frozenset({"url", "github", "href", "link"})
 _ANCHOR_KEYS = ("title", "name", "label", "text", "value")
+_UNLABELLED_KEYS = _PROSE_KEYS | frozenset(_ANCHOR_KEYS) | {"paper", "project", "publication", "thesis", "award", "book", "talk", "이름", "제목", "논문", "프로젝트", "프로젝트명", "발표", "수상", "저서", "책"}
+_SCHEMA_KEY_RE = re.compile(r"[a-z0-9_-]+")
+_LABELLED_VALUE_RE = re.compile(r"\s*([^:：]*)[:：](.*)", re.DOTALL)
+_ENTRY_TAGS = frozenset({"li", "dd", "dt", "td", "th"})
 _CONTAINERS = frozenset({"li", "article", "tr", "div", "section", "dl", "dd", "dt", "p"})
 _SELF_SUFFICIENT = frozenset({"li", "tr", "article", "dd", "dt"})
 _HEADINGS = frozenset({"h1", "h2", "h3", "h4", "h5", "h6"})
@@ -167,7 +171,9 @@ class _Doc:
             if RECORD_ATTR in node.attrs:
                 continue
             if FIELD_ATTR in node.attrs:
-                fields.setdefault(node.attrs[FIELD_ATTR], node)
+                key = node.attrs[FIELD_ATTR]
+                if fields.setdefault(key, node) is not node and _reads_as_label(self, fields[key], key) and not _reads_as_label(self, node, key):
+                    fields[key] = node
             pending[0:0] = node.children
         return fields
 
@@ -241,13 +247,67 @@ def _missing(key: str, value: str | list[str], freedom: ContentFreedom, view: _V
     ]
 
 
-def _field_markup(key: str, items: list[str], is_list: bool, style: _Node | None, record_tag: str) -> str:
+def _key_name(text: str) -> str:
+    return _squash(text).rstrip(":")
+
+
+def _has_anchor(node: _Node) -> bool:
+    return any(other.tag == "a" for other in [node, *node.descendants()])
+
+
+def _reads_as_label(doc: _Doc, node: _Node, key: str) -> bool:
+    return _key_name(extract_visible_text(doc.inner(node))) == _key_name(key) and not _has_anchor(node)
+
+
+def _is_label(doc: _Doc, node: _Node, key: str, value: str | list[str]) -> bool:
+    """Whether the tagged element only names its field, so its text is not the value to overwrite."""
+    name = _key_name(key)
+    if node.tag in _VOID or _key_name(extract_visible_text(doc.inner(node))) != name:
+        return False
+    return all(_key_name(item) != name and not (_is_url(item) and _has_anchor(node)) for item in _items(value))
+
+
+def _is_label_key(key: str) -> bool:
+    """Whether the key is wording the brief author chose for readers rather than a schema name."""
+    return _squash(key) not in _UNLABELLED_KEYS and not _SCHEMA_KEY_RE.fullmatch(key)
+
+
+def _table_headers(node: _Node, doc: _Doc) -> set[str]:
+    table = next((other for other in [node, *node.ancestors()] if other.tag == "table"), None)
+    return set() if table is None else {_key_name(_text(doc, other)) for other in table.descendants() if other.tag == "th"}
+
+
+def _shown_labels(doc: _Doc, node: _Node, keys: list[str]) -> set[str]:
+    area = node.parent if node.tag in ("td", "th") else node
+    texts = [_direct_text(doc, other) for other in [area, *area.descendants()]]
+    names = {_key_name(text) for text in texts} | {_key_name(match.group(1)) for match in map(_LABELLED_VALUE_RE.match, texts) if match}
+    return {_key_name(key) for key in keys} & (names | _table_headers(area, doc))
+
+
+def _label_prefix(key: str, items: list[str], is_list: bool, shown: set[str]) -> str:
+    if not _is_label_key(key) or _key_name(key) in shown or (not is_list and _is_url(items[0])):
+        return ""
+    return f"{escape(key)}: "
+
+
+def _field_markup(key: str, items: list[str], is_list: bool, style: _Node | None, record_tag: str, shown: set[str] = frozenset()) -> str:
+    labelled = _is_label_key(key)
+    prefix = _label_prefix(key, items, is_list, shown)
+    if labelled:
+        wrapper = style.tag if style is not None and style.tag in _ENTRY_TAGS else "td" if record_tag == "tr" else None
+        if wrapper is not None and (prefix or record_tag == "tr" and wrapper != "td"):
+            attrs = _attrs(style) if style is not None and style.tag == wrapper else ""
+            return f"<{wrapper}{attrs}>{prefix}{_value_markup(key, items, is_list, None, 'li')}</{wrapper}>"
+    return prefix + _value_markup(key, items, is_list, style, record_tag)
+
+
+def _value_markup(key: str, items: list[str], is_list: bool, style: _Node | None, record_tag: str) -> str:
     label = f' {FIELD_ATTR}="{escape(key, quote=True)}"'
     if not is_list:
         value = items[0]
         if _is_url(value):
             attrs = _attrs(style) if style is not None and style.tag == "a" else ""
-            return f'<a{attrs}{label} href="{escape(value, quote=True)}">{escape(value)}</a>'
+            return f'<a{attrs}{label} href="{escape(value, quote=True)}">{escape(key if _is_label_key(key) else value)}</a>'
         style = None if style is not None and style.tag == "a" else style
         tag = style.tag if style is not None else "td" if record_tag == "tr" else "p" if _squash(key) in _PROSE_KEYS else "span"
         attrs = _attrs(style) if style is not None else ""
@@ -260,9 +320,9 @@ def _field_markup(key: str, items: list[str], is_list: bool, style: _Node | None
     return f"<{outer}{_attrs(style) if style is not None else ''}{label}>{entries}</{outer}>"
 
 
-def _item_markup(item: str) -> str:
+def _item_markup(item: str, text: str | None = None) -> str:
     if _is_url(item):
-        return f'<a href="{escape(item, quote=True)}">{escape(item)}</a>'
+        return f'<a href="{escape(item, quote=True)}">{escape(text or item)}</a>'
     return escape(item)
 
 
@@ -273,12 +333,12 @@ def _list_entries(items: list[str], list_node: _Node) -> str:
     return "".join(f"<{tag}{attrs}>{_item_markup(item)}</{tag}>" for item in items)
 
 
-def _record_markup(record: BriefRecord, styles: dict[str, _Node], wrapper: str, attrs: str) -> str:
+def _record_markup(record: BriefRecord, styles: dict[str, _Node], wrapper: str, attrs: str, shown: set[str] = frozenset()) -> str:
     parts = []
     for key, value in record.fields.items():
         items = [item for item in _items(value) if _is_fact(key, item)]
         if items:
-            parts.append(_field_markup(key, items, isinstance(value, list), styles.get(key), wrapper))
+            parts.append(_field_markup(key, items, isinstance(value, list), styles.get(key), wrapper, shown))
     return f'<{wrapper}{attrs} {RECORD_ATTR}="{escape(record.id, quote=True)}">{"".join(parts)}</{wrapper}>'
 
 
@@ -346,15 +406,21 @@ def _anchor_edit(doc: _Doc, element: _Node, value: str, is_field: bool) -> tuple
     return True, (node.start, node.open_end, tag[: 1 + len(node.tag)] + " " + href + tag[1 + len(node.tag):])
 
 
-def _overwrite(doc: _Doc, element: _Node, value: str) -> tuple[int, int, str] | None:
+def _overwrite(doc: _Doc, element: _Node, key: str, value: str) -> tuple[int, int, str] | None:
     if element.tag in _VOID:
         return None
     if _is_url(value):
         handled, edit = _anchor_edit(doc, element, value, True)
         if handled:
             return edit
-    if element.children or _squash(extract_visible_text(doc.inner(element))) == _squash(value):
+    text = extract_visible_text(doc.inner(element))
+    if element.children or _squash(text) == _squash(value):
         return None
+    labelled = _LABELLED_VALUE_RE.match(text)
+    if labelled and _squash(labelled.group(1)) == _squash(key):
+        if _squash(labelled.group(2)) == _squash(value):
+            return None
+        return element.open_end, element.close_start, f"{escape(labelled.group(1).strip())}: {escape(value)}"
     return element.open_end, element.close_start, escape(value)
 
 
@@ -688,7 +754,7 @@ def _inject(doc: _Doc, section: RecordSection, record: BriefRecord, freedom: Con
     siblings = [node for other in section.records if other.id != record.id for node in tagged.get(other.id, [])[:1]]
     if siblings:
         sibling = max(siblings, key=lambda node: node.end)
-        markup = _record_markup(record, styles, sibling.tag, _attrs(sibling))
+        markup = _record_markup(record, styles, sibling.tag, _attrs(sibling), _table_headers(sibling, doc))
         edit = (sibling.end, sibling.end, markup)
         repairs.append(f"fallback: injected record {record.id}")
         return _apply(doc.html, [edit])
@@ -762,9 +828,9 @@ def _row_widths(table: _Node) -> dict[int, int]:
     return widths
 
 
-def _beside_cell(doc: _Doc, cell: _Node, tail: list[tuple[str, list[str], bool]], ids: set[str]) -> tuple[int, int, str]:
+def _beside_cell(doc: _Doc, cell: _Node, tail: list[tuple[str, list[str], bool]], ids: set[str], shown: set[str]) -> tuple[int, int, str]:
     """Where the fields missing beside a tagged cell go without changing the table's column count."""
-    body = "<br>".join(_field_markup(key, items, is_list, None, "td") for key, items, is_list in tail)
+    body = "<br>".join(_field_markup(key, items, is_list, None, "td", shown) for key, items, is_list in tail)
     cells = [child for child in cell.parent.children if child.tag in ("td", "th")]
     others = [other for other in cells if other is not cell and not any(inner.attrs.get(RECORD_ATTR) in ids for inner in [other, *other.descendants()])]
     free = [other for other in others if FIELD_ATTR not in other.attrs]
@@ -777,16 +843,22 @@ def _beside_cell(doc: _Doc, cell: _Node, tail: list[tuple[str, list[str], bool]]
     return host.close_start, host.close_start, ("<br>" if _text(doc, host) else "") + body
 
 
-def _beside_field(doc: _Doc, node: _Node, tail: list[tuple[str, list[str], bool]], styles: dict[str, _Node], ids: set[str]) -> tuple[int, int, str]:
+def _beside_field(doc: _Doc, node: _Node, tail: list[tuple[str, list[str], bool]], styles: dict[str, _Node], ids: set[str], shown: set[str]) -> tuple[int, int, str]:
     """Where the fields missing from an element that is itself one field go, so none joins its text."""
     if node.tag in ("td", "th") and node.parent is not None and node.parent.tag == "tr":
-        return _beside_cell(doc, node, tail, ids)
+        return _beside_cell(doc, node, tail, ids, shown)
     if node.tag in ("li", "dd", "dt"):
         tag = "li" if node.tag == "li" else "dd"
         attrs = _attrs(node) if tag == node.tag else ""
-        markup = "".join(f'<{tag}{attrs} {FIELD_ATTR}="{escape(key, quote=True)}">{", ".join(_item_markup(item) for item in items)}</{tag}>' for key, items, _ in tail)
-        return node.end, node.end, markup
-    markup = "".join(_field_markup(key, items, is_list, styles.get(key), node.tag) for key, items, is_list in tail)
+        entries = []
+        for key, items, is_list in tail:
+            field = f' {FIELD_ATTR}="{escape(key, quote=True)}"'
+            text = key if _is_label_key(key) and not is_list else None
+            value = ", ".join(_item_markup(item, text) for item in items)
+            prefix = _label_prefix(key, items, is_list, shown)
+            entries.append(f"<{tag}{attrs}>{prefix}<span{field}>{value}</span></{tag}>" if prefix else f"<{tag}{attrs}{field}>{value}</{tag}>")
+        return node.end, node.end, "".join(entries)
+    markup = "".join(_field_markup(key, items, is_list, styles.get(key), node.tag, shown) for key, items, is_list in tail)
     if node.tag == "tr":
         return node.close_start, node.close_start, markup
     return node.end, node.end, (" " if node.tag in _INLINE else "") + markup
@@ -806,16 +878,17 @@ def _sync_record(html: str, section: RecordSection, record: BriefRecord, freedom
             return _inject(doc, section, record, freedom, repairs, ids, headings, keys, lists)
     fields = doc.fields_of(node)
     row = _field_row(node, fields) if by_section and located is not None else node
+    labels = {key for key, value in record.fields.items() if key in fields and _is_label(doc, fields[key], key, value)}
     overwrites = {
-        key: _overwrite(doc, fields[key], value)
+        key: _overwrite(doc, fields[key], key, value)
         for key, value in record.fields.items()
-        if key in fields and isinstance(value, str) and _is_fact(key, value) and not _is_prose(key, value, freedom, "date" in record.fields)
+        if key in fields and key not in labels and isinstance(value, str) and _is_fact(key, value) and not _is_prose(key, value, freedom, "date" in record.fields)
     }
     claimed = {edit[:2] for edit in overwrites.values() if edit is not None}
     loose: dict[str, tuple[int, int, str]] = {}
     shown = _shown_around(doc, section, record, node, freedom, ids, headings) if FIELD_ATTR in node.attrs else set()
     for key, value in record.fields.items():
-        if key in fields or key in shown or not isinstance(value, str) or not _is_url(value) or not _is_fact(key, value):
+        if (key in fields and key not in labels) or key in shown or not isinstance(value, str) or not _is_url(value) or not _is_fact(key, value):
             continue
         _, edit = _anchor_edit(doc, node, value, False)
         if edit is not None and edit[:2] not in claimed:
@@ -855,7 +928,13 @@ def _sync_record(html: str, section: RecordSection, record: BriefRecord, freedom
             edits.extend(completed[1])
             notes.append(f"{prefix}: completed {record.id}.{key}")
             continue
-        if element is not None and is_list and (element.children or element.tag in ("ul", "ol")):
+        if key in labels:
+            entries = [(key, [item], False) for item in missing]
+            if is_list and element.tag not in _ENTRY_TAGS:
+                inline = element.tag in _INLINE or element.parent.tag == "p"
+                entries = [(key, [", ".join(missing)], False)] if inline and not any(map(_is_url, missing)) else [(key, missing, True)]
+            edits.append(_beside_field(doc, element, entries, {}, ids - {record.id}, {_key_name(key)}))
+        elif element is not None and is_list and (element.children or element.tag in ("ul", "ol")):
             edits.append((element.close_start, element.close_start, _list_entries(missing, element)))
         elif element is not None and is_list:
             anchor = element.parent if element.parent is not node and element.parent.tag == "li" else element
@@ -868,10 +947,11 @@ def _sync_record(html: str, section: RecordSection, record: BriefRecord, freedom
             tail.append((key, missing if is_list else [missing[0]], is_list))
         notes.append(f"{prefix}: appended {record.id}.{key}")
     if tail:
+        named = _shown_labels(doc, row, [key for key, _, _ in tail])
         if FIELD_ATTR in row.attrs:
-            edits.append(_beside_field(doc, row, tail, styles, ids - {record.id}))
+            edits.append(_beside_field(doc, row, tail, styles, ids - {record.id}, named))
         else:
-            edits.append((row.close_start, row.close_start, "".join(_field_markup(key, items, is_list, styles.get(key), row.tag) for key, items, is_list in tail)))
+            edits.append((row.close_start, row.close_start, "".join(_field_markup(key, items, is_list, styles.get(key), row.tag, named) for key, items, is_list in tail)))
     if not edits:
         return html
     if located is None:

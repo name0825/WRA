@@ -18,6 +18,7 @@ from wra.generator.record_sync import sync_brief_records
 from wra.refiner.refiner import HTMLRefiner
 from wra.validator.brief_facts import find_dropped_brief_facts
 from wra.validator.html import HTMLValidationResult
+from wra.validator.link_targets import find_dead_links, find_mislabeled_links
 from wra.validator.tokens import extract_visible_text
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -1017,3 +1018,102 @@ def test_a_date_described_under_a_tagged_term_is_not_repeated(tag: str, first: s
     page = _page(f"<dl>{''.join(entries)}</dl>")
 
     assert sync_brief_records(page, records, "high") == (page, [])
+
+
+def _quote(value: str = "24시간 이내", key: str = "평균 견적 회신") -> list[RecordSection]:
+    return [RecordSection(id="section1", heading="안내", records=[BriefRecord(id="section1.2", fields={key: value})])]
+
+
+@pytest.mark.parametrize("label", ["평균 견적 회신", "평균견적 회신:"])
+def test_a_tagged_label_is_not_overwritten_by_its_value(label: str) -> None:
+    page = _page(f'<dl><div data-wra-record="section1.2"><dt data-wra-field="평균 견적 회신">{label}</dt><dd>24시간 이내</dd></div></dl>')
+
+    assert sync_brief_records(page, _quote(), "high") == (page, [])
+
+
+def test_the_tagged_value_beside_a_tagged_label_is_the_field() -> None:
+    body = '<dl data-wra-record="section1.2"><dt data-wra-field="평균 견적 회신">평균 견적 회신</dt><dd data-wra-field="평균 견적 회신">{}</dd></dl>'
+
+    assert _resynced(_page(body.format("48시간")), _quote()) == _page(body.format("24시간 이내"))
+
+
+@pytest.mark.parametrize(
+    "body, expected",
+    [
+        ("<dl data-wra-record=\"section1.2\">{label:dt}<dd>x</dd></dl>", '{label:dt}<dd data-wra-field="평균 견적 회신">24시간 이내</dd><dd>x</dd>'),
+        ("<ul data-wra-record=\"section1.2\">{label:li}</ul>", '{label:li}<li data-wra-field="평균 견적 회신">24시간 이내</li></ul>'),
+        ("<p data-wra-record=\"section1.2\">{label:b}</p>", '{label:b} <span data-wra-field="평균 견적 회신">24시간 이내</span></p>'),
+        ("<table><tr data-wra-record=\"section1.2\">{label:th}<td>x</td></tr></table>", '{label:th}<td>x<br><span data-wra-field="평균 견적 회신">24시간 이내</span></td></tr>'),
+    ],
+)
+def test_a_value_missing_beside_a_label_is_added_and_the_label_stays(body: str, expected: str) -> None:
+    for tag in ("dt", "li", "b", "th"):
+        label = f'<{tag} data-wra-field="평균 견적 회신">평균 견적 회신</{tag}>'
+        body, expected = body.replace(f"{{label:{tag}}}", label), expected.replace(f"{{label:{tag}}}", label)
+
+    assert expected in _resynced(_page(body), _quote())
+
+
+def test_a_tagged_label_and_value_text_is_kept_or_repaired_with_its_label() -> None:
+    body = '<ul><li data-wra-record="section1.2"><span data-wra-field="평균 견적 회신">평균 견적 회신: {}</span></li></ul>'
+    right = _page(body.format("24시간 이내"))
+
+    assert sync_brief_records(right, _quote(), "high") == (right, [])
+    assert _resynced(_page(body.format("48시간")), _quote()) == right
+
+
+@pytest.mark.parametrize(
+    "body, expected",
+    [
+        ("<section><h2>안내</h2></section>", '<li data-wra-record="section1.2">공급 초점: <span data-wra-field="공급 초점">MRO 자재 공급</span></li>'),
+        ('<ul><li data-wra-record="section1.2">x</li></ul>', 'x공급 초점: <span data-wra-field="공급 초점">MRO 자재 공급</span></li>'),
+        ('<ul><li data-wra-record="section1.2"><b>공급 초점</b></li></ul>', '<b>공급 초점</b><span data-wra-field="공급 초점">MRO 자재 공급</span></li>'),
+        ('<table><tr><th>공급 초점</th></tr><tr data-wra-record="section1.2"></tr></table>', '<tr data-wra-record="section1.2"><td data-wra-field="공급 초점">MRO 자재 공급</td></tr>'),
+        ('<table><tr data-wra-record="section1.2"></tr></table>', '<tr data-wra-record="section1.2"><td>공급 초점: <span data-wra-field="공급 초점">MRO 자재 공급</span></td></tr>'),
+    ],
+)
+def test_an_injected_field_with_an_author_label_shows_the_label_once(body: str, expected: str) -> None:
+    assert expected in _resynced(_page(body), _quote("MRO 자재 공급", "공급 초점"))
+
+
+@pytest.mark.parametrize("body", ["<section><h2>안내</h2></section>", '<ul><li data-wra-record="section1.2">x</li></ul>'])
+def test_an_injected_url_with_an_author_label_links_the_label(body: str) -> None:
+    url = "https://map.naver.com/p/search/%EC%84%9C%EC%9A%B8"
+    fixed = _resynced(_page(body), _quote(url, "NAVER 지도"))
+
+    assert f'<a data-wra-field="NAVER 지도" href="{url}">NAVER 지도</a>' in fixed
+    assert extract_visible_text(fixed).count("NAVER 지도") == 1
+    assert find_dropped_brief_facts(fixed, f"## 안내\n- NAVER 지도: {url}\n") == []
+    assert find_mislabeled_links(fixed) == [] and find_dead_links(fixed) == []
+
+
+PARTS = ["베어링", "체인", "윤활유"]
+PART_SPANS = '<ul data-wra-field="취급 품목"><li>베어링</li><li>체인</li><li>윤활유</li></ul>'
+
+
+@pytest.mark.parametrize(
+    "body, expected",
+    [
+        ('<div data-wra-record="section1.2"><h4 data-wra-field="취급 품목">취급 품목</h4></div>', f"취급 품목</h4>{PART_SPANS}</div>"),
+        ('<div data-wra-record="section1.2"><span data-wra-field="취급 품목">취급 품목</span></div>', '취급 품목</span> <span data-wra-field="취급 품목">베어링, 체인, 윤활유</span></div>'),
+    ],
+)
+def test_list_items_missing_beside_a_label_stay_separated(body: str, expected: str) -> None:
+    records = [RecordSection(id="section1", records=[BriefRecord(id="section1.2", fields={"취급 품목": PARTS})])]
+
+    assert expected in _resynced(_page(body), records)
+
+
+@pytest.mark.parametrize("key", ["주소", "전화", "이메일", "연락처", "기간", "날짜"])
+def test_an_injected_contact_or_date_field_is_labelled(key: str) -> None:
+    fixed = _resynced(_page('<ul><li data-wra-record="section1.2">x</li></ul>'), _quote("02-123-4567", key))
+
+    assert f'x{key}: <span data-wra-field="{key}">02-123-4567</span></li>' in fixed
+
+
+def test_a_portfolio_record_labels_only_the_authors_wording() -> None:
+    fields = {"프로젝트": "WRA", "제목": "재설계 도구", "설명": "로컬 모델 도구", "date": "2021.11", "text": "동상 수상", "기술": "Python, Flask", "저장소": "https://github.com/a/wra"}
+    records = [RecordSection(id="p", heading="P", records=[BriefRecord(id="p.0", fields=fields)])]
+    fixed = _resynced(_page("<section><h2>P</h2></section>"), records)
+
+    assert extract_visible_text(fixed.split("</h2>")[1].split("</section>")[0]).split() == "WRA 재설계 도구 로컬 모델 도구 2021.11 동상 수상 기술: Python, Flask 저장소".split()
