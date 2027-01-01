@@ -136,6 +136,7 @@ class OutputManager:
         self._kept: dict[str, dict[str, Any]] = {}
         self._finished = False
         self._interrupted = False
+        self._errored = False
         logger.debug("Output manager initialized: run_dir=%s save_mode=%s", self.run_dir, save_mode)
 
     def register_pages(self, slugs: list[str]) -> None:
@@ -155,10 +156,11 @@ class OutputManager:
         self._failed[slug] = message
         self.write_result()
 
-    def mark_finished(self, interrupted: bool = False) -> None:
+    def mark_finished(self, interrupted: bool = False, errored: bool = False) -> None:
         """Note in result.json that the run is over, so its status stops reading "running"."""
         self._finished = True
         self._interrupted = interrupted
+        self._errored = errored
         self.write_result()
 
     def record_kept(self, slug: str, kept: dict[str, Any]) -> None:
@@ -381,7 +383,7 @@ class OutputManager:
             "best_iteration": pages[entry]["best_iteration"] if entry else None,
             "best_score": pages[entry]["best_score"] if entry else None,
         }
-        result["status"] = "completed" if self._finished else "running"
+        result["status"] = "failed" if self._errored else "completed" if self._finished else "running"
         if self._failed:
             result["failed_pages"] = dict(self._failed)
             if self._finished:

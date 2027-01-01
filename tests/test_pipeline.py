@@ -572,6 +572,32 @@ def test_a_failure_with_no_page_result_still_raises(tmp_path: Path) -> None:
         AllFail(_capped(_config(mode="pages"), 2), []).run_pages(pages)
 
 
+def test_a_run_where_every_page_fails_is_recorded_as_failed(tmp_path: Path) -> None:
+    pages, run_dir = _prepare(tmp_path, "pages")
+
+    class AllFail(RecordingEngine):
+        def _run_one_iteration(self, *args, **kwargs):
+            raise RuntimeError("evaluator down")
+
+    with pytest.raises(RuntimeError, match="evaluator down"):
+        AllFail(_capped(_config(mode="pages"), 2), []).run_pages(pages)
+    recorded = json.loads((run_dir / "result.json").read_text(encoding="utf-8"))
+    assert recorded["status"] == "failed"
+
+
+def test_a_run_that_raises_outside_any_page_is_not_reported_completed(tmp_path: Path) -> None:
+    pages, run_dir = _prepare(tmp_path, "pages")
+
+    class ModelsFail(RecordingEngine):
+        def _select_models(self):
+            raise RuntimeError("no models")
+
+    with pytest.raises(RuntimeError, match="no models"):
+        ModelsFail(_capped(_config(mode="pages"), 2), []).run_pages(pages)
+    recorded = json.loads((run_dir / "result.json").read_text(encoding="utf-8"))
+    assert recorded["status"] == "failed"
+
+
 def _chrome_page(header: str, body: str) -> str:
     return f'<html><head><style>.{header}{{color:red}}</style></head><body><header class="{header}"><a href="index.html">Home</a><a href="about.html">About</a></header><main><p>{body}</p></main><footer class="{header}-foot">{header} footer</footer></body></html>'
 

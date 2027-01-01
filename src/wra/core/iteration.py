@@ -682,6 +682,10 @@ class IterationEngine:
             raise
         except Exception:
             logger.exception("Pipeline failed")
+            try:
+                output_manager.mark_finished(errored=True)
+            except Exception:
+                logger.exception("Recording the failed run in result.json failed")
             raise
 
     @staticmethod
