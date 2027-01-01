@@ -1,3 +1,5 @@
+import pytest
+
 from wra.generator.style_check import find_undefined_classes
 
 _TAILWIND = '<script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4.3.3/dist/index.global.js"></script>'
@@ -63,3 +65,45 @@ def test_script_and_svg_classes_and_state_hooks_are_ignored() -> None:
     body = '<svg class="icon-a icon-b icon-c"><path class="icon-d icon-e icon-f"/></svg><script>el.className = "x-a x-b x-c x-d x-e"</script>' + _elements(("active", "js-nav", "is-open"))
 
     assert find_undefined_classes(_page("", body)) == []
+
+
+_UTILITIES = ("flex", "gap-4", "p-6", "py-20", "mb-4", "text-xl", "font-bold", "items-center", "w-full", "rounded-lg", "bg-white", "shadow-md")
+
+
+def _bare(*names: str) -> str:
+    return "".join(f'<div class="{name}">x</div>' for name in names)
+
+
+def test_unstyled_layout_classes_are_reported_even_when_utilities_outnumber_them() -> None:
+    body = _bare(" ".join(_UTILITIES), "btn", "btn btn-secondary", "grid-2", "grid-4", "section", "hero-visual")
+
+    findings = find_undefined_classes(_page(_TAILWIND + "<style>*{margin:0}body{color:#111}</style>", body))
+
+    assert len(findings) == 1
+    assert "6 classes" in findings[0] and "grid-2" in findings[0]
+
+
+def test_utility_styled_page_with_layout_hook_classes_passes() -> None:
+    body = _bare(" ".join(_UTILITIES), "section py-20", "btn p-6", "product-grid", "hero-title", "date-badge", "award-item")
+
+    assert find_undefined_classes(_page(_TAILWIND, body)) == []
+
+
+def test_layout_classes_styled_by_element_or_attribute_selectors_pass() -> None:
+    style = '<style>main article{padding:1rem}[class*="btn"]{padding:0}</style>'
+    body = _bare(" ".join(_UTILITIES), "hero-title", "date-badge", "award-item") + '<article class="card">x</article><a class="btn btn-secondary">x</a>'
+
+    assert find_undefined_classes(_page(_TAILWIND + style, body)) == []
+
+
+def test_bare_section_wrappers_with_utility_children_pass() -> None:
+    body = "".join(f'<section class="{name}"><div class="{" ".join(_UTILITIES)}">x</div></section>' for name in ("hero-section", "about-section", "work-section", "cta-container", "section"))
+
+    assert find_undefined_classes(_page(_TAILWIND, body)) == []
+
+
+@pytest.mark.parametrize("css", [".x div{color:red} a{color:inherit}", "div,p,a{margin:0}"])
+def test_incidental_element_rules_do_not_exempt_layout_classes(css: str) -> None:
+    body = _bare(" ".join(_UTILITIES), "btn", "btn btn-secondary", "grid-2", "grid-4", "section", "hero-visual")
+
+    assert find_undefined_classes(_page(_TAILWIND + f"<style>{css}</style>", body))
