@@ -6,6 +6,7 @@ from pathlib import Path
 from wra.core.models import LOCAL_DIMENSIONS, ContentFreedom, EvaluationResult, FeatureModel
 from wra.designer.schema import DesignSpec
 from wra.generator.anchor_offset_repair import reapply_anchor_offset
+from wra.generator.bootstrap_js_repair import repair_bootstrap_js
 from wra.generator.contrast_repair import repair_low_contrast
 from wra.generator.fixed_trap_repair import mask_raw_text, repair_trapped_fixed
 from wra.generator.focus_repair import repair_invisible_focus
@@ -184,6 +185,9 @@ class HTMLRefiner:
                 refined, js_repairs = _guarded(repair_js_syntax, refined, self._llm_client, selected_model, think=selected_think, timeout=selected_timeout)
                 if js_repairs:
                     logger.info("Repaired JS syntax errors: %s", js_repairs)
+                refined, bootstrap_js_repairs = _guarded(repair_bootstrap_js, refined)
+                if bootstrap_js_repairs:
+                    logger.info("Repaired missing Bootstrap JS: %s", bootstrap_js_repairs)
                 refined, tailwind_repairs = _guarded(repair_tailwind_v3_remnants, refined)
                 if tailwind_repairs:
                     logger.info("Repaired Tailwind v3 remnants: %s", tailwind_repairs)

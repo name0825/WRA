@@ -18,6 +18,7 @@ from wra.validator.html import validate_html
 from wra.validator.tokens import repair_corrupted_tokens, repair_dropped_numerals, repair_email_substitutions, repair_mid_token_substitutions, repair_particle_swaps, repair_translated_proper_nouns
 from wra.validator.structure import repair_structure
 from .anchor_offset_repair import reapply_anchor_offset
+from .bootstrap_js_repair import repair_bootstrap_js
 from .contrast_repair import repair_low_contrast
 from .fixed_trap_repair import find_head_close, mask_raw_text, repair_trapped_fixed
 from .focus_repair import repair_invisible_focus
@@ -190,6 +191,9 @@ class HTMLGenerator:
                 html, js_repairs = _guarded(repair_js_syntax, html, self._llm_client, selected_model, think=selected_think, timeout=selected_timeout)
                 if js_repairs:
                     logger.info("Repaired JS syntax errors: %s", js_repairs)
+                html, bootstrap_js_repairs = _guarded(repair_bootstrap_js, html)
+                if bootstrap_js_repairs:
+                    logger.info("Repaired missing Bootstrap JS: %s", bootstrap_js_repairs)
                 html, tailwind_repairs = _guarded(repair_tailwind_v3_remnants, html)
                 if tailwind_repairs:
                     logger.info("Repaired Tailwind v3 remnants: %s", tailwind_repairs)
