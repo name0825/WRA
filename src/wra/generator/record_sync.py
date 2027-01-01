@@ -4,7 +4,7 @@ from html.parser import HTMLParser
 from typing import NamedTuple
 
 from wra.core.models import BriefRecord, ContentFreedom, RecordSection
-from wra.validator.brief_facts import _SPACED_DATE_RE, _UrlIndex, _attribute_text, _squash, _token_on_page, _tokens, _url_index, _url_key
+from wra.validator.brief_facts import _ANCHOR_KEYS, _IDENTIFIER_KEYS, _PREDICATE_RE, _PROSE_KEYS, _SPACED_DATE_RE, _UrlIndex, _attribute_text, _bare, _is_label_key, _is_labelled_fact, _shown_standalone, _squash, _token_on_page, _tokens, _url_index, _url_key
 from wra.validator.dates import date_is_present, date_keys, without_dates
 from wra.validator.tokens import extract_visible_text
 
@@ -13,19 +13,7 @@ FIELD_ATTR = "data-wra-field"
 SECTION_ATTR = "data-wra-section"
 
 _VOID = frozenset({"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"})
-_PROSE_KEYS = frozenset({"summary", "points", "body", "note", "description", "소개", "설명", "요약", "내용", "특징", "주요기능", "자기소개"})
-_IDENTIFIER_KEYS = frozenset(
-    {
-        "title", "name", "label", "value", "role", "company", "position", "school", "organization", "org", "institution", "degree", "major",
-        "author", "authors", "venue", "location", "address", "phone", "email", "tel", "date", "period",
-        "paper", "papers", "project", "projects", "publication", "publications", "thesis", "award", "awards", "book", "talk", "논문", "프로젝트", "발표", "수상", "저서", "책",
-        "이름", "제목", "회사", "직책", "직위", "학교", "학과", "전공", "학위", "소속", "기관", "저자", "주소", "연락처", "이메일", "전화", "기간", "날짜",
-    }
-)
 _URL_KEYS = frozenset({"url", "github", "href", "link"})
-_ANCHOR_KEYS = ("title", "name", "label", "text", "value")
-_UNLABELLED_KEYS = _PROSE_KEYS | frozenset(_ANCHOR_KEYS) | {"paper", "project", "publication", "thesis", "award", "book", "talk", "이름", "제목", "논문", "프로젝트", "프로젝트명", "발표", "수상", "저서", "책"}
-_SCHEMA_KEY_RE = re.compile(r"[a-z0-9_-]+")
 _LABELLED_VALUE_RE = re.compile(r"\s*([^:：]*)[:：](.*)", re.DOTALL)
 _ENTRY_TAGS = frozenset({"li", "dd", "dt", "td", "th"})
 _CONTAINERS = frozenset({"li", "article", "tr", "div", "section", "dl", "dd", "dt", "p"})
@@ -37,7 +25,6 @@ _TAG_RE = re.compile(r"<[^>]*>")
 _HREF_RE = re.compile(r"""(?<![\w-])href\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+)""", re.IGNORECASE)
 _HTTP_RE = re.compile(r"^https?://", re.IGNORECASE)
 _LIST_SPLIT_RE = re.compile(r"(?<!\d),|,(?!\d)|、")
-_PREDICATE_RE = re.compile(r"(?:니다[.!?]*|(?<=[아어여해예에세네지군래데])요[.!?]*|죠[.!?]*|다[.!?]+)$")
 _PARTICLE_PATTERN = "(?:입니다|이다|에서|으로|이랑|하고|보다|처럼|까지|부터|이나|에|의|은|는|이|가|을|를|와|과|로|도|만|나|랑)?"
 _PAGE_LIST_RE = re.compile(r"\s*(?:(?<!\d),|,(?!\d)|、|·|\||\s/\s)\s*")
 _INLINE = frozenset({"a", "abbr", "b", "code", "em", "i", "mark", "small", "span", "strong", "u"})
@@ -131,12 +118,13 @@ class _View(NamedTuple):
     squashed: str
     urls: _UrlIndex
     bare: str
+    html: str
 
 
 def _view(fragment: str) -> _View:
     visible = extract_visible_text(fragment) + " " + _attribute_text(fragment)
     squashed = _squash(visible)
-    return _View(_SPACED_DATE_RE.sub(r"\1.\2", visible), squashed, _url_index(fragment), re.sub(r"[\W_]+", "", squashed))
+    return _View(_SPACED_DATE_RE.sub(r"\1.\2", visible), squashed, _url_index(fragment), _bare(visible), fragment)
 
 
 class _Doc:
@@ -243,7 +231,11 @@ def _missing(key: str, value: str | list[str], freedom: ContentFreedom, view: _V
     return [
         item
         for item in _items(value)
-        if (_token_missing(item, page) if _is_prose(key, item, freedom, dated) else _is_fact(key, item) and not _present(item, view))
+        if (
+            _token_missing(item, page)
+            if _is_prose(key, item, freedom, dated)
+            else _is_fact(key, item) and (not _present(item, view) or (_is_labelled_fact(key, item) and not _shown_standalone(page.html, key, item)))
+        )
     ]
 
 
@@ -265,11 +257,6 @@ def _is_label(doc: _Doc, node: _Node, key: str, value: str | list[str]) -> bool:
     if node.tag in _VOID or _key_name(extract_visible_text(doc.inner(node))) != name:
         return False
     return all(_key_name(item) != name and not (_is_url(item) and _has_anchor(node)) for item in _items(value))
-
-
-def _is_label_key(key: str) -> bool:
-    """Whether the key is wording the brief author chose for readers rather than a schema name."""
-    return _squash(key) not in _UNLABELLED_KEYS and not _SCHEMA_KEY_RE.fullmatch(key)
 
 
 def _table_headers(node: _Node, doc: _Doc) -> set[str]:
@@ -360,9 +347,11 @@ def _apply(html: str, edits: list[tuple[int, int, str]]) -> str:
     return html
 
 
-def _untag(html: str, node: _Node) -> tuple[int, int, str]:
+def _untag(html: str, node: _Node, attributes: tuple[str, ...] = (RECORD_ATTR,)) -> tuple[int, int, str]:
     tag = html[node.start:node.open_end]
-    return node.start, node.open_end, re.sub(rf"\s+{RECORD_ATTR}\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^\s>]+)", "", tag, count=1)
+    for attribute in attributes:
+        tag = re.sub(rf"\s+{attribute}\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^\s>]+)", "", tag, count=1)
+    return node.start, node.open_end, tag
 
 
 def _untag_headings(html: str, ids: set[str]) -> str:
@@ -380,6 +369,47 @@ def _strip_duplicate_ids(html: str, ids: set[str], repairs: list[str]) -> str:
             edits.append(_untag(html, node))
             repairs.append(f"tagged: dropped duplicate record id {record_id}")
     return _apply(html, edits)
+
+
+def _untag_misplaced(html: str, records: list[RecordSection], repairs: list[str]) -> str:
+    doc = _Doc(html)
+    tagged = doc.tagged(RECORD_ATTR)
+    edits = []
+    for section in records:
+        values = {record.id: {_bare(item) for value in record.fields.values() for item in _items(value)} - {""} for record in section.records}
+        shown = {record.id: values[record.id] | {_bare(key + item) for key, value in record.fields.items() for item in _items(value) if _bare(item)} for record in section.records}
+        for record in section.records:
+            for node in tagged.get(record.id, []):
+                text = _bare(_text(doc, node))
+                owners = [other for other in section.records if other.id != record.id and text in shown[other.id]]
+                if owners and not any(value in text for value in values[record.id]):
+                    foreign_field = FIELD_ATTR in node.attrs and not any(node.attrs[FIELD_ATTR] in owner.fields for owner in owners)
+                    edits.append(_untag(html, node, (RECORD_ATTR, FIELD_ATTR) if foreign_field else (RECORD_ATTR,)))
+                    repairs.append(f"tagged: dropped misplaced record id {record.id}")
+    return _apply(html, edits)
+
+
+def _lead_node(doc: _Doc, section: RecordSection, ids: set[str]) -> _Node | None:
+    """The last element of the page's lead text, where a first section without a home of its own is shown."""
+    leads = {_squash(value) for record in section.records for key, value in record.fields.items() if key == "body" and isinstance(value, str)}
+    foreign = ids - {record.id for record in section.records}
+    eligible = [
+        node
+        for node in doc.nodes
+        if node.tag in ("h1", "p", "h2", "div")
+        and not any(
+            other.tag in _CHROME or other.tag in ("a", "button", "table") or other.attrs.get(SECTION_ATTR, section.id) != section.id or other.attrs.get(RECORD_ATTR) in foreign
+            for other in [node, *node.ancestors()]
+        )
+    ]
+    heading = next((node for node in eligible if node.tag == "h1"), None)
+    matches = [node for node in eligible if node.tag != "h1" and _squash(_text(doc, node)) in leads]
+    if heading is None:
+        return matches[0] if matches else None
+    home = next((node for node in heading.ancestors() if node.tag in ("section", "article")), None)
+    unboxed, home = home is None, home or heading.parent
+    near = [node for node in matches if any(other is home for other in node.ancestors()) and not (unboxed and any(other.tag in ("section", "article") for other in node.ancestors()))]
+    return max([heading, *near], key=lambda node: node.end)
 
 
 def _anchor_edit(doc: _Doc, element: _Node, value: str, is_field: bool) -> tuple[bool, tuple[int, int, str] | None]:
@@ -733,7 +763,7 @@ def _repair_list(doc: _Doc, scope: _Node, key: str, value: str | list[str], reco
     return best[1:] if best else None
 
 
-def _inject(doc: _Doc, section: RecordSection, record: BriefRecord, freedom: ContentFreedom, repairs: list[str], ids: set[str], headings: set[str], keys: set[str], lists: list[set[str]]) -> str:
+def _inject(doc: _Doc, section: RecordSection, record: BriefRecord, freedom: ContentFreedom, repairs: list[str], ids: set[str], headings: set[str], keys: set[str], lists: list[set[str]], first: bool) -> str:
     page = doc.page
     missing = [(key, value) for key, value in record.fields.items() if _missing(key, value, freedom, page, page, "date" in record.fields)]
     if not missing:
@@ -763,6 +793,10 @@ def _inject(doc: _Doc, section: RecordSection, record: BriefRecord, freedom: Con
     if container is not None:
         repairs.append(f"fallback: injected record {record.id}")
         return _apply(doc.html, [(container.close_start, container.close_start, f"<ul>{markup}</ul>")])
+    lead = _lead_node(doc, section, ids) if first and any(isinstance(value, str) and _is_labelled_fact(key, value) for key, value in record.fields.items()) else None
+    if lead is not None:
+        repairs.append(f"fallback: injected record {record.id}")
+        return _apply(doc.html, [(lead.end, lead.end, f"<ul>{markup}</ul>")])
     if freedom not in ("low", "medium") and _content_chars(doc) >= _SUBSTANTIAL_PAGE_CHARS:
         repairs.append(f"skipped: no section for record {record.id}")
         return doc.html
@@ -864,7 +898,7 @@ def _beside_field(doc: _Doc, node: _Node, tail: list[tuple[str, list[str], bool]
     return node.end, node.end, (" " if node.tag in _INLINE else "") + markup
 
 
-def _sync_record(html: str, section: RecordSection, record: BriefRecord, freedom: ContentFreedom, repairs: list[str], ids: set[str], headings: set[str], keys: set[str], lists: list[set[str]]) -> str:
+def _sync_record(html: str, section: RecordSection, record: BriefRecord, freedom: ContentFreedom, repairs: list[str], ids: set[str], headings: set[str], keys: set[str], lists: list[set[str]], first: bool) -> str:
     doc = _Doc(html)
     tagged = doc.tagged(RECORD_ATTR).get(record.id, [])
     node = tagged[0] if tagged else None
@@ -875,7 +909,7 @@ def _sync_record(html: str, section: RecordSection, record: BriefRecord, freedom
     if node is None:
         node = _locate(doc, section, record, freedom)
         if node is None:
-            return _inject(doc, section, record, freedom, repairs, ids, headings, keys, lists)
+            return _inject(doc, section, record, freedom, repairs, ids, headings, keys, lists, first)
     fields = doc.fields_of(node)
     row = _field_row(node, fields) if by_section and located is not None else node
     labels = {key for key, value in record.fields.items() if key in fields and _is_label(doc, fields[key], key, value)}
@@ -951,7 +985,8 @@ def _sync_record(html: str, section: RecordSection, record: BriefRecord, freedom
         if FIELD_ATTR in row.attrs:
             edits.append(_beside_field(doc, row, tail, styles, ids - {record.id}, named))
         else:
-            edits.append((row.close_start, row.close_start, "".join(_field_markup(key, items, is_list, styles.get(key), row.tag, named) for key, items, is_list in tail)))
+            separator = " " if row.tag in _INLINE and _text(doc, row) else ""
+            edits.append((row.close_start, row.close_start, separator + "".join(_field_markup(key, items, is_list, styles.get(key), row.tag, named) for key, items, is_list in tail)))
     if not edits:
         return html
     if located is None:
@@ -976,6 +1011,7 @@ def sync_brief_records(html: str, records: list[RecordSection], freedom: Content
     repairs: list[str] = []
     ids = {record.id for section in records for record in section.records}
     html = _strip_duplicate_ids(_untag_headings(html, ids | {section.id for section in records}), ids, repairs)
+    html = _untag_misplaced(html, records, repairs)
     headings = {_squash(section.heading) for section in records}
     keys = {key for section in records for record in section.records for key in record.fields}
     values = [value for section in records for record in section.records for value in record.fields.values()]
@@ -983,5 +1019,5 @@ def sync_brief_records(html: str, records: list[RecordSection], freedom: Content
     lists = [members for members in lists if len(members) > 1]
     for section in records:
         for record in section.records:
-            html = _sync_record(html, section, record, freedom, repairs, ids, headings, keys, lists)
+            html = _sync_record(html, section, record, freedom, repairs, ids, headings, keys, lists, section is records[0])
     return html, repairs

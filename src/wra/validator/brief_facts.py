@@ -6,7 +6,7 @@ from html.parser import HTMLParser
 from typing import NamedTuple
 from urllib.parse import quote, unquote
 
-from wra.validator.dates import find_dropped_dates
+from wra.validator.dates import date_keys, find_dropped_dates
 from wra.validator.tokens import _VISIBLE_TEXT_SKIP_TAGS, extract_visible_text
 
 MISSING_BRIEF_FACT_PREFIX = "brief fact missing from page"
@@ -59,6 +59,21 @@ _REGION_ATTRIBUTES = ("alt", "title", "aria-label", "href")
 _STOPWORDS = frozenset({
     "and", "the", "using", "use", "with", "for", "of", "to", "in", "on", "an", "or", "is", "are", "by", "from", "as", "at", "be",
 })
+_PROSE_KEYS = frozenset({"summary", "points", "body", "note", "description", "소개", "설명", "요약", "내용", "특징", "주요기능", "자기소개"})
+_ANCHOR_KEYS = ("title", "name", "label", "text", "value")
+_UNLABELLED_KEYS = _PROSE_KEYS | frozenset(_ANCHOR_KEYS) | {"paper", "project", "publication", "thesis", "award", "book", "talk", "이름", "제목", "논문", "프로젝트", "프로젝트명", "발표", "수상", "저서", "책"}
+_SCHEMA_KEY_RE = re.compile(r"[a-z0-9_-]+")
+_PREDICATE_RE = re.compile(r"(?:니다[.!?]*|(?<=[아어여해예에세네지군래데])요[.!?]*|죠[.!?]*|다[.!?]+)$")
+_SHORT_FACT_CHARS = 30
+_SHORT_FACT_WORDS = 6
+_IDENTIFIER_KEYS = frozenset(
+    {
+        "title", "name", "label", "value", "role", "company", "position", "school", "organization", "org", "institution", "degree", "major",
+        "author", "authors", "venue", "location", "address", "phone", "email", "tel", "date", "period",
+        "paper", "papers", "project", "projects", "publication", "publications", "thesis", "award", "awards", "book", "talk", "논문", "프로젝트", "발표", "수상", "저서", "책",
+        "이름", "제목", "회사", "직책", "직위", "학교", "학과", "전공", "학위", "소속", "기관", "저자", "주소", "연락처", "이메일", "전화", "기간", "날짜",
+    }
+)
 
 
 def _squash(text: str) -> str:
@@ -500,6 +515,103 @@ def _misplaced_members(html: str, brief: str) -> list[tuple[str, str]]:
     return misplaced
 
 
+def _is_label_key(key: str) -> bool:
+    """Whether the key is wording the brief author chose for readers rather than a schema name."""
+    return _squash(key) not in _UNLABELLED_KEYS and not _SCHEMA_KEY_RE.fullmatch(key)
+
+
+def _bare(text: str) -> str:
+    return re.sub(r"[\W_]+", "", _squash(text))
+
+
+def _is_labelled_fact(label: str, value: str) -> bool:
+    text = value.strip()
+    if label.strip().casefold() in _IDENTIFIER_KEYS or not _is_label_key(label) or re.search(r"\d", label) or not _bare(text) or re.search(r"(?<!\d),|,(?!\d)|、", text):
+        return False
+    if _URL_RE.search(text) or _EMAIL_RE.search(text) or _PHONE_RE.search(text) or date_keys(text):
+        return False
+    return len(_squash(text)) <= _SHORT_FACT_CHARS and len(text.split()) < _SHORT_FACT_WORDS and not text.endswith((".", "!", "?")) and not _PREDICATE_RE.search(text)
+
+
+class _LoneInlineParser(HTMLParser):
+    """The texts of inline elements whose parent has no text of its own."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.texts: set[str] = set()
+        self._open: list[tuple[str, list[str], list[str], list[str]]] = [("", [], [], [])]
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag not in _VOID_TAGS:
+            self._open.append((tag, [], [], []))
+
+    def handle_data(self, data: str) -> None:
+        tag, text, direct, _ = self._open[-1]
+        if tag not in _VISIBLE_TEXT_SKIP_TAGS:
+            text.append(data)
+            if _bare(data):
+                direct.append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        index = next((index for index in range(len(self._open) - 1, 0, -1) if self._open[index][0] == tag), 0)
+        while index and len(self._open) > index:
+            self._pop()
+
+    def close(self) -> None:
+        super().close()
+        while len(self._open) > 1:
+            self._pop()
+        if not self._open[0][2]:
+            self.texts.update(self._open[0][3])
+
+    def _pop(self) -> None:
+        tag, text, direct, inline = self._open.pop()
+        if not direct:
+            self.texts.update(inline)
+        self._open[-1][1].extend(text)
+        if tag in _INLINE_TAGS:
+            self._open[-1][3].append(_bare("".join(text)))
+
+
+def _bounded(target: str) -> re.Pattern[str]:
+    """The bare target as it may be spaced or punctuated on the page, without taking digits out of a longer number."""
+    pattern = r"[\W_]*".join(map(re.escape, target))
+    return re.compile((r"(?<!\d)(?<!\d[.,])" if target[:1].isdigit() else "") + pattern + (r"(?![.,]?\d)" if target[-1:].isdigit() else ""))
+
+
+def _shown_standalone(html: str, label: str, value: str) -> bool:
+    """Whether the page shows the value; one holding a number must also stand outside running sentences, or beside its label."""
+    name, target = _bare(label), _bare(value)
+    blocks = _blocks(html)
+    bare = [_bare(block) for block in blocks]
+    folded = [unicodedata.normalize("NFKC", block).lower() for block in blocks]
+    found = _bounded(target)
+    beside = re.compile(r"[\W_]*".join(map(re.escape, name)) + r"(?:[\W_]*[^\W_]){0,4}?[\W_]*" + found.pattern)
+    numeric = re.search(r"\d", value)
+    standalone = [
+        text if not numeric or beside.search(text) or not (block.endswith((".", "!", "?")) or _PREDICATE_RE.search(block)) else ""
+        for block, text in zip(blocks, folded)
+    ]
+    words = [word for word in map(_bare, value.split()) if word]
+    only_words = re.compile(f"(?:{'|'.join(map(re.escape, words))})+")
+    if target in bare or any(found.search(text) for text in standalone) or any(
+        len(words) > 1 and first and second and (only_words.fullmatch(_bare(first)) or only_words.fullmatch(_bare(second)))
+        and all(_bounded(word).search(first) or _bounded(word).search(second) for word in words)
+        for first, second in zip(standalone, standalone[1:])
+    ):
+        return True
+    if any(first and second and first + second == target for first, second in zip(bare, bare[1:])):
+        return True
+    if any(before == name and found.search(after) for before, after in zip(bare, folded[1:])):
+        return True
+    if any(found.match(re.sub(r"^[\W_]+", "", text[colon.end():])) for text in folded for colon in re.finditer(r"[:：]", text)):
+        return True
+    parser = _LoneInlineParser()
+    parser.feed(html)
+    parser.close()
+    return target in parser.texts
+
+
 def find_dropped_brief_facts(html: str, brief: str, limit: int = _MAX_FINDINGS) -> list[str]:
     """Dates, URLs and list items the brief states that the page no longer carries.
 
@@ -569,6 +681,15 @@ def find_dropped_brief_facts(html: str, brief: str, limit: int = _MAX_FINDINGS) 
                 if not any(_token_on_page(token, page, words) or (transliterate and _transliterated_on_page(token, page)) for token in tokens):
                     findings.append(f"{MISSING_BRIEF_FACT_PREFIX}: item {member.strip()}")
 
+    for _, _, raw in _list_entries(brief):
+        labelled = _LABEL_RE.match(raw)
+        if not labelled:
+            continue
+        label, value = raw.split(":", 1)[0].strip(), labelled.group(1).strip()
+        finding = f"{MISSING_BRIEF_FACT_PREFIX}: item {value}"
+        if label.lower() not in _INVISIBLE_KEYS and finding not in findings and _is_labelled_fact(label, value) and not _shown_standalone(html, label, value):
+            findings.append(finding)
+
     reported = set(findings)
     for title, member in _misplaced_members(html, brief):
         if f"{MISSING_BRIEF_FACT_PREFIX}: item {member.strip()}" not in reported:
@@ -612,7 +733,8 @@ def find_invented_emails(html: str, brief: str) -> list[str]:
     return [f'invented email: "{address}" is not in the brief; the brief\'s own email address(es): {own}' for key, address in found.items() if key not in given]
 
 
-_INLINE_TAG_RE = re.compile(r"</?(?:a|abbr|b|code|em|font|i|mark|small|span|strong|sub|sup|u)(?![\w-])[^<>]*>", re.IGNORECASE)
+_INLINE_TAGS = frozenset({"a", "abbr", "b", "code", "em", "font", "i", "mark", "small", "span", "strong", "sub", "sup", "u"})
+_INLINE_TAG_RE = re.compile(rf"</?(?:{'|'.join(sorted(_INLINE_TAGS))})(?![\w-])[^<>]*>", re.IGNORECASE)
 _SENTENCE_END_RE = re.compile(r"(?<=[.!?。])\s+")
 _ROLE_NOUNS = ("개발자", "엔지니어", "디자이너", "기획자", "연구원", "분석가")
 _FIELD_NOUNS = dict(zip(_ROLE_NOUNS, ("개발", "엔지니어링", "디자인", "기획", "연구", "분석")))
@@ -791,6 +913,12 @@ def _item_lines(lines: list[str], title: str) -> range:
     return range(start + 1, end)
 
 
+def _labelled_value(line: str) -> str:
+    item = _LIST_ITEM_RE.match(line)
+    labelled = _LABEL_RE.match(item.group(1)) if item else None
+    return labelled.group(1).strip() if labelled else ""
+
+
 def brief_fact_sections(brief: str, findings: list[str]) -> list[str]:
     """The heading each dropped brief fact sits under, or an empty string where it has none."""
     lines = brief.splitlines()
@@ -803,8 +931,8 @@ def brief_fact_sections(brief: str, findings: list[str]) -> list[str]:
             section = match.group(3)
         elif match is not None:
             fact = match.group(2).strip()
-            for index, line in enumerate(lines):
-                if fact in line or fact in normalised[index]:
+            for index in sorted(range(len(lines)), key=lambda index: _labelled_value(lines[index]) != fact):
+                if fact in lines[index] or fact in normalised[index]:
                     for back in range(index, -1, -1):
                         heading = _HEADING_RE.match(lines[back])
                         if heading is not None:
@@ -835,7 +963,7 @@ def locate_brief_facts(brief: str, findings: list[str]) -> list[dict]:
         boundary = None
         if match.group(1) == "item" and fact.isascii() and len(fact) <= 3:
             boundary = re.compile(rf"(?<![a-z0-9]){re.escape(fact.lower())}(?![a-z0-9])")
-        for index in scope:
+        for index in sorted(scope, key=lambda index: _labelled_value(lines[index]) != fact):
             line = lines[index]
             if boundary is not None:
                 found = boundary.search(line.lower()) is not None

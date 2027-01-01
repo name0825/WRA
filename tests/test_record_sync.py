@@ -16,7 +16,7 @@ from wra.core.preparation import PreparedPage
 from wra.generator.generator import HTMLGenerator
 from wra.generator.record_sync import sync_brief_records
 from wra.refiner.refiner import HTMLRefiner
-from wra.validator.brief_facts import find_dropped_brief_facts
+from wra.validator.brief_facts import find_dropped_brief_facts, locate_brief_facts
 from wra.validator.html import HTMLValidationResult
 from wra.validator.link_targets import find_dead_links, find_mislabeled_links
 from wra.validator.tokens import extract_visible_text
@@ -1117,3 +1117,162 @@ def test_a_portfolio_record_labels_only_the_authors_wording() -> None:
     fixed = _resynced(_page("<section><h2>P</h2></section>"), records)
 
     assert extract_visible_text(fixed.split("</h2>")[1].split("</section>")[0]).split() == "WRA 재설계 도구 로컬 모델 도구 2021.11 동상 수상 기술: Python, Flask 저장소".split()
+
+
+HERO_BRIEF = """# T-Aaron
+
+## 첫 화면
+
+현장이 멈추지 않도록 자재를 제때 공급합니다
+
+- 평균 견적 회신: 24시간 이내
+
+## 거래절차
+
+1. 견적 · 재고 확인: 담당자가 규격을 확인하고 24시간 이내 견적을 회신합니다.
+"""
+HERO_SENTENCE = '<section id="process"><h2>거래절차</h2><p>담당자가 규격을 확인하고 24시간 이내 견적을 회신합니다.</p></section>'
+HERO_FACT = [RecordSection(id="section1", heading="첫 화면", records=[BriefRecord(id="section1.0", fields={"평균 견적 회신": "24시간 이내"})])]
+HERO_FINDING = "brief fact missing from page: item 24시간 이내"
+
+
+@pytest.mark.parametrize(
+    "shown, missing",
+    [
+        ("", True),
+        ("<strong>24시간 이내</strong>", False),
+        ("<p>평균 견적 회신: 24시간 이내</p>", False),
+        ("<dl><dt>회신 속도</dt><dd>24시간 이내</dd></dl>", False),
+        ("<p>평균 견적 회신은 24시간 이내입니다.</p>", False),
+        ("<p>24시간 이내.</p>", False),
+        ("<p><span>24시간 이내</span><span>견적을 회신합니다.</span></p>", False),
+        ("<p>회신 안내 <span>24시간 이내</span> 견적을 회신합니다.</p>", True),
+        ("<p>회신 속도: 24시간 이내 견적을 회신합니다.</p>", False),
+        ("<h3>평균 견적 회신</h3><p>24시간 이내에 회신합니다.</p>", False),
+    ],
+)
+def test_a_labelled_fact_found_only_inside_a_sentence_is_missing(shown: str, missing: bool) -> None:
+    html = _page(f"<div><h1>T-Aaron</h1>{shown}</div>{HERO_SENTENCE}")
+
+    assert (HERO_FINDING in find_dropped_brief_facts(html, HERO_BRIEF)) is missing
+
+
+def test_a_missing_hero_record_is_injected_with_its_label_once() -> None:
+    html = _page(f"<header><nav>T-Aaron</nav></header><section class=\"hero\"><h1>현장이 멈추지 않도록 자재를 제때 공급합니다</h1></section>{HERO_SENTENCE}")
+
+    fixed = _resynced(html, HERO_FACT)
+
+    hero = fixed.split('<section class="hero">')[1].split("</section>")[0]
+    assert "평균 견적 회신: " in hero and "24시간 이내" in hero
+    assert fixed.count("평균 견적 회신: ") == 1
+    assert HERO_FINDING not in find_dropped_brief_facts(fixed, HERO_BRIEF)
+    assert sync_brief_records(fixed, HERO_FACT, "high") == (fixed, [])
+
+
+def test_a_record_tag_on_another_records_value_glues_no_text() -> None:
+    records = [
+        RecordSection(id="section2", heading="회사소개", records=[
+            BriefRecord(id="section2.3", fields={"공급 초점": "MRO 소모성 자재 공급"}),
+            BriefRecord(id="section2.4", fields={"발주 형태": "정기 · 긴급 발주"}),
+        ])
+    ]
+    html = _page('<section><h2>회사소개</h2><div><span class="data-label">공급 초점</span><span class="data-value" data-wra-record="section2.4" data-wra-field="발주 형태">MRO 소모성 자재 공급</span></div></section>')
+
+    fixed = _resynced(html, records)
+
+    text = extract_visible_text(fixed)
+    assert '<span class="data-value">MRO 소모성 자재 공급</span>' in fixed
+    assert text.count("MRO 소모성 자재 공급") == 1 and "발주 형태" in text and "정기 · 긴급 발주" in text
+
+
+def test_a_record_tag_on_another_records_label_and_value_is_dropped() -> None:
+    records = [
+        RecordSection(id="section2", heading="회사소개", records=[
+            BriefRecord(id="section2.1", fields={"업종": "산업 자재 유통"}),
+            BriefRecord(id="section2.3", fields={"공급 초점": "MRO 소모성 자재 공급"}),
+        ])
+    ]
+    html = _page('<section><h2>회사소개</h2><div data-wra-record="section2.1"><span>공급 초점</span> <span>MRO 소모성 자재 공급</span></div></section>')
+
+    fixed = _resynced(html, records)
+
+    assert '<div data-wra-record="section2.1"><span>공급 초점</span>' not in fixed
+    assert extract_visible_text(fixed).count("MRO 소모성 자재 공급") == 1
+    assert "산업 자재 유통" in extract_visible_text(fixed)
+
+
+def test_a_value_holding_a_colon_is_shown_after_its_label() -> None:
+    brief = "# T\n\n## About\n\n- 대응 방식: 담당자 1:1 전담\n"
+
+    assert find_dropped_brief_facts(_page("<h1>T</h1><p>문의 대응: 담당자 1:1 전담 체제로 운영합니다.</p>"), brief) == []
+
+
+def test_an_english_role_in_a_sentence_counts_as_shown() -> None:
+    brief = "# Jane\n\n## About\n\n- Role: Backend Engineer\n- role: Backend Engineer\n"
+
+    assert find_dropped_brief_facts(_page("<h1>Jane</h1><p>I am a Backend Engineer based in Berlin.</p>"), brief) == []
+
+
+@pytest.mark.parametrize(
+    "hero",
+    [
+        "<section class=\"hero\"><h1>T-Aaron</h1></section><section><h1>T-Aaron</h1></section>",
+        "<header><h1>T-Aaron</h1></header><section class=\"hero\"><h1>T-Aaron</h1></section>",
+    ],
+)
+def test_a_missing_hero_record_goes_to_the_first_eligible_heading(hero: str) -> None:
+    fixed = _resynced(_page(f"{hero}{HERO_SENTENCE}"), HERO_FACT)
+
+    assert "24시간 이내" in fixed.split('<section class="hero">')[1].split("</section>")[0]
+    assert fixed.count("평균 견적 회신: ") == 1
+
+
+def test_a_field_appended_to_an_inline_record_joins_no_text() -> None:
+    records = [RecordSection(id="s", heading="P", records=[BriefRecord(id="s.0", fields={"title": "WRA", "역할": "백엔드"})])]
+
+    fixed = _resynced(_page('<section><h2>P</h2><span data-wra-record="s.0">WRA</span></section>'), records)
+
+    assert "WRA 역할: 백엔드" in " ".join(extract_visible_text(re.sub(r"</?span[^>]*>", "", fixed)).split())
+    assert sync_brief_records(fixed, records, "high")[0] == fixed
+
+
+def test_a_label_outside_the_tagged_node_is_not_appended_again() -> None:
+    page = _page('<h1>T-Aaron</h1><dl><dt>평균 견적 회신</dt><dd data-wra-record="section1.0">24시간 이내에 회신합니다.</dd></dl>')
+
+    assert _resynced(page, HERO_FACT) == page
+
+
+@pytest.mark.parametrize(
+    "label, value, shown, missing",
+    [
+        ("평균 견적 회신", "24시간 이내", "<h3>24시간 상담</h3><p>3일 이내 납품</p>", True),
+        ("문의 대응", "담당자 1:1 전담", "<h3>1:1 전담</h3><p>전담 담당자 대응</p>", False),
+        ("평균 견적 회신", "24시간 이내", "<div>24</div><div>시간 이내</div>", False),
+        ("평균 견적 회신", "24시간 이내", "<p>124시간 이내</p>", True),
+        ("업계 경력", "3년", "<p>경력 13년</p>", True),
+        ("업계 경력", "5년", "<p>경력 1.5년</p>", True),
+        ("보유 품목", "500개", "<p>보유 1,500개</p>", True),
+        ("보유 품목", "1,500개", "<p>보유 1,500개</p>", False),
+        ("담당자", "24시간 이내", "<p>담당자가 규격을 확인하고 24시간 이내 견적을 회신합니다.</p>", True),
+        ("평균 견적 회신", "24시간 이내", "<p>평균 견적 회신은 24시간 이내입니다.</p>", False),
+    ],
+)
+def test_a_labelled_fact_needs_the_value_itself(label: str, value: str, shown: str, missing: bool) -> None:
+    findings = find_dropped_brief_facts(_page(f"<h1>T</h1>{shown}"), f"# T\n\n## About\n\n- {label}: {value}\n")
+
+    assert (f"brief fact missing from page: item {value}" in findings) is missing
+
+
+def test_the_lead_of_a_heading_outside_any_section_is_not_taken_from_a_section() -> None:
+    lead = "현장이 멈추지 않도록 자재를 제때 공급합니다"
+    records = [RecordSection(id="section1", heading="첫 화면", records=[*HERO_FACT[0].records, BriefRecord(id="section1.1", fields={"body": lead})])]
+
+    fixed = _resynced(_page(f'<h1>T-Aaron</h1><section id="about"><p>{lead}</p></section>'), records)
+
+    assert "평균 견적 회신: " in fixed.split('<section id="about">')[0]
+
+
+def test_the_labelled_line_is_located_before_a_sentence_holding_the_value() -> None:
+    brief = "# T\n\n## 거래절차\n\n1. 24시간 이내 견적을 회신합니다.\n\n## 첫 화면\n\n- 평균 견적 회신: 24시간 이내\n"
+
+    assert "평균 견적 회신" in locate_brief_facts(brief, [HERO_FINDING])[0]["source_line"]
