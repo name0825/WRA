@@ -11,7 +11,7 @@ import httpx
 from ollama import ResponseError
 
 from wra.browser.models import BrowserEvaluationResult
-from wra.core.models import CONTENT_GATE_THRESHOLD, FACTUAL_ACCURACY_CAP, ContentFreedom, EvaluationResult, FeatureModel, content_freedom_policy, content_preservation_is_a_gate, fact_loss_penalty_applies, fact_loss_penalty_for
+from wra.core.models import CONTENT_GATE_THRESHOLD, FACTUAL_ACCURACY_CAP, ContentFreedom, EvaluationResult, FeatureModel, content_freedom_policy, content_preservation_is_a_gate, fact_loss_penalty_applies, fact_loss_penalty_for, suggestion_text
 from wra.designer.schema import DesignSpec
 from wra.llm.client import LLMClient
 from wra.llm.context import COMPACT_JSON, OUTPUT_HEADROOM_TOKENS, estimate_num_ctx, growth_num_ctx
@@ -576,7 +576,7 @@ def _drop_refuted_claims(parsed: dict, html: str, browser_result: BrowserEvaluat
         parsed["summary"] = filtered(parsed["summary"])
     suggestions = parsed.get("improvement_suggestions")
     if isinstance(suggestions, list):
-        parsed["improvement_suggestions"] = [kept for item in suggestions if (kept := filtered(item) if isinstance(item, str) else item)]
+        parsed["improvement_suggestions"] = [kept for item in map(suggestion_text, suggestions) if (kept := filtered(item) if isinstance(item, str) else item)]
 
     if dropped:
         logger.warning("Dropped evaluator claims contradicted by measurement: %s", dropped)

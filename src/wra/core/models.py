@@ -826,6 +826,12 @@ class ContentDefect(BaseModel):
     rendered_text: str = ""
 
 
+def suggestion_text(item):
+    if isinstance(item, dict) and (texts := [text for text in item.values() if isinstance(text, str) and text.strip()]):
+        return " ".join(texts)
+    return item
+
+
 class EvaluationResult(BaseModel):
     design_completeness: EvaluationDimension
     visual_hierarchy: EvaluationDimension
@@ -882,6 +888,10 @@ class EvaluationResult(BaseModel):
         feedback = normalized.pop("feedback", None)
         if feedback is not None and not normalized.get("summary"):
             normalized["summary"] = str(feedback)
+
+        suggestions = normalized.get("improvement_suggestions")
+        if isinstance(suggestions, list):
+            normalized["improvement_suggestions"] = [suggestion_text(item) for item in suggestions]
 
         return normalized
 

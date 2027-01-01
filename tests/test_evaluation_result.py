@@ -126,3 +126,29 @@ def test_overall_score_from_the_model_is_ignored(overall):
         payload["overall_score"] = overall
 
     assert EvaluationResult.model_validate(payload).overall_score == 8
+
+
+def test_dict_suggestions_become_strings_and_strings_are_unchanged():
+    payload = {name: 7 for name in DIMENSIONS}
+    payload["improvement_suggestions"] = [" keep as is ", {"area": "Hero", "priority": 1, "suggestion": "Tighten spacing."}]
+
+    result = EvaluationResult.model_validate(payload)
+
+    assert result.improvement_suggestions == [" keep as is ", "Hero Tighten spacing."]
+
+
+@pytest.mark.parametrize("item", [3, None, ["a"], {}, {"priority": 1}])
+def test_other_invalid_suggestion_types_are_rejected(item):
+    payload = {name: 7 for name in DIMENSIONS}
+    payload["improvement_suggestions"] = [item]
+
+    with pytest.raises(ValueError):
+        EvaluationResult.model_validate(payload)
+
+
+def test_blank_text_dict_suggestion_is_rejected():
+    payload = {name: 7 for name in DIMENSIONS}
+    payload["improvement_suggestions"] = [{"suggestion": " "}]
+
+    with pytest.raises(ValueError):
+        EvaluationResult.model_validate(payload)

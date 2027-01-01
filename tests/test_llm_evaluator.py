@@ -20,7 +20,7 @@ from wra.designer.schema import (
     SectionSpec,
     Typography,
 )
-from wra.evaluator.llm import LLMEvaluator, _extract_shown_text, _is_pure_rewording
+from wra.evaluator.llm import LLMEvaluator, _extract_shown_text, _is_pure_rewording, _drop_refuted_claims
 from wra.validator.visual import find_overwide_content_defects, find_wide_text_width_defects
 from wra.llm.client import LLMClient
 from wra.llm import context as context_module
@@ -1690,3 +1690,11 @@ def test_link_pairing_fields_stay_out_of_the_evaluator_feature_model():
     features = FeatureModel(content={"links": [{"text": "g", "href": "https://x.io", "label": "aria", "section": "DMW"}]})
 
     assert features.model_dump(mode="json", exclude=_LINK_PAIRING_FIELDS)["content"]["links"] == [{"text": "g", "href": "https://x.io"}]
+
+
+def test_refuted_claim_in_a_dict_suggestion_is_dropped():
+    parsed = {"improvement_suggestions": [{"suggestion": f"Tighten spacing. {_OVERFLOW_SENTENCE}", "note": ""}]}
+
+    _drop_refuted_claims(parsed, _CLEAN_HTML, _browser(), [])
+
+    assert parsed["improvement_suggestions"] == ["Tighten spacing."]
