@@ -212,6 +212,8 @@ class MobileMenuProbe(BaseModel):
     tab_skips_menu: bool = False
     open_on_load: bool = False
     toggle_invisible: bool = False
+    covered_links: int = 0
+    covered_link_text: str | None = None
 
 
 class BrowserEvaluationResult(BaseModel):

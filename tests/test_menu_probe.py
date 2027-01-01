@@ -911,6 +911,58 @@ def test_a_menu_button_that_hides_the_open_nav_is_reported(tmp_path: Path, html:
     assert probe is not None and probe.open_on_load is True
 
 
+COVER_JS = TOGGLE_JS.replace("'.nav-links'", "'header nav'")
+COVER_CSS = "header nav{display:none;position:absolute;top:100%;left:0;right:0;background:#fff}header nav.open{display:block}header{position:relative}main{position:relative;z-index:5}.hero{height:600px;background:#123}"
+COVERED_MENU_PAGE = _page(COVER_CSS, HEADER + '<main><div class="hero"></div></main>', COVER_JS)
+UNCOVERED_MENU_PAGE = _page(COVER_CSS + "header{z-index:10}", HEADER + '<main><div class="hero"></div></main>', COVER_JS)
+SCROLL_MENU_PAGE = _page(
+    COVER_CSS + "header{z-index:10}header nav{max-height:150px;overflow-y:auto}li a{display:block;height:30px}",
+    HEADER.replace(LINKS, TOC) + '<main><div class="hero"></div></main>',
+    COVER_JS,
+)
+LEAVING_COVER_PAGE = _page(
+    OPEN_CSS + "#c{position:fixed;top:60px;left:0;right:0;height:400px;background:#123;display:none}",
+    HEADER + '<div id="c"></div>',
+    COVER_JS + "const c=document.getElementById('c');b.addEventListener('click',()=>{c.style.display='block';setTimeout(()=>c.style.display='none',1200)});",
+)
+
+
+STICKY_CTA_MENU_PAGE = _page(
+    "header nav{display:none;position:fixed;top:80px;left:0;right:0;bottom:0;overflow-y:auto;background:#fff}header nav.open{display:block}li a{display:block;height:40px}.cta{position:sticky;bottom:0;height:60px;background:#123}",
+    HEADER.replace(f"<ul>{LINKS}</ul>", "<ul>" + "".join(f'<li><a href="#s{i}">Section {i}</a></li>' for i in range(20)) + '</ul><div class="cta">Call</div>'),
+    COVER_JS,
+)
+CALL_BAR_MENU_PAGE = _page(
+    "header{display:block}header nav{display:none}header nav.open{display:block}li a{display:block;height:56px}.bar{position:fixed;left:0;right:0;bottom:0;height:80px;background:#123}",
+    HEADER.replace(LINKS, "".join(f'<li><a href="#s{i}">Section {i}</a></li>' for i in range(14))) + '<main style="height:1500px"></main><div class="bar"></div>',
+    COVER_JS,
+)
+
+
+@pytest.mark.parametrize("page", [STICKY_CTA_MENU_PAGE, CALL_BAR_MENU_PAGE], ids=["sticky-cta", "call-bar"])
+def test_menu_links_that_scroll_clear_of_a_bar_are_not_covered(tmp_path: Path, page: str) -> None:
+    probe = _probe(page, tmp_path)
+
+    assert probe is not None and probe.opened
+    assert probe.covered_links == 0
+
+
+def test_menu_links_drawn_under_the_page_content_are_counted(tmp_path: Path) -> None:
+    probe = _probe(COVERED_MENU_PAGE, tmp_path)
+
+    assert probe is not None and probe.opened
+    assert (probe.covered_links, probe.covered_link_text) == (3, "About us")
+    assert any("covered" in finding for finding in find_menu_floor_defects(_result(probe)))
+
+
+@pytest.mark.parametrize("page", [UNCOVERED_MENU_PAGE, SCROLL_MENU_PAGE, LEAVING_COVER_PAGE], ids=["above-hero", "scrollable", "animating"])
+def test_menu_links_that_can_be_reached_are_not_counted_as_covered(tmp_path: Path, page: str) -> None:
+    probe = _probe(page, tmp_path)
+
+    assert probe is not None and probe.opened
+    assert probe.covered_links == 0
+
+
 def test_an_aria_mismatch_reaches_the_refiner_but_not_the_floor():
     menu = MobileMenuProbe(toggle="button#m", width=390, opened=True, aria_mismatch=True)
     result = BrowserEvaluationResult(enabled=True, mobile_menu=menu)

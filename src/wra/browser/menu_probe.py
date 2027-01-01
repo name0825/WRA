@@ -256,6 +256,45 @@ RETARGET_SCRIPT = (
 }"""
 )
 
+COVERED_LINKS_SCRIPT = (
+    "async (scroll) => {"
+    + _VISIBILITY_HELPERS
+    + r"""
+  const hidden = (a) => {
+    if (!inView(a)) return false;
+    const c = clipRect(a);
+    let tried = false;
+    const reached = [...a.getClientRects()].some(r => {
+      const left = Math.max(r.left, c.L, 0), right = Math.min(r.right, c.R, VW), top = Math.max(r.top, c.T, 0), bottom = Math.min(r.bottom, c.B, VH);
+      if (right - left <= 0.5 || bottom - top <= 0.5) return false;
+      tried = true;
+      const hit = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
+      return !!hit && (a.contains(hit) || (hit !== document.body && hit !== document.documentElement && hit.contains(a)));
+    });
+    return tried && !reached;
+  };
+  let covered = [...document.querySelectorAll('[data-wra-link]')].filter(hidden);
+  if (scroll && covered.length) {
+    const mute = (e) => e.stopImmediatePropagation();
+    addEventListener('scroll', mute, true);
+    covered = covered.filter(a => {
+      const saved = [];
+      for (let e = a.parentElement; e; e = e.parentElement) saved.push([e, e.scrollLeft, e.scrollTop]);
+      const x = scrollX, y = scrollY;
+      a.scrollIntoView({block: 'center', inline: 'nearest', behavior: 'instant'});
+      const still = hidden(a);
+      saved.forEach(([e, left, top]) => { if (e.scrollLeft !== left || e.scrollTop !== top) e.scrollTo({left, top, behavior: 'instant'}); });
+      scrollTo({left: x, top: y, behavior: 'instant'});
+      return still;
+    });
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+    removeEventListener('scroll', mute, true);
+  }
+  const first = covered[0];
+  return {count: covered.length, text: first ? (first.textContent || first.getAttribute('aria-label') || '').replace(/[\s`]+/g, ' ').trim().slice(0, 40) : null};
+}"""
+)
+
 CLOSE_SCRIPT = (
     "() => {"
     + _VISIBILITY_HELPERS
@@ -648,6 +687,7 @@ def probe_mobile_menu(browser, page_url: str, allowed_root: Path, timeout_ms: in
         invisible = _toggle_invisible(page)
         unnamed = page.evaluate(UNNAMED_SCRIPT)
         duplicates = 0
+        covered_links: dict[str, Any] = {"count": 0, "text": None}
 
         try:
             page.evaluate(SNAPSHOT_SCRIPT)
@@ -675,6 +715,16 @@ def probe_mobile_menu(browser, page_url: str, allowed_root: Path, timeout_ms: in
 
         closed = None
         via_control = False
+        if opened and time.monotonic() - started < BUDGET_S:
+            cover_started = time.monotonic()
+            try:
+                first = page.evaluate(COVERED_LINKS_SCRIPT, False)
+                if first["count"]:
+                    page.wait_for_timeout(COVER_RECHECK_MS)
+                    covered_links = page.evaluate(COVERED_LINKS_SCRIPT, True)
+            except Exception as exc:
+                logger.debug("Menu probe covered links check failed: error=%s", exc)
+            started += time.monotonic() - cover_started
         if opened:
             blocked, via_control = _close_menu(page, toggle)
             if blocked is not None:
@@ -757,6 +807,8 @@ def probe_mobile_menu(browser, page_url: str, allowed_root: Path, timeout_ms: in
             header_covered_heading=header_covered_heading,
             tab_skips_menu=tab_skips_menu,
             toggle_invisible=invisible,
+            covered_links=covered_links["count"],
+            covered_link_text=covered_links["text"],
         )
     except Exception as exc:
         logger.debug("Mobile menu probe failed: error=%s", exc)

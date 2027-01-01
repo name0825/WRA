@@ -959,3 +959,12 @@ def test_hover_contrast_reaches_the_refiner_but_not_the_scored_findings() -> Non
     assert not findings[0].startswith(LOW_CONTRAST_PREFIX)
     assert find_visual_defects(html, _features([]), hovered) == find_visual_defects(html, _features([]), plain)
     assert hovered.model_dump() == plain.model_dump()
+
+
+def test_covered_menu_links_fail_the_floor() -> None:
+    menu = MobileMenuProbe(toggle="button#m", width=390, opened=True, covered_links=4, covered_link_text="Contact")
+
+    findings = find_menu_floor_defects(BrowserEvaluationResult(enabled=True, mobile_menu=menu))
+
+    assert len(findings) == 1 and "`button#m`" in findings[0] and "4 of its links" in findings[0] and "'Contact'" in findings[0] and "z-index" in findings[0]
+    assert find_refinable_browser_defects(BrowserEvaluationResult(enabled=True, mobile_menu=menu)) == findings

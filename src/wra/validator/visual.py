@@ -618,6 +618,8 @@ def _menu_use_defects(menu: MobileMenuProbe) -> list[str]:
         findings.append(f"{MOBILE_MENU_PREFIX} the menu button `{menu.toggle}` cannot be seen at {menu.width}px, its icon has the same colour as its background. Give the icon a colour that contrasts with the header.")
     if menu.closed_focus_links:
         findings.append(f"{MOBILE_MENU_PREFIX} with the menu closed at {menu.width}px, {menu.closed_focus_links} of its links still take keyboard (Tab) focus while off-screen or invisible. Hide the closed menu with `visibility:hidden`, `display:none` or `inert`, not only with an offset, transform or opacity, and undo that when it opens.")
+    if menu.covered_links:
+        findings.append(f"{MOBILE_MENU_PREFIX} the menu that `{menu.toggle}` opens is drawn under the page content at {menu.width}px: {menu.covered_links} of its links, e.g. '{menu.covered_link_text}', are covered and cannot be tapped. Raise the menu's stacking context above the hero: give the menu or its header `position:relative` and a higher `z-index` than the hero's.")
     if menu.tab_skips_menu:
         findings.append(f"{MOBILE_MENU_PREFIX} at {menu.width}px, after opening with Enter, Tab skips the menu links and moves on to the page because they come before `{menu.toggle}` in the HTML. Put the button before the menu in the markup (keep the look with flex `order`) or move focus to the first link on open.")
     if menu.covered_heading is not None:
